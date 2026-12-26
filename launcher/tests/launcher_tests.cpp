@@ -359,15 +359,31 @@ void TestBackup() {
     t.Put(L"docs/DEATH STRANDING 2 - ON THE BEACH/game.log", "a longer log");
     CHECK(BackUp(saves, backups, why) && copies() == 1);
 
-    // The newest five stay. Folders that are not ours are never deleted, whatever they are called.
+    t.Put(mine / L"profile.dat", "written in every run");
+    t.Put(mine / L"game_settings.cfg", "too");
+    t.Put(mine / L"steam_autocloud.vdf", "Steam's");
+    CHECK(BackUp(saves, backups, why) && copies() == 1);
+
+    // Ten starts on one day leave the days before alone; the oldest copy of all stays as well.
+    {
+        std::vector<std::wstring> names = {L"2025-01-01 10.00.00", L"2025-01-01 12.00.00"};
+        for (int d = 1; d <= 9; ++d) for (const wchar_t* h : {L" 10.00.00", L" 20.00.00"}) names.push_back(L"2026-01-0" + std::to_wstring(d) + h);
+        for (int i = 0; i < 10; ++i) names.push_back(L"2026-01-10 10.00.0" + std::to_wstring(i));
+        const auto drop = BackupsToDrop(names);
+        std::string left;
+        for (std::size_t i = 0; i < names.size(); ++i) if (!drop[i]) left += Utf8(names[i].substr(2, 8)) + (names[i].ends_with(L"20.00.00") ? "b " : " ");
+        SAME(left, "25-01-01 26-01-04b 26-01-05b 26-01-06b 26-01-07b 26-01-08b 26-01-09b 26-01-10 26-01-10 26-01-10 26-01-10 26-01-10 ");
+        CHECK(BackupsToDrop({}).empty() && BackupsToDrop({L"2026-01-01 10.00.00"}) == std::vector<bool>{false});
+    }
+    // Folders that are not ours are never deleted, whatever they are called.
     fs::rename(b.dir, backups / L"2020-01-01 00.00.00");
-    for (int i = 1; i <= 5; ++i) fs::copy(backups / L"2020-01-01 00.00.00", backups / (L"2020-01-0" + std::to_wstring(i + 1) + L" 00.00.00"), fs::copy_options::recursive);
+    for (int i = 1; i <= 6; ++i) fs::copy(backups / L"2020-01-01 00.00.00", backups / (L"2020-01-01 00.00.0" + std::to_wstring(i)), fs::copy_options::recursive);
     t.Put(L"st2/backups/2019-01-01 00.00.00/mine.txt", "the player's");
     t.Put(L"st2/backups/keep/backup.txt", "the player's");
     t.Put(L"st2/backups/2021-01-01 00.00.00.unfinished/half.dat", "half");
     t.Put(mine / L"checkpointsave0.dat", "changed");
     CHECK(BackUp(saves, backups, why));
-    CHECK(!t.Has(L"st2/backups/2020-01-01 00.00.00") && !t.Has(L"st2/backups/2020-01-02 00.00.00") && t.Has(L"st2/backups/2020-01-03 00.00.00") && t.Has(L"st2/backups/2020-01-06 00.00.00"));
+    CHECK(t.Has(L"st2/backups/2020-01-01 00.00.00") && !t.Has(L"st2/backups/2020-01-01 00.00.01") && !t.Has(L"st2/backups/2020-01-01 00.00.02") && t.Has(L"st2/backups/2020-01-01 00.00.03") && t.Has(L"st2/backups/2020-01-01 00.00.06"));
     CHECK(t.Has(L"st2/backups/2019-01-01 00.00.00/mine.txt") && t.Has(L"st2/backups/keep/backup.txt") && !t.Has(L"st2/backups/2021-01-01 00.00.00.unfinished"));
     b = NewestBackup(backups);
     SAME(ReadFile(b.dir / L"76561197960265738" / L"checkpointsave0.dat").value_or(""), "changed");

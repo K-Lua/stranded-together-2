@@ -15,6 +15,7 @@ void EveryFrame();
 struct Pad { u16 buttons = 0; u8 lt = 0, rt = 0; i16 lx = 0, ly = 0, rx = 0, ry = 0; };
 void Press(const Pad& p, unsigned ms);
 void Quit();                    // the way the game's own menu leaves
+bool Quitting();                       // the game ends after this frame
 std::wstring RealDocuments();   // the user's own save folder root, for copying from (never written)
 
 } // namespace st2::platform

@@ -279,6 +279,7 @@ std::wstring Real(int csidl) {
 }  // namespace
 
 void Quit() { if (g_quit) *g_quit = 1; }
+bool Quitting() { return g_quit && *g_quit; }
 std::wstring RealDocuments() { return Real(CSIDL_PERSONAL) + kGameFolder; }
 
 void Early() {

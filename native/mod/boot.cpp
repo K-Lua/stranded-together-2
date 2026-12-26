@@ -82,7 +82,12 @@ void TakePausesBack() {
     }
 }
 
+// The game waits at its end until all it loaded is let go, and that waits for the entities removed last, which only another frame deletes.
+// So nothing may be taken out of the world in the last frame: from here on the mod leaves it as it is.
+bool Ending() { return platform::Quitting(); }
+
 void Before() {
+    if (Ending()) return;
     platform::EveryFrame();   // waits here when the frame rate is capped
     const double t = Now();
     static bool first = true;
@@ -93,6 +98,7 @@ void Before() {
     Guarded("title", title::Frame);
     Guarded("transfer", transfer::Frame);
     pipe::Frame();
+    if (Ending()) return;
     static double last = t;
     const float dt = static_cast<float>((t - last) / 1000);
     last = t;
@@ -105,6 +111,7 @@ void Before() {
     g_before_ms = Now() - t;
 }
 void After() {
+    if (Ending()) return;
     const double t = Now();
     for (Feature* f : Features()) Do(*f, [&] { f->After(0); });
     Guarded("status", [&] { status::Frame(g_before_ms + Now() - t); });

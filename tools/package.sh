@@ -4,7 +4,7 @@
 cd "$(dirname "$0")/.." || exit 1
 V=$(sed -n 's/^project(StrandedTogether2 VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
 [ -n "$V" ] || { echo "no version in CMakeLists.txt"; exit 1; }
-[ "$V" != 0.1.0 ] || { echo "0.1.0 is released: its files stay as they are"; exit 1; }
+case $V in 0.1.0|0.2.0) echo "$V is released: its files stay as they are"; exit 1;; esac
 BUILD=build-package FEATURES= tools/build.sh > build/package-mod.log 2>&1 &
 mod=$!
 { cmake -S launcher -B build-launcher -G "Visual Studio 17 2022" -A x64 && cmake --build build-launcher --config Release -- -v:m -nologo; } > build/package-launcher.log 2>&1 &
@@ -39,8 +39,11 @@ PLAY
   Everybody needs the same version of the mod. Guests never open or change their own saves.
 
 SAVES
-  Before every start as host, the launcher copies your saves to stranded_together_2\\backups. The newest five copies stay.
-  How to go back to one is in the backup.txt inside it.
+  Before every start as host, the launcher copies your saves to stranded_together_2\\backups. The newest five copies stay, the last one
+  of each of the newest seven days, and the very first.
+  To go back to one: close the game, MOVE the folder with the long number out of Documents\\DEATH STRANDING 2 - ON THE BEACH (do not copy over it),
+  and copy the one from the backup there. When you host again, take the game's own Continue or Load Game in the main menu, not
+  "Continue the session": that is the mod's own, newer save.
 
 UPDATE
   Close the game and the launcher, extract the new zip into the game's folder and let Windows replace the files.

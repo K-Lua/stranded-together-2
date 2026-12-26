@@ -68,7 +68,10 @@ You can join at any time. After a lost connection you get what changed while you
 ## Saves
 
 - The **host** plays on their own saves, and the game saves as usual. What the others changed in the host's world is in those saves.
-- Before every start as host the launcher copies your saves to `stranded_together_2\backups`, if something changed. The newest five copies stay; a `backup.txt` in each says how to go back.
+- Before every start as host the launcher copies your saves to `stranded_together_2\backups`, if a save changed. The newest five copies stay, the last one of each of the newest seven days you played,
+  and the very first.
+- To go back to a copy: close the game, **move** the folder with the long number out of `Documents\DEATH STRANDING 2 - ON THE BEACH` (do not copy over it, newer saves would stay in between), and copy the
+  one from the backup there. When you host again, take the game's own Continue or Load Game in the main menu, not "Continue the session": that is the mod's own, newer save.
 - The mod also saves the host's session by itself, a few minutes after something important changed. When that is newer than the game's own save, the first entry of the main menu is
   **Continue the session**, with the game's own Continue below it. The Host page of the launcher lists the others.
 - The files are in `stranded_together_2\saves`, one for each line of play. Copy that folder too when you make a backup. Do not post the files: they hold names and account numbers of the
@@ -91,7 +94,7 @@ You can join at any time. After a lost connection you get what changed while you
 | Four to eight players | tested with two real games and six simulated players |
 | Steam connection between two PCs | in, but our own tests ran over the local network of one PC. [Tell us how it goes](https://github.com/TrollTaylor/stranded-together-2/issues/new) |
 
-The last full long test with two real games ran for 18 minutes without a failure; that was before 0.2.0.
+The last full long test with two real games ran for 18 minutes without a failure; that was before 0.2.0. For 0.2.1 the first ten minutes of it went through, and leaving, coming back and the terminals were tested on their own.
 
 ## Report a problem
 

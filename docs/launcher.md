@@ -49,8 +49,8 @@ newest, and when a file of a session is damaged, of another version or held by a
 **Very long paths**: the game cannot use paths of more than 260 letters. When a sandbox below the instance folder would get too long, it is in `%LOCALAPPDATA%\StrandedTogether2`
 instead and `[game] sandbox=` in `st2.ini` says so.
 
-**Copies of the saves**: the account folders (17 digits) below `Documents\DEATH STRANDING 2 - ON THE BEACH`, only when a file's size or time is different from the last copy. A copy is
-made as `<date time>.unfinished` and gets its name when it is complete. The newest five stay; only folders with such a name and our `backup.txt` in them are ever deleted. If
+**Copies of the saves**: the account folders (17 digits) below `Documents\DEATH STRANDING 2 - ON THE BEACH`, only when the size or time of a file is different from the last copy (`profile.dat` and `*.cfg` do not count: the game writes them in every run). A copy is
+made as `<date time>.unfinished` and gets its name when it is complete. The newest five stay, the last one of each of the newest seven days that have one, and the oldest of all; only folders with such a name and our `backup.txt` in them are ever deleted. If
 it fails, the player is told why and decides whether to start without one.
 
 **st2.ini**: the launcher sets all keys of `[session]` and `[game]`; anything else in the file stays. Host: `redirect=0`, `start=menu`, `continue`, `session:<n>` or `session:old<n>` (a file of 0.1.0).

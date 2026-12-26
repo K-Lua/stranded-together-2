@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(StrandedTogether2 VERSION 0.2.0 LANGUAGES C CXX RC)
+project(StrandedTogether2 VERSION 0.2.1 LANGUAGES C CXX RC)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -66,6 +66,8 @@ st2_test(title_tests tests/title_tests.cpp)
 add_test(NAME title COMMAND title_tests)
 st2_test(local_tests tests/local_tests.cpp)
 add_test(NAME local COMMAND local_tests)
+st2_test(bind_tests tests/bind_tests.cpp)
+add_test(NAME bind COMMAND bind_tests)
 st2_test(st2_phantoms tests/phantoms.cpp)      # players without a game, for the long test
 target_link_libraries(st2_phantoms PRIVATE st2_net)
 

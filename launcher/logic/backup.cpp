@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <map>
+#include <set>
 
 namespace st2 {
 namespace {
@@ -59,7 +60,25 @@ bool Read(const fs::path& dir, Tree& tree) {
     }
     return true;
 }
+// The game writes its profile and options in every run, Steam its own note: a copy is made for the saves. All other files count, whatever a game update calls them.
+Tree Saves(Tree t) {
+    std::erase_if(t, [](const auto& f) {
+        const std::string name = Lower(PathText(f.first.filename()));
+        return name == "profile.dat" || name == "steam_autocloud.vdf" || name.ends_with(".cfg");
+    });
+    return t;
+}
 }  // namespace
+
+std::vector<bool> BackupsToDrop(const std::vector<std::wstring>& names) {
+    std::vector<bool> drop(names.size());
+    std::set<std::wstring> days;
+    for (std::size_t i = names.size(); i-- > 1;) {
+        const bool last_of_day = days.insert(names[i].substr(0, 10)).second;
+        drop[i] = names.size() - i > kBackupsKept && !(last_of_day && days.size() <= kBackupDays);
+    }
+    return drop;
+}
 
 Backup NewestBackup(const fs::path& backups) {
     const auto all = All(LongPath(backups));
@@ -78,7 +97,7 @@ bool BackUp(const fs::path& saves_folder, const fs::path& backups_folder, std::s
     if (!Read(saves, now)) { error = "Your save folder could not be read. " + LastErrorText(); return false; }
     if (now.empty()) return true;
     const auto all = All(backups);
-    if (!all.empty() && Read(all.back(), before) && before == now) return true;
+    if (!all.empty() && Read(all.back(), before) && Saves(before) == Saves(now)) return true;
 
     for (const fs::path& p : FilesIn(backups))      // left by a start that was cut off
         if (p.extension() == kUnfinished && IsStamp(p.stem().native())) fs::remove_all(p, ec);
@@ -98,12 +117,18 @@ bool BackUp(const fs::path& saves_folder, const fs::path& backups_folder, std::s
         if (!ec) fs::last_write_time(work / path, entry.time, ec);
         if (ec) return give_up("\"" + PathText(path.filename()) + "\" could not be copied.");
     }
-    if (!WriteFile(work / kNote, std::string(kFirstLine) + "\r\n\r\nTo go back to it: close the game, then copy the folder with the long number from here over the one in\r\n" + PathText(saves_folder) +
-                                 "\r\nIf Steam asks which saves to keep, choose the ones on this PC.\r\n")) return give_up("The copy could not be finished.");
+    if (!WriteFile(work / kNote, std::string(kFirstLine) + "\r\n\r\nTo go back to it:\r\n1. Close the game.\r\n2. Open this folder: " + PathText(saves_folder) +
+                                 "\r\n3. Move the folder with the long number out of it, for example to the desktop. Do not copy over it: newer saves would stay in between.\r\n"
+                                 "4. Copy the folder with the long number from here to there. If there are several, each belongs to another Steam account: move and copy only yours.\r\n"
+                                 "5. When you host again, choose \"Its main menu\" in the launcher and take Continue or Load Game there, not \"Continue the session\": that is the mod's own, newer save.\r\n"
+                                 "If Steam asks which saves to keep, choose the ones on this PC.\r\n")) return give_up("The copy could not be finished.");
     fs::rename(work, done, ec);
     if (ec) return give_up("The copy could not be finished.");
-    // `all` is what was there before: with the new one, kBackupsKept stay.
-    for (std::size_t i = 0; i + kBackupsKept <= all.size(); ++i) fs::remove_all(all[i], ec);
+    const auto have = All(backups);
+    std::vector<std::wstring> names;
+    for (const fs::path& p : have) names.push_back(p.filename().native());
+    const auto drop = BackupsToDrop(names);
+    for (std::size_t i = 0; i < have.size(); ++i) if (drop[i] && have[i] != done) fs::remove_all(have[i], ec);      // `done` is not the last one after the clock was put back
     return true;
 }
 

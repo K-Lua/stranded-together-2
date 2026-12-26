@@ -45,7 +45,8 @@ def unique(va):
             return None
         while t and t[-1] is None:
             t.pop()
-        rx = re.compile(b"".join(b"." if x is None else re.escape(bytes([x])) for x in t), re.S)
+        # (?=...): code that repeats itself may match again before the first match ends.
+        rx = re.compile(b"(?=" + b"".join(b"." if x is None else re.escape(bytes([x])) for x in t) + b")", re.S)
         hits = []
         for m in rx.finditer(TEXT):
             hits.append(m.start())

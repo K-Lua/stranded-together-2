@@ -25,8 +25,8 @@ facilities meanwhile. `campaign busy 0` ends it.
 
 ## Known gaps
 
-- **A crash at a terminal.** If somebody cancels an order while another player has that order's cargo on the terminal's shelf screen, that player's game crashes as he goes back a page
-  (0x141236f84 reads a piece that is gone; seen in several runs, with the host at the terminal). The order's end has to wait until he has left the terminal.
+- An order that somebody ends goes on for a player who has its cargo on a terminal's pages, until he has left the terminal: the game crashes when the pieces vanish
+  under these pages (0x141196519, 0x141236f84). Seen with the host and with the guest at the terminal, back to the order list and out by HEAD OUT.
 - A scene that waits in the dark for its place because the story leads there of itself (not stepped by a command) was seen only on the same map. The way out of the dark (docs/re/missions.md, 6.3)
   was proven with networks stepped there by hand.
 - The private room was entered by stepping its network, not through a terminal. The guest was not drawn into the scene; his picture was black before the scene began, from that kind of entry.

@@ -25,6 +25,7 @@ inline bind::Fn<void(u64, u8* info)> MissionResumeFrom100{"campaign", "MissionRe
 inline bind::Fn<void(u64, u8* info, void* out)> CargoCheck{"campaign", "MissionCargoCheck"};
 inline bind::Fn<u32(u64, u64 mission, void* out)> CargoRead{"campaign", "MissionCargoRead"};
 inline bind::Fn<void(u64, u64 mission, u64 piece)> CargoRegister{"campaign", "MissionCargoRegister"};
+inline bind::Var<u8*> CargoManager{"cargo", "BaggageManagerPtr"};
 
 enum Op : u8 { kNone = 0, kStart = 1, kCancel = 3, kFail = 4, kSuccess = 5, kOpen = 7 };   // the game's numbers; 7 is ours
 inline const char* OpName(u8 op) { static const char* const n[] = {"none", "start", "2", "cancel", "fail", "success", "reset", "open"}; return op < 8 ? n[op] : "?"; }
@@ -160,7 +161,8 @@ public:
     bool Setup() {
         return hook::Install(ProcessRequests, mh::OnProcess, &mh::o_process) && hook::Install(MissionStart, mh::OnStart, &mh::o_start) &&
                hook::Install(MissionEnd, mh::OnEnd, &mh::o_end) && hook::Install(MissionSucceed, mh::OnSucceed, &mh::o_succeed) &&
-               hook::Install(RequestStart, mh::OnRequestStart, &mh::o_request) && CargoRead && CargoRegister && hook::Install(CargoCheck, mh::OnCargoCheck, &mh::o_check);
+               hook::Install(RequestStart, mh::OnRequestStart, &mh::o_request) && CargoRead && CargoRegister && hook::Install(CargoCheck, mh::OnCargoCheck, &mh::o_check) &&
+               CargoManager;
     }
     void SessionStart() {
         for (auto& [id, r] : rows_) r.has = r.made = false;
@@ -296,7 +298,7 @@ private:
         unsigned tries = 0;
     };
     struct Pend { u32 no; Act a; u64 t, sent = 0, answered = 0; };
-    struct Question { PlayerId from; MissionAsk q; u64 first = 0, queued = 0; u16 starts = 0; };
+    struct Question { PlayerId from; MissionAsk q; u64 first = 0, queued = 0, next = 0; u16 starts = 0; };
     struct Local { u8 open = 0; u64 orphan_since = 0; };
 
     static u8* Impl() { return MissionSystem && *MissionSystem ? At<u8*>(*MissionSystem, 0x10) : nullptr; }
@@ -397,6 +399,19 @@ private:
         At<u8>(i, 0x20) = open;
         At<u8>(Impl(), 0x3C0) = 1;      // the mission list is built anew
     }
+    // An order that ends takes its cargo away, and the game crashes on that while a terminal's pages show the cargo: on the shelf or on this player.
+    // Alone nobody can end one then, so what others end waits until he has left. What is parked for others (a carrier of type 17) is not shown.
+    static bool Shown(u64 id) {
+        const u8* m = g_world.bit(0) ? *CargoManager : nullptr;
+        const u8* b = m ? At<u8*>(m, 0x38) : nullptr;
+        for (i32 n = b ? At<i32>(m, 0x30) : 0; n > 0; --n, b += 0x160) {
+            if (At<u8>(b, 0x83) != 2 || (At<u64>(b, 0x28) ^ id) << 16) continue;      // in a slot; the upper 16 bits say which piece of the order
+            const u8* slot = At<u8*>(b, 0x98);
+            const u8* carrier = slot ? At<u8*>(slot, 8) : nullptr;
+            if (carrier && At<u8>(carrier, 0x10) != 17) return true;
+        }
+        return false;
+    }
     enum class Verdict { later, yes, no };
     // Yes only when it is so: the game takes a request in its next update, or drops it.
     Verdict Try(Question& q) {
@@ -413,6 +428,8 @@ private:
         if (Active(w.run) == (a.op == kStart)) return Verdict::yes;     // it is so already
         if (q.queued && w.starts != q.starts) return Verdict::yes;      // begun, and over again at once
         if ((q.queued && g_f.now - q.queued < 1000) || MissionBusy(c, 0)) return Verdict::later;
+        if (g_f.now < q.next) return Verdict::later;
+        if (a.op != kStart && Shown(a.id)) { q.next = g_f.now + 500; q.first = g_f.now; Count("ends_held_at_terminal")++; return Verdict::later; }
         const u32 args[2] = {a.arg, static_cast<u32>(a.arg2)};
         if (a.op == kStart) {
             if (w.run != 10 || !Begin(c, i, args, a.section, q.from)) return Verdict::later;
@@ -464,7 +481,7 @@ private:
         std::erase_if(pend_, [&](const auto& x) {
             const Pend& p = x.second;
             if (p.answered) return g_f.now - p.answered > 10000;
-            if (g_f.now - p.t < 900000) return false;
+            if (g_f.now - p.t < 3 * 3600000) return false;      // the host may stand at a terminal for long
             Count("missions_unanswered")++;
             return true;
         });
@@ -493,6 +510,9 @@ private:
         if (waiting || g_f.now < r.next) return;
         if (on != Active(l.run)) {
             if (MissionBusy(c, 0)) return;
+            // What he has just ended at this terminal himself is as if he played alone. An older question of his may be answered when he shows the cargo.
+            const bool here = p != pend_.end() && p->second.a.arg & 1 && g_f.now - p->second.t < 3000;
+            if (!on && !here && Shown(id)) { r.next = g_f.now + 500; Count("ends_held_at_terminal")++; return; }
             r.next = g_f.now + 1500;
             if (++r.tries == 6) { Count("missions_stuck")++; Log("campaign: mission %s does not follow the host (here %u, there %u)", Hex(id).c_str(), l.run, r.s.run); }
             if (r.tries >= 6) r.next = g_f.now + 60000;       // now and then: what is in the way may be gone
