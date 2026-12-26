@@ -71,10 +71,10 @@ Copy this folder to a safe place before you host: `Documents\DEATH STRANDING 2 -
 | Cargo, orders, deliveries, facilities, story progress | works in the real game, with [known gaps](https://github.com/TrollTaylor/stranded-together-2/issues) |
 | Structures, roads, ropes and ladders, vehicles, weather, voidout craters | works in the real game, with known gaps |
 | Bandits, ghost mechs, BTs, boss areas | works in the real game, with known gaps |
-| Travelling to the other map, together or apart | works, but a story scene while you are apart may leave a [black screen](https://github.com/TrollTaylor/stranded-together-2/issues) |
+| Travelling to the other map, together or apart | works, but a story scene while you are apart may leave a [black screen](https://github.com/TrollTaylor/stranded-together-2/issues/1) |
 | Three real games | one run of 23 minutes without a failure |
 | Four to eight players | tested with two real games and six simulated players |
-| Steam connection between two PCs | written, **not tested yet** |
+| Steam connection between two PCs | written, [**not tested yet**](https://github.com/TrollTaylor/stranded-together-2/issues/2) |
 
 The last long test with two real games ran for 18 minutes without a failure.
 
