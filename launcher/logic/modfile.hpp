@@ -1,0 +1,19 @@
+#pragma once
+// The mod itself is one file beside the launcher, winhttp.dll. The player puts it there; the launcher only reads what it is.
+#include <string>
+
+#include "util.hpp"
+
+namespace st2 {
+
+enum class ModFile {
+    missing,
+    ours,           // and of the launcher's version
+    other_version,  // ours, from another version
+    foreign,        // somebody else's: another mod uses the same name
+    unreadable,     // it is there, but Windows or a scanner does not let us look at it
+};
+struct ModDll { ModFile what = ModFile::missing; std::string version; };
+ModDll ReadModDll(const fs::path& dll, const std::string& version);
+
+} // namespace st2

@@ -16,6 +16,7 @@
 #include "../world.hpp"
 #include "enemies_area.hpp"
 #include "enemies_game.hpp"
+#include "vehicle_rules.hpp"
 #include "world_rules.hpp"
 
 namespace st2 {
@@ -37,7 +38,7 @@ constexpr double kStrayed = 150;          // a boss this far from where its owne
 constexpr u64 kHitWait = 1500;            // a hit may arrive before the news that its enemy is ours
 
 enum Sub : u8 { kHit = 1, kDown, kPhase, kRevive, kReset, kArea, kAnew };
-// What a player says of an enemy, above the 55 bits of its name. sits: at the wheel of the vehicle the table has it in. plain: thinks in
+// What a player says of an enemy, above the 55 bits of its name. engaged: he hit it lately, or a BT is at him. sits: at the wheel of the vehicle the table has it in. plain: thinks in
 // every game. Above them: how far, in steps of 12 m.
 enum ViewBit : u16 { kSits = 1, kEngaged = 2, kNoticed = 4, kDownHere = 8, kPlain = 16 };
 constexpr unsigned kFarShift = 5;
@@ -199,7 +200,7 @@ struct Local {                            // an enemy as it stands in this game
     u8 last = kAlive;                     // what it was at the last look, and where: the body may go
     float at[3]{};
     bool anew = false;                    // the one of this name before it died here: another life than the table's
-    bool drove = false, heavy = false, noticed = false, have_hit = false, zombie = false;
+    bool drove = false, heavy = false, noticed = false, have_hit = false, zombie = false, at_me = false;
     u8 fell = kAlive;                     // what the game's defeat function said
     u8 tries = 0, snaps = 0;
     u64 bound_ms = 0, quiet_ms = 0, try_ms = 0, ask_ms = 0, zombie_ms = 0, hit_ms = 0, pose_ms = 0, gauge_ms = 0, ride_ms = 0, touch_ms = 0;
@@ -696,7 +697,8 @@ private:
             if ((g.on & 1) && g.max > 0 && g.value > want + g.max * 0.005f) { g.before = g.value; g.value = want; ++counters["life_lowered"]; }
             if (l.type == 5) Fetch(l, *r, now);
         }
-        if (!mine && !l.full && Drawn(l.type) && r->has_pose && drive_) Draw(l, *r);
+        l.at_me = Drawn(l.type) && AtPlayer(l.at_me, d);
+        if (!mine && !l.full && Drawn(l.type) && r->has_pose && drive_ && !l.at_me) Draw(l, *r);
     }
 
     // A boss that came up out of reach here, or fell out of the world, is brought to where the others fight it.
@@ -783,7 +785,7 @@ private:
         Move(l, t);
     }
     // Its brain stays on, so that it can still find and catch whoever is near it here. When another player leads it from now on it floats
-    // over to where he has it; only from far away it is put there.
+    // over to where he has it; only from far away it is put there. Not while it is at the player here: the tar takes him all the same.
     void Draw(Local& l, const Rec& r) {
         Transform t = PoseAt(r, ms_ - kDelay);
         const double off = Dist(t.pos, Pos(l.e)), step = std::max(kSlide, off * 3) * dt_;
@@ -815,6 +817,7 @@ private:
         alignas(16) float speed[4]{}, spin[4]{};
         for (int i = 0; i < 3; ++i) speed[i] = static_cast<float>((b.pos[i] - a.pos[i]) * 10);
         alignas(32) const Transform at = t;
+        shared_world::Led(v, at.pos, at.right, speed);
         EnterCriticalSection(reinterpret_cast<CRITICAL_SECTION*>(v + 0x2A8));
         SetBody(body, &at, speed, spin);
         LeaveCriticalSection(reinterpret_cast<CRITICAL_SECTION*>(v + 0x2A8));
@@ -1172,7 +1175,7 @@ private:
             const Rec* r = Of(l.id);
             const u8* v = VehicleOf(l.e);
             const bool sits = v && r && r->to.seat == kDrives && Drives(l.e, v) && VehicleName(v) == r->to.ride;
-            const u16 bits = static_cast<u16>((sits ? kSits : 0) | (now - l.hit_ms < 10000 && l.hit_ms ? kEngaged : 0) | (l.noticed ? kNoticed : 0) | (down ? kDownHere : 0) | (l.full ? 0 : kPlain)
+            const u16 bits = static_cast<u16>((sits ? kSits : 0) | (l.at_me || (now - l.hit_ms < 10000 && l.hit_ms) ? kEngaged : 0) | (l.noticed ? kNoticed : 0) | (down ? kDownHere : 0) | (l.full ? 0 : kPlain)
                 | std::min(15, static_cast<int>(std::min(Dist(Pos(l.e), g_world.pos), 1000.0) / 12)) << kFarShift);
             all.push_back(l.id | static_cast<u64>(bits) << 55);
         }
@@ -1309,11 +1312,14 @@ private:
             if (cur->second & kEngaged) return;
             to = best([&](PlayerId p, u16 bits) { return p == lead->second && up(bits); });
         }
-        else if (const u64 held = now - r.held_ms; held > 3000) {
+        else {
+            const u64 held = now - r.held_ms;
             const double d = dist(r.owner);
-            const bool busy = cur->second & (kEngaged | kNoticed);
-            if (!busy) to = best([&](PlayerId p, u16 bits) { return fit(bits) && ((bits & (kEngaged | kNoticed)) || (dist(p) < 8 && d > 12)); });
-            if (to == kNobody && held > 10000 && !(cur->second & kEngaged)) to = best([&](PlayerId p, u16 bits) { return fit(bits) && dist(p) + 15 < d; });
+            const bool fights = cur->second & kEngaged, sees = cur->second & kNoticed;
+            if (Leaves(Drawn(r.st.type), fights, sees, held)) to = best([&](PlayerId, u16 bits) { return fit(bits) && (bits & kEngaged); });
+            if (to == kNobody && Leaves(false, fights, sees, held))
+                to = best([&](PlayerId p, u16 bits) { return fit(bits) && ((bits & (kEngaged | kNoticed)) || (dist(p) < 8 && d > 12)); });
+            if (to == kNobody && held > 10000 && !fights) to = best([&](PlayerId p, u16 bits) { return fit(bits) && dist(p) + 15 < d; });
         }
         if (to == kNobody || !session::SetOwner(MakeKey(kEnemy, id), to)) return;
         r.owner = to;

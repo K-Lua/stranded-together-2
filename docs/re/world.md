@@ -252,6 +252,8 @@ calls there, `Body_SetTransform(vehicle +0x348, WorldTransform*, vec4* velocity,
 - vehicle +0x4F4 |= 4 wakes a sleeping body. +0x4EC bit 0x40 means "was ridden". The save filter 0x141f68540 always keeps origin 0 and 1 and the coffin boards; origin 2 (found in the
   world, of another user) only with a bit of 0x20040 set or less than 150 m away [P]. So the host's save would lose such a vehicle parked far off by a guest: the mod sets 0x40 on every vehicle a guest
   owns, loaded or not (not seen live: no vehicle of origin 2 was met). 0x141f6c060 only sets 0x20000 and takes the vehicle off the player's own list [P].
+- **A vehicle of an enemy** is moved by the enemies feature, with its own driver at the wheel. Pushed along a line through the player at 8 m/s, the copy took him 7 m along. Now the first 60 ms of a contact count, as
+  a hit of a vehicle does in the game alone, and it goes through him from then on: he was hit, moved 0.4 m and lay for two seconds.
 - **A copy whose driver got off on a slope** rolls away before this game parks it: seen 11 m, although the table was right. So a copy that stands is held at its
   place by the same call with no speed, without the wake bit, while it is 0.1 to 6 m off. On the same slope it then stayed within 0.22 m (four rides).
 - Nothing in the game thinks somebody sits in the copy, so engine sound and exhaust are missing. The controller below is the way to those (not tried).
@@ -335,6 +337,8 @@ slot 600 s.
 `GameWorldTimeState` = [[0x14623e338] + 0x58]: +0x20 float hour, +0x28 day, +0x2c/+0x30/+0x34 h/m/s, +0x38 cycle enabled, +0x40 rate.
 Host sends hour, day, rate and the enable flag every 5 s. Guest: under 2 game minutes off, bend the rate; more, write the fields.
 `Time_Set` 0x1406eaf40 only moves **forward**: a target slightly in the past adds a day. Use it only for the host's rests and cutscenes.
+**Scenes set the hour**: a story scene has events on its timeline (`TimeEvent_Start` 0x14081fd40, end 0x14081fe50, a lapse 0x140822960) that set the hour through `Time_Set` and hold the clock (+0x39) until they end. They run in every game
+that shows the scene, so a guest lets his game do it then and does not follow the host's hour until a second after it; the host's hour stands for all others meanwhile.
 Resting in a private room must not move the shared clock unless the host decides so; guests' `Time_Advance` 0x1406eae90 is dropped.
 
 ## 8. Disasters
@@ -390,6 +394,8 @@ Host and one guest at 30 fps, 2026-12-24, unless it says three.
 - **Rope and ladder:** copied through the save record, same course and length in both pictures. A rope's object writes its course with vt+0x128: float number of points, float "held or still falling"
   (fresh only when asked), then 16 bytes per point. The table takes a rope only once that flag is 0, 4 to 7 s after the player let go. Whoever takes the end of a rope that stands and lets go
   elsewhere tells the new course; the game lays a rope only when it makes one, so the others' copies are made again from the record.
+  A player who climbs or walks along a rope holds its end all the time (the flag is 1, his action 11), so his copy is never taken away under him: a friend moved the same rope meanwhile, he climbed on, and the
+  last one to let go decided the course. The host's own rope stayed his own (net type 1) in his game after a guest had moved it, and a course told while the host's copy was gone was laid when it was back.
 - **Paying:** three players paid 50 and 70 into one generator at the same moment: 150 and 210 in all three games.
 - **Saving:** the host saved to disk, all games ended, the host started again from that save: both guests' structures (netType 2), the payment and both their vehicles were there, and
   a guest who joined then had equal tables.

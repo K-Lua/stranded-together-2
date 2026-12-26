@@ -109,15 +109,8 @@ Game FindGame(const fs::path& steam) {
     return {};
 }
 
-Game GameAt(const fs::path& picked) {
-    fs::path dir = picked;
-    if (SameText(PathText(dir.filename()), Utf8(kGameExe))) dir = dir.parent_path();
-    if (!HasGame(dir)) {
-        fs::path below;
-        for (const fs::path& p : FilesIn(dir)) if (HasGame(p)) { below = p; break; }
-        if (below.empty()) return {};
-        dir = below;
-    }
+Game GameAt(const fs::path& dir) {
+    if (!HasGame(dir)) return {};
     // <library>\steamapps\common\<game>: the manifest is two folders up.
     Game g = FromManifest(dir.parent_path().parent_path());
     std::error_code ec;
@@ -125,6 +118,11 @@ Game GameAt(const fs::path& picked) {
     g.dir = dir;
     g.exe = dir / kGameExe;
     return g;
+}
+
+std::uint32_t StartGame(const fs::path& exe, const fs::path& instance, void** keep) {
+    // With the two Steam variables Steam does not start the game a second time by itself.
+    return StartProgram(exe, L"-nolauncher", {{L"ST2_DIR", instance.native()}, {L"SteamAppId", Wide(kAppId)}, {L"SteamGameId", Wide(kAppId)}}, keep);
 }
 
 Account FindAccount(const fs::path& steam, std::uint32_t active) {

@@ -63,8 +63,76 @@ static void Waking() {
     CHECK(run(2000, true, false, false) && run(8000, false, false, false));            // a save that begins in the private room
     CHECK(!run(300000, false, false, true) && !run(3000, false, true, false));         // the scene that plays as he leaves it is everybody's
 }
+static void InTheDark() {
+    using D = campaign::Dark;
+    D::Sight s;
+    const auto stays = [&](D& d, u64& t, u64 ms) { for (const u64 end = t + ms; t < end; t += 250) if (const auto a = d.Step(t, s); a != D::wait) return a; return D::wait; };
+    u64 t = 1000;
+    D other;                                                         // a place of the other map: back, and if that leads into it again: stopped
+    s.free = s.known = true;
+    CHECK_EQ(stays(other, t, 9900), D::wait);
+    CHECK_EQ(stays(other, t, 500), D::back);
+    t += 3000;
+    CHECK_EQ(stays(other, t, 11000), D::stop);
+    t += 200000;
+    CHECK_EQ(stays(other, t, 11000), D::back);                        // much later, another time
+    s.known = false;
+    D fresh;
+    CHECK_EQ(stays(fresh, t, 11000), D::stop);                        // nobody knows where it stood
+    s.known = s.place = s.others = true;
+    D far;                                                           // the others watch it, far away on this map: taken there, once
+    CHECK_EQ(stays(far, t, 1900), D::wait);
+    CHECK_EQ(stays(far, t, 500), D::fetch);
+    CHECK_EQ(stays(far, t, 57000), D::wait);
+    CHECK_EQ(stays(far, t, 1500), D::back);                          // that did not help
+    D dead;
+    s.free = false;
+    CHECK_EQ(stays(dead, t, 31000), D::back);                         // the dead and who is in his room are not taken anywhere
+    s.ended = true;
+    D missed;
+    CHECK_EQ(missed.Step(t, s), D::jump);                            // the others are through: no scene for him
+    s = {.place = true, .free = true, .known = true};
+    D near;                                                          // the scene is his own: its place loads in time
+    CHECK_EQ(stays(near, t, 40000), D::wait);
+    near.Over();
+    CHECK_EQ(stays(near, t, 40000), D::wait);
+}
+static void WhoIsWaitedFor() {
+    using E = campaign::Expected;
+    const auto until = [](const E& e) { u64 t = 0; while (t < 100000 && !campaign::NotExpected(t, e)) t += 100; return t; };
+    CHECK_EQ(until({}), 8100u);                                      // his game does not get to it
+    CHECK_EQ(until({.map = true}), 0u);
+    CHECK_EQ(until({.map = true, .cut = true, .dark = true}), 0u);   // in the dark on the other map
+    CHECK_EQ(until({.remote = true}), 0u);
+    CHECK_EQ(until({.away = true}), 1100u);
+    CHECK_EQ(until({.cut = true}), 8100u);                           // in another scene, however long that is
+    CHECK_EQ(until({.cut = true, .dark = true}), 15100u);
+    CHECK_EQ(until({.cut = true, .same = true}), 100000u);           // it begins here
+}
+static void WhereTheOthersAre() {
+    CHECK(campaign::SameEvent(false, 10000, 9000));                  // announced after his game began to wait
+    CHECK(campaign::SameEvent(false, 10000, 15000));                 // his order came a little later than their scene
+    CHECK(!campaign::SameEvent(false, 10000, 190000));               // begun three minutes before his own next scene
+    CHECK(campaign::SameEvent(true, 10000, 190000));                 // a later part of theirs
+}
+static void OnTheShelf() {
+    CHECK(campaign::LeftOnShelf(50000, 50000) && campaign::LeftOnShelf(60000, 50000));             // on his way out
+    CHECK(!campaign::LeftOnShelf(70000, 50000) && !campaign::LeftOnShelf(50000, 0));               // long gone, or never there
+}
+static void SinceTheLoad() {
+    using campaign::NewsSinceLoad;
+    CHECK(NewsSinceLoad(true, true, false, false) && NewsSinceLoad(true, true, false, true));      // the save has another value
+    CHECK(!NewsSinceLoad(true, true, true, false));
+    CHECK(NewsSinceLoad(true, false, false, false) && !NewsSinceLoad(true, false, false, true));   // the save does not have it
+    CHECK(!NewsSinceLoad(false, false, false, false) && !NewsSinceLoad(false, true, false, false));
+}
 int main() {
+    WhoIsWaitedFor();
+    WhereTheOthersAre();
+    SinceTheLoad();
+    OnTheShelf();
     Waking();
+    InTheDark();
     HostLoads();
     GuestLoads();
     Counts();

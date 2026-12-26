@@ -9,6 +9,7 @@
 #include "../transfer.hpp"
 #include "../world.hpp"
 #include "players.hpp"
+#include "players_beside.hpp"
 #include "players_bodies.hpp"
 #include "world_common.hpp"
 
@@ -16,6 +17,11 @@ namespace st2 {
 namespace {
 using bodies::Body;
 using bodies::Transform;
+
+bind::Fn<void(u8* player, const void* transform, int mode, void*, u8)> TeleportSam{"players", "PlayerTeleport"};
+bind::Fn<u8(const double* from, const double* to, u32 layer, u8* without, u8 and_its_children, u8, u64, double* hit, float* normal, u32* material, u8** entity, u8** body, i32* part, u32*)>
+    IntersectLine{"players", "Script_IntersectLine"};
+constexpr u32 kPlayer = 8;              // the collision layer of the player: what he stands on and walks into, floors of houses as well
 
 constexpr double kSilent = 10000;       // ms: a game that ended or lost its line has its place kept for minutes, but must not stand there frozen
 constexpr double kDrawDistance = 400;   // metres; further away nobody can be made out
@@ -180,6 +186,7 @@ public:
             others_[who].Add(std::move(f), session::Ms());
             ++counters["frames_in"];
         }
+        StepAside();
         g_drawn.clear();
         i64 drawn = 0;
         for (auto& [id, r] : others_) drawn += Draw(id, r);
@@ -268,6 +275,45 @@ private:
         if (!have || !(f.flags & 1) || f.area != g_world.area || away > kDrawDistance || inside) { r.body.reset(); return 0; }
         return Put(r, f, id);
     }
+    // A guest arrives exactly where the host stands. The one with the higher number goes a step aside, at once and only then: who has
+    // moved already is a player who walks, and two of them may stand as close as they like.
+    void StepAside() {
+        if (!g_world.in || !session::GuestRole()) { came_ = 0; return; }
+        const u64 now = NowMs();
+        const beside::Point own{g_world.pos[0], g_world.pos[1], g_world.pos[2]};
+        if (g_world.phase != Phase::world || !Acting() || !session::Up()) return;
+        if (came_ != g_world.serial) { came_ = g_world.serial; came_ms_ = aside_ms_ = now; aside_tries_ = 0; came_at_ = own; }
+        if (aside_tries_ >= 5 || now - came_ms_ > 15000 || now < aside_ms_ || !bodies::OnFoot()) return;
+        if (Distance(own.data(), came_at_.data()) > 0.4) { aside_tries_ = 5; return; }
+        std::vector<beside::Point> others;
+        bool inside = false;
+        for (const auto& [id, r] : others_) {
+            if (r.frames.empty() || !(r.frames.back().flags & 1) || r.frames.back().area != g_world.area) continue;
+            const double* p = r.frames.back().pos;
+            others.push_back({p[0], p[1], p[2]});
+            inside |= id < session::Self() && Distance(p, own.data()) < beside::kNear;
+        }
+        if (!inside) return;
+        ++aside_tries_;
+        aside_ms_ = now + 1000;
+        Transform t = At<Transform>(g_world.entity, 0xE8);
+        const auto line = [](const beside::Point& from, const beside::Point& to, beside::Hit& hit) {
+            float normal[4]{};
+            u32 material = 0, more = 0;
+            u8 *entity = nullptr, *body = nullptr;
+            i32 part = -1;
+            if (!IntersectLine(from.data(), to.data(), kPlayer, g_world.entity, 1, 0, 0, hit.at.data(), normal, &material, &entity, &body, &part, &more)) return false;
+            hit.up = normal[2];
+            return true;
+        };
+        beside::Point to;
+        if (!beside::Find(own, std::atan2(t.rot[1], t.rot[0]), others, line, to)) { ++counters["no_room_beside"]; return; }
+        Log("players: %.1f m aside, not into the one who stands there", Distance(own.data(), to.data()));
+        std::copy(to.begin(), to.end(), t.pos);
+        TeleportSam(g_world.player, &t, 0, nullptr, 0);
+        came_at_ = to;
+        ++counters["stepped_aside"];
+    }
     // On a vehicle he belongs into the seat of the copy that is drawn here: that one follows its own table, a little ahead of his poses.
     static Transform Where(Remote& r, const Frame& f, PlayerId id) {
         Transform t = ToTransform(f);
@@ -352,6 +398,10 @@ private:
     u64 next_ = 0;
     double lay_[3]{}, lay_ms_ = 0;      // where the own body lay when it was last looked at; 0: he lives
     bool taken_ = false;                // and it lies there no more
+    u32 came_ = 0;                      // the world he stepped aside in
+    int aside_tries_ = 0;
+    u64 came_ms_ = 0, aside_ms_ = 0;
+    beside::Point came_at_{};
 } g_players;
 }  // namespace
 

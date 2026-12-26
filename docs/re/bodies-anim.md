@@ -1,7 +1,7 @@
 # Bodies and animation (DS2.exe build 23923251, image base 0x140000000)
 
 Drawing the other players as real characters with real animation. Labels: PROVEN (read in the code or parsed from the data), LIKELY, GUESS.
-Everything here is static analysis; nothing has run in the game yet. Entity basics (transforms, GUIDs, removal) are in `player-entity.md`.
+LIVE = seen in a run of the game. Entity basics (transforms, GUIDs, removal) are in `player-entity.md`.
 
 ## 1. What to build on
 
@@ -16,18 +16,77 @@ Everything here is static analysis; nothing has run in the game yet. Entity basi
 
 ## 2. The bodies
 
-`python tools/re/ds2_archive.py bodies` checks this table against the installed game (all five pass). Run it after every game update.
+`native/mod/characters.hpp` is the list with keys and names, `kSources` in `players_bodies.cpp` has the two UUIDs of each: a root the game can load and the
+character's EntityResource, which comes with it. The order in both must be the same (checked when compiling). `python tools/re/ds2_archive.py bodies` checks all of them against the installed game. Run it after every game
+update. All of these were loaded and looked at from the front and the side, standing and running,
+and once more from the front and from behind with everything Sam can carry. LIVE
 
-| Name | Root UUID (group) | EntityResource UUID (group/index) | Children[n] | Parts (hidden) | Closure |
-|---|---|---|---|---|---|
-| **Tomorrow, porter suit** | 30527b0a-d974-1a45-b4ca-85785823abbe (1132) | **aeec4a27-6e4c-7e48-96f3-f1a4275da35b** (1132/1071) | 2 | 29 (10) | 338 groups, 25 MB |
-| **Sam, porter suit** | 130f2b85-09d9-dc4a-9696-83e765cf4689 (2532) | **da8898ed-bc1c-1848-a2f7-d78d16ebc156** (10821/9) | 12 | 20 (0) | 16 MB |
-| Sam, casual clothes | 09d714b0-7e03-9948-b3fe-6c8e02d19df4 (699) | 8cdbcb45-2985-fe42-86d6-5998c0554d6a (1046/13) | 4 | 23 (1) | 13 MB |
-| Fragile | b31b142c-c428-4a4e-87f7-a46cd6e6147f (9721) | 63f4eaf1-2704-8244-a625-6861e63f1359 (10832/7) | 3 | 27 | 10 MB |
-| Generic porter | fa24f251-524e-bf43-bf0d-bebe8245f3b9 (23599) | b2369a61-1dc8-5d47-903c-370b0c4599c2 (53283/104) | 1 | 61 (30) | 5 MB |
+| Key | Name | EntityResource (group/index) | MB of core data it pulls in |
+|---|---|---|---|
+| `sam` | Sam | 10821/9 | 16 |
+| `tomorrow` | Tomorrow | 1132/1071 | 25 |
+| `fragile` | Fragile | 10832/7 | 10 |
+| `sam_casual` | Sam, casual | 2532/880 | 16 |
+| `porter` | Porter | 53283/104 | 5 |
+| `sam_home` | Sam, at home | 8453/360 | 19 |
+| `sam_jacket` | Sam, jacket | 3747/6 | 42 |
+| `sam_coat` | Sam, long coat | 6745/619 | 10 |
+| `sam_bridges` | Sam, Bridges | 15951/0 | 4 |
+| `tomorrow_dress` | Tomorrow, dress | 2764/6 | 41 |
+| `tomorrow_jacket` | Tomorrow, jacket | 10104/7 | 11 |
+| `fragile_suit` | Fragile, suit | 2488/7 | 15 |
+| `fragile_coat` | Fragile, coat | 1502/1320 | 21 |
+| `fragile_jacket` | Fragile, jacket | 11837/48 | 14 |
+| `rainy` | Rainy | 10822/159 | 15 |
+| `rainy_raincoat` | Rainy, raincoat | 4585/6 | 12 |
+| `rainy_jacket` | Rainy, jacket | 10841/6 | 15 |
+| `tarman` | Tarman | 5769/6 | 13 |
+| `tarman_jacket` | Tarman, jacket | 2759/348 | 39 |
+| `die_hardman` | Die-Hardman | 1297/873 | 39 |
+| `die_hardman_jacket` | Die-Hardman, jacket | 2756/67 | 39 |
+| `deadman` | Deadman | 898/6 | 29 |
+| `deadman_coat` | Deadman, lab coat | 2404/256 | 29 |
+| `heartman` | Heartman | 3741/8 | 20 |
+| `heartman_jacket` | Heartman, jacket | 2757/322 | 39 |
+| `doctor` | The Doctor | 9269/209 | 9 |
+| `lockne` | Lockne | 2782/8 | 52 |
+| `charlie` | Charlie | 9777/226 | 1 |
+| `president` | The President | 6890/59 | 15 |
+| `neil` | Neil | 5278/7 | 13 |
+| `neil_suit` | Neil, suit | 12466/151 | 16 |
+| `lucy` | Lucy | 12465/119 | 23 |
+| `amelie` | Amelie | 14558/637 | 17 |
+| `higgs` | Higgs | 45/799 | 49 |
+| `higgs_armor` | Higgs, armor | 829/23344 | 91 |
+| `adventurer` | The Adventurer | 17211/8 | 5 |
+| `pizza_chef` | The Pizza Chef | 1050/5407 | 21 |
+| `official` | Government official | 2090/609 | 37 |
+| `bridges_guard` | Bridges guard | 1786/314 | 42 |
+| `bandit` | Bandit | 1468/634 | 6 |
+| `skeleton` | Skeleton soldier | 14033/6 | 5 |
+| `ghost_mech` | Ghost mech | 5432/7 | 13 |
+| `ghost_mech_robe` | Ghost mech, robe | 30/6 | 50 |
 
-Closure = core data of the group and everything it pulls in. Textures and meshes stream on top of that. Fragile's outfit was not identified
-(her face data stops the reader). The porter has 61 parts with 30 hidden, so it is probably a mix-and-match set (LIKELY).
+Textures and meshes stream on top of the core data. Measured in the world: 33 to 330 ms from asking to standing there, 30 to 300 MB more private memory for
+the first body of a kind, next to nothing for the second one. LIVE
+
+Who is **not** in the list, out of 205 human actors in the data:
+
+| Who | Why not |
+|---|---|
+| Everybody in the shelters and distribution centres (45 actors such as 477/8893, 1382/3083, 1944/2577), Fragile 1027/140, the Doctor 1373/1164, the President 3564/17 | only made as holograms: dark, with stripes across body and face. LIVE |
+| Sam 993/1058, Higgs 978/2050 and 31127/3130, Sam 1046/13, Die-Hardman 903/4200 and 6916/205 | naked, bare-chested or in a skin of tar. LIVE |
+| 2637/1841, 2754/*, 8057/2, 8059/2, Lucy 1771/4140, Tomorrow 1502/3249 and 1908/7, Neil 484/281 | bodies of tar. LIVE |
+| President 1743/7017, Sam 1050/1529 and 10797/6, 843/8154, 2774/1159 | without a head, or only pieces. LIVE |
+| Red Samurai 1649/7, 44/23883 | 2.5 m tall: no vehicle, ladder or terminal fits him |
+| Dollman 1431/683 | 0.4 m tall. On Sam's hip he is already |
+| Children (skeletons 37c7349a and a3c5799b) | never |
+| Woman 1221/432 | a stand-in without finished clothes. LIVE |
+| Lucy 12486/4 | gives away a scene |
+| The other outfits of Tomorrow and Fragile | dirty or bloody versions of those above |
+
+20 actors have the 80 joints but another layout (0x8978DD61, 0x8E1EA9A8): puppets and machines without a human's proportions. The faces of guests are a second
+skeleton on a body from the list of holograms.
 
 ### Tomorrow, porter suit (group 1132, `l600_nr3/package.00.00.core`)
 
@@ -37,11 +96,11 @@ The group is the epilogue sequence and no other group has those textures. PROVEN
 - SpawnSetup `12a659a4-b799-984c-8665-15fbd77b8db0` (1132/3029). Skeleton `c96eee61-9718-9849-a8e4-fc6a7bd4192c` (28950/0).
 - **Hood**: hood down is the default. Part `63374d43-3f95-2f46-b806-398e5073eac8` (hood down, 1132/1512) is shown; part
   `9255213b-8597-ff4f-9d99-9435a5eac96d` (hood up, 1132/1385) has `IsHideAndDisableDefault`. Swap them with EnableModelPart (section 6). PROVEN
-- Also hidden by default: canteen, gloves, chest pouches and some mounts. Whether bare hands look right is probe 5.
+- Also hidden by default: canteen, gloves, leg pouches and some mounts. The mod shows the gloves (`bodies-gear.md` section 7).
 - Extra actors in the same group follow her skeleton through `CoverModelFromArtPartsToArtPartsComponentResource` (source skeleton c96eee61):
   loose hair `213d4f43-c118-ed46-8f2e-bb755ea75457` (204 joints) and necklace `899c1804-e6d1-ba4f-af28-6d8961bb0b33` (57 joints). The body has its own hair
   part (`tmr_hair_epi`), so the first version does not need them. Cigarette 9d6eef36-..., photo 96ab6d17-... are props.
-- Her ordinary dress: 829/31726, 1715/230, 553/509 (`tmr_drss_*`). Do not use.
+- Her dress and jacket: 2764/6, 10104/7, 552/18835, 829/31726. 1715/230, 553/509 and 981/4053 are dirty versions.
 
 ### Sam
 
@@ -57,14 +116,27 @@ The group is the epilogue sequence and no other group has those textures. PROVEN
 
 ### Proportions (bind pose, metres)
 
-| | hips height | thigh + shin | upper arm + forearm |
-|---|---|---|---|
-| Sam | 1.000 | 0.838 | 0.475 |
-| Tomorrow | 0.996 | 0.802 (0.957 of Sam) | 0.554 |
-| Fragile | 0.945 | 0.797 (0.951 of Sam) | 0.518 |
+| Skeleton | hips height | thigh + shin | upper arm + forearm | head joint |
+|---|---|---|---|---|
+| Sam 4706daa3 | 1.000 | 0.837 | 0.526 | 1.600 |
+| Tomorrow c96eee61 | 0.996 | 0.802 | 0.554 | 1.573 |
+| Fragile a1760f1d | 0.945 | 0.797 | 0.518 | 1.509 |
+| Rainy 6bb81f65 | 0.904 | 0.770 | | 1.480 |
+| Tarman 68b6b6e4 | 0.945 | 0.790 | | 1.509 |
+| Die-Hardman 4e7c3a1c | 1.020 | 0.880 | | 1.676 |
+| Deadman df4d56f2 | 1.000 | 0.790 | | 1.584 |
+| Heartman 7b7ae097 | 1.070 | 0.890 | | 1.716 |
+| Doctor 260a71d6 | 0.980 | 0.848 | | 1.520 |
+| Lockne 43725a54 | 0.995 | 0.847 | | 1.578 |
+| President 88b318bf | 1.053 | 0.894 | | 1.680 |
+| Neil c4e6dbc1 | 0.980 | 0.804 | | 1.624 |
+| Lucy c3b86efd | 0.989 | 0.845 | | 1.601 |
+| Amelie 5c8a0dc6 | 0.975 | 0.822 | | 1.578 |
+| Higgs 909f6dfb | 1.060 | 0.890 | | 1.698 |
+| Pizza Chef a0968402 | 0.862 | 0.700 | | 1.462 |
+| Ghost mech 60e86396 | 1.134 | 0.977 | | 1.848 |
 
-Bind rotations differ by up to 11 degrees at Tomorrow's shoulder and arm and 24 at the thumbs. Copying Sam's local rotations is a good start;
-the exact form is `q = bindBody * inverse(bindSam) * qSam` per joint (probe 4 chooses).
+All others in the list have Sam's own skeleton.
 
 ### What is not usable
 
@@ -106,22 +178,14 @@ step 1 and refuse the body when it is not. PROVEN
 
 Locks are internal (16 by GUID hash, mgr+0x570, mgr+0x590), so any thread may call. Use the game thread anyway.
 
-**From the root to the EntityResource.** An actor is not a root, but all five have the same path of plain references. PROVEN for all five:
+**From the root to the EntityResource.** `FindObjectByUUID` 0x1426DB800 `(any, GGUUID*)` finds the EntityResource by its own UUID as soon as the root is loaded. No
+walk through the cutscene is needed. LIVE for all characters of section 2.
 
-```
-ObjectCollection: count i32 +0x38, T** +0x40          any index: its init (0x142078490) builds a sorted list
- -> the EntityPlaceHolder (index 0 in the file)
- -> EntityPlaceHolder.EntityResource                  +0x60
- -> EntityResource.EntityComponentResources           +0x48 [0]
- -> SequenceNetworkComponentResource.SequenceNetwork  +0x20
- -> SequenceNetworkResource.EntityVariables           +0x40 [0]
- -> SequenceOriginLocatorVariable.Children            +0x20 [n of the table]
- -> SpawnSetupSequenceEntityVariable.SpawnSetup       +0x68
- -> SpawnSetup.EntityResource                         +0x28
-```
-
-The other arrays are `{i32 count, i32 capacity, T* data}`. In the mod do not trust `[0]` or `[n]`: search every array, and accept only the object whose UUID
-(+0x10) is the EntityResource UUID of the table. Check every type through its vtable and every pointer before reading.
+**A copy without a life of its own.** Some characters exist only as people of the world, with AI, voice and controllers. The mod then makes a description of its
+own that names only what draws: SkinnedModelResource, ArtPartsDataResource, ArtPartsVariationResource, StencilBufferComponentResource,
+ExternalAnimationComponentResource, FootPlacementComponentResource, LodDistanceOverrideComponentResource and DSPlayerTakeOverStateComponentResource. Its methods
+are those of a plain EntityResource. Rainy, Tarman, Heartman, Neil, Charlie, the President, Fragile's suit, the skeleton
+soldier and the ghost mech are made this way. LIVE
 
 **Keep the Ref for as long as a body from it exists.** The entity holds its resource, but the group's meshes and textures belong to the group (LIKELY).
 Hold one Ref per kind of body, not per player.
@@ -188,9 +252,16 @@ model.
 - **Suppress**: nothing else writes the pose of an actor without a sequence. Foot placement answers a Modify message inside Animate, so our later write
   wins. Never bind the body to a sequence. Neutralise the blend by checking that +0x2F0 is 0.
 
-What to write per joint, as in DS1: rotation from the wire; translation and scale from the body's **own** bind pose (Skeleton+0x20), except joint 0 (Sam's)
-and joint 1, the hips (Sam's, translation times the leg ratio 0.957 for Tomorrow, 0.951 for Fragile, 1 for Sam). Read the bind pose from the skeleton resource,
-not from the first pose seen: DS1 latched a moving pose once and got wrong legs.
+What to write per joint (`pose::Fit`): the rotation from the wire; translation and scale from the body's **own** bind pose (Skeleton+0x20), except joint 0 (Sam's). Then:
+
+- **Hips**: standing, the height above the sole of the foot times the ratio of the legs, so every body stands on the ground with its own ankles. Sitting and lying,
+  the hips are where Sam's are: the seat and the ground are at his height. Between 0.55 and 0.9 of his leg length one goes over into the other.
+- **Feet**: thigh and shin are turned so that the foot is where Sam's foot is, seen from the hips' height.
+- **Hands**: the same for the arms, but only for hands above the hips: what is held, a handle or a rung is where Sam's hand is. Hanging arms keep their own length.
+
+A body with Sam's proportions takes the plain copy. `tests/pose_tests.cpp` checks feet and hands.
+
+Seen on Tomorrow: standing, walking, crouching, aiming, two cases in her hands, on the bike, in the truck, on a rope, on a ladder (feet on the rungs), wading. LIVE. Not seen: swimming.
 
 **Parts**: `EnableModelPart` 0x14022D8A0 `(Model*, ModelPartResource*, bool)`, matched by the part's UUID. Hood up = enable 9255213b, disable 63374d43. PROVEN
 
@@ -218,39 +289,43 @@ DS2 makes this easier than DS1: the capsule is described by a resource and the e
 ## 8. With N players
 
 - **Owner**: each player owns their pose, transform, chosen body and part state. Nobody else writes them. The host only forwards.
-- **Identity**: body kind = a short name from section 2 (`tomorrow_porter`), never a pointer or an index. Body entity GUID = hash(session, slot, spawn counter).
+- **Identity**: body kind = the key from section 2, never a pointer or an index. Body entity GUID = hash(session, slot, spawn counter).
   Pose packets carry slot, spawn counter, sender time and sequence number.
-- **Order**: slot 0 Sam, slot 1 Tomorrow in the porter suit; then Fragile and the porter; free choice in the launcher. Several players may choose the same body: one
+- **Choice**: free, in the launcher. Several players may choose the same body: one
   Ref, several entities.
 - **Every sender is a Sam underneath**, so all wire poses are in Sam's skeleton. The receiver retargets to the body it draws, so changing body needs no new format.
 - **Bandwidth**: 59 joints x 6 bytes (smallest three) + root and hips = about 400 bytes; 30 Hz = 12 KB/s per player. With 8 players and a host that relays
   everything it uploads 7 x 7 streams = 590 KB/s (4.7 Mbit/s). So lower the rate with distance per receiver, or send poses directly between players.
-- **Failure is per body.** If one kind cannot be loaded, use Sam's body for that player and report it; never stop the others.
+- **Failure is per body.** A kind that is unknown, cannot be loaded, or could not be made three times is drawn as Sam; the others go on.
 - Do not index anything by "the partner". DS1's single partner slot is why only two of eight players were in sync.
 
 ## 9. Pitfalls
 
 - Load priority 0 is **unload** here.
 - The root is a whole cutscene: placeholders, cubemap, render and fog zones. Loading makes the objects exist; it should not place them in the world
-  (LIKELY: that is ObjectActivationManager's job, 0x146266940). Probe 1.
+  (LIKELY: that is ObjectActivationManager's job, 0x146266940).
 - The game itself loads and unloads group 1132 around the epilogue. The Ref keeps our copy; do not assume we are the only user.
 - Never call the spawn or load functions from inside Animate: entity updates may run on worker threads (LIKELY). Queue it for the game thread.
-- Remove bodies before a load, fast travel, return to the title, and before saving starts, unless probe 6 shows they stay out of the save.
+- Remove bodies before a load, fast travel, return to the title.
 - Do not write a pose when joint count or layout hash is not 80 / 0x449C2F83.
 
-## 10. Live probes, most important first
+## 10. The local player as his character
 
-1. **Load** root 30527b0a with priority 7 in the open world. Log the time until loaded, memory, and whether fog, light or the scene changes.
-   No change: the approach stands. Change: fog/render zones register on load; then look for the group's smaller parents or clear those objects first.
-2. **Walk** the path of section 4 and log type and UUID at each step. Reaching aeec4a27-... confirms every offset; a wrong type at a step tells which one is off.
-3. **Spawn** her 2 m in front of Sam. Log components, entity+0x98 flags, +0x22C, thread id of Animate for her and for Sam, and calls per second.
-   Different thread ids: updates run in jobs, keep the sequence lock. Calls stop when Sam looks away: force a wake or ForceUpdate.
-4. **Echo**: write Sam's pose of 1 second ago into her. Compare shoulders and hands with and without the bind rotation correction. Feet slide or sink:
-   adjust the leg ratio.
-5. **Parts**: look at her from all sides. Bare hands or missing pieces: enable the hidden glove part (1132/35); check the hood swap.
-6. **Save** with a body present, then load. A second body or an error: entities persist, so remove them before saving.
-7. **Capsule**: walk into her. Log the mover's vtable (0x1434189F8 rigid body, 0x1434185F8 proxy). Sam stops: done. She falls or drifts: set transform and velocity
-   later in the frame.
-8. **Seven bodies** at once (2 Sam, 2 Tomorrow, Fragile, 2 porters): frame time, memory, and removal of all in one tick.
-9. **Take-over component** on Sam's body: change the local outfit, spawn again. Wrong look for remote players: apply the variation with 0x140B468E0, or
-   skip that component.
+`players_self.cpp`. The game goes on with its Sam; his body is unseen and the chosen one hangs on him. With "sam" picked nothing of this runs.
+
+- **The body is a child of Sam**, attached to his joint 0 like a piece of gear (`Entity_SetParentAndAttachToHelperByUUID`), collision off. Children are updated after
+  their parent in the same frame, so it takes the pose Sam got in this update and never lags. PROVEN.
+- **Sam's own skeleton gets the character's proportions** after his animation (`OwnAnimated`): gear, cargo and weapon hang on his joints and so sit right on the other
+  body. The pose that is sent is read before that. An update that moves nothing leaves our joints in the pose: they are recognised and not taken for his.
+- **Hiding him**: `DSPlayerModelControlComponent` (Sam+0x5720) is the game's switchboard for the parts of his body. Per part k < 0x93: i32 +0x58+8k its controller in the
+  ArtParts component (-1 none), u64 +0x5A8+8k a set of reasons to hide it (37 in use, bit 63 is ours), u8 +0x2A80+k "hidden by default". A part with that byte shows as
+  soon as its set differs from the default at +0x2A78, so no bit may be set there. k = 0 and the set at +0x598 are the whole entity. 0x140EC44D0 applies all of it in every
+  update. Only the topmost parts are set: what hangs on them goes with them, and the hoods' own flags stay readable for the other players. PROVEN.
+- His exoskeleton stays in sight on every character. Boots and gloves are entities of their own (bodies-gear.md 7), and so are the hats and masks that a character does
+  not take: these are hidden with `Entity_SetHidden` (flag bit 2), which the game's equipment code does not write.
+- **Close to the camera** Sam fades by `DSMeshAlphaComponent` (alpha +0x78); every piece has one that takes its parent's. The body and its head (a child of its own) get the
+  same component from Sam's resource, or a head without a body stands before the camera. PROVEN.
+- **Who is seen when**: scenes and private rooms show Sam. So does everything before the body is there, posed and 0.7 s old, a body that got no pose for ten updates, and
+  a character that cannot be loaded. In the Seam it is the character who swims.
+- **A guest arrives on the host's feet**, because he loads the host's save. The one with the higher number steps 1.3 to 3.4 m aside (`players_beside.hpp`), once, to a
+  level place of the same height with nothing in between, rather one with room for the camera behind his right shoulder: `Script_IntersectLine` on layer 8 (Player). Layer 14 does not see the floors of houses. PROVEN.

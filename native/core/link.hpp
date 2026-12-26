@@ -91,7 +91,8 @@ public:
 private:
     friend class Link;
     std::vector<Link*> links_;
-    std::size_t turn_ = 0;
+    std::size_t turn_ = 0, bulk_turn_ = 0;
+    bool bulk_next_ = false;
     Pace pace_{0};
     double tokens_ = 0;
     u64 tick_ms_ = 0, queue_ms_ = 0;
@@ -123,6 +124,7 @@ public:
     u64 last_rx_ms() const { return last_rx_ms_; }
     std::size_t queued_bytes() const { return queued_; }
     std::size_t queued_bytes(Chan c) const { return out_[static_cast<unsigned>(c)].queued; }
+    int arriving(Chan c) const;  // how much of the message that is on its way to us is here, in percent; -1: none is
     // Peer clock minus ours, from the sample with the smallest round trip.
     double clock_offset_ms() const { return clock_offset_; }
     bool has_clock() const { return have_clock_; }
@@ -163,14 +165,14 @@ private:
         std::vector<u32> cookies;
     };
 
-    void SendPacket(u64 now_ms, bool with_data);
+    void SendPacket(u64 now_ms, bool with_data, bool bulk_first);
     bool PutFragments(Chan chan, Bytes& body, Sent& rec);
     void OnAck(u32 ack, u64 bits, u64 now_ms);
     void Settle(Sent& s, bool delivered, u64 now_ms);
     void OnFragment(Reader& r);
     void Look(u64 now_ms);           // the parts of Line::Tick
     void Adapt(u64 now_ms);
-    bool SendNext(u64 now_ms);
+    bool SendNext(u64 now_ms, bool bulk_first);
     void Answer(u64 now_ms);
     void DetectLoss(u64 now_ms);
     bool WantsToSend() const;
@@ -200,7 +202,7 @@ private:
     Pace pace_;              // of this player's own way, behind the line
     Count own_, shared_;     // what became of our packets, for pace_ and for the line's
     u64 base_ms_ = 0;
-    bool fill_empty_ = false, bulk_turn_ = false;
+    bool fill_empty_ = false;
     std::size_t queued_ = 0;
     bool failed_ = false, peer_closed_ = false;
     bool have_clock_ = false;

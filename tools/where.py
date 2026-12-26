@@ -1,7 +1,7 @@
-"""Function and line of an st2.dll address from a crash log:  python tools/where.py 0x8d727 ... [--dll build/Release/st2.dll]
+"""Function and line of an winhttp.dll address from a crash log:  python tools/where.py 0x8d727 ... [--dll build/Release/winhttp.dll]
 Only true for the very build that crashed: compare the time of the run with the dll's."""
 import ctypes, sys, os
-a = sys.argv[1:]; dll = 'build/Release/st2.dll'
+a = sys.argv[1:]; dll = 'build/Release/winhttp.dll'
 if '--dll' in a: i = a.index('--dll'); dll = a[i + 1]; del a[i:i + 2]
 h = ctypes.windll.dbghelp; H = ctypes.c_void_p(0x1234); B = 0x10000000
 h.SymSetOptions(0x12); h.SymInitialize(H, None, False)

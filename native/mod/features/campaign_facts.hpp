@@ -5,6 +5,7 @@
 #include <nmmintrin.h>
 
 #include "campaign.hpp"
+#include "campaign_rules.hpp"
 
 namespace st2::campaign {
 
@@ -68,7 +69,11 @@ public:
         for (auto& m : marks_) m.clear();     // everything is read anew: a fact the save does not have must not pass for one that is right
         for (auto& [id, r] : recs_) r.queued = r.applying = r.seen = r.had = false, r.asked = 0, r.changed = 0, r.fights = 0, r.fight_until = 0;
         // This world starts from what the save says. Whatever a script changes from then on is news, also before the first look at it.
+        // A new game comes from no save: the list of the last load says nothing about it.
         std::lock_guard l(saved_mutex_);
+        world_loads_ = loads_;
+        from_save_ = loads_ != based_loads_;
+        if (!from_save_) return;
         for (const auto& [name, f] : saved_) {
             Rec& r = recs_[IdOf(name)];
             r.name = name;
@@ -298,6 +303,7 @@ private:
         ReleaseSRWLockShared(lock);
         std::lock_guard g(saved_mutex_);
         saved_.swap(all);
+        ++loads_;
     }
     void Scan(u32 budget) {
         u8* db = FactDb ? *FactDb : nullptr;
@@ -340,12 +346,13 @@ private:
         ++pass_;
         if (based_ || pass_ < base_pass_ || (g_f.guest && g_f.now - g_f.world_since < 10000)) return;
         based_ = true;      // from here on a difference is news
+        based_loads_ = world_loads_;
         Log("campaign: %zu facts known, %zu in the table", recs_.size(), session::Count(kFact));
         for (auto& [id, r] : recs_) {
             if (!r.has_table) {
-                if (r.now == r.base) continue;
-                if (r.flags & 1) r.changed = g_f.now, Count("facts_since_load")++, Queue(id, r);     // the others have what the save said
-                else r.base = r.now;
+                if (!r.seen) continue;
+                if (NewsSinceLoad(r.flags & 1, r.had, r.now == r.base, r.now == Val{})) r.changed = g_f.now, Count("facts_since_load")++, Queue(id, r);     // the others have what the save said
+                else r.base = r.now, r.had = true;
                 continue;
             }
             if (g_f.guest) ApplyLater(id, r);
@@ -366,7 +373,7 @@ private:
         r.seen = true;
         if (!based_) {
             r.now = f.v;
-            if (!r.had) r.base = f.v, r.had = true;
+            if (!r.had && !from_save_) r.base = f.v, r.had = true;
             return;
         }
         if (!first && r.now == f.v) return;
@@ -527,6 +534,8 @@ private:
     std::vector<Found> found_;
     std::mutex saved_mutex_;
     std::vector<std::pair<FactName, Found>> saved_;      // all facts as the last load left them
+    u32 loads_ = 0, world_loads_ = 0, based_loads_ = 0;  // how many there were: by now, when this world began, in the last world that was read
+    bool from_save_ = false;                             // this world began with a load: a fact its save does not have was written since
     std::vector<u64> queue_;                   // changed here, not yet told
     std::deque<u64> apply_;                    // changed in the table, not yet here
     std::vector<u64> resting_;                 // to apply once the fight over them has paused

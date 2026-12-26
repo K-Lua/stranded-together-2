@@ -8,6 +8,8 @@ scenario file, gives a verdict with logs, pictures and numbers, and leaves the P
 pwsh testenv\check.ps1                       # build and test, with fake games only (about 15 s)
 pwsh testenv\st2test.ps1 check boot          # is the scenario right, could it run now? changes nothing
 pwsh testenv\st2test.ps1 run host-guest      # run it
+pwsh testenv\st2test.ps1 run menu            # everybody back to the main menu and into another save
+pwsh testenv\st2test.ps1 run local           # the same as two halves of one screen (hidden too): the local test of the launcher
 pwsh testenv\st2test.ps1 show last           # what came out
 ```
 
@@ -24,7 +26,7 @@ pwsh testenv\st2test.ps1 show last           # what came out
 
 | Option | What |
 |---|---|
-| `--bin <folder>` | where `st2.dll` and `winhttp.dll` are; default: the newest below `build/` |
+| `--bin <folder>` | where `winhttp.dll` is; default: the newest below `build/` |
 | `--ini <game>=<file>` | this game gets a ready `st2.ini`, as the launcher wrote it |
 | `--any-build` | also with a game version the mod was not made for (known ones: `kBuilds` in `places.cpp`) |
 
@@ -37,7 +39,7 @@ Exit codes: 0 pass, 1 fail, 2 could not start, 3 stopped, **4 something was not 
    memory or disk is short.
 3. Hashes the user's saves, the local copy of their Steam Cloud files and the game's registry key (reading only). Copies the saves to
    `testenv-local/saves-backup/<hash>`, one copy per state, the newest 5; `registry.reg` in it puts the game's settings back with a double click.
-4. Makes `testenv-runs/<id>/` with one instance folder per game, `st2.ini`, the seeded save, and a copy of `st2.dll` (so that the mod can be built
+4. Makes `testenv-runs/<id>/` with one instance folder per game, `st2.ini`, the seeded save, and a copy of `winhttp.dll` (so that the mod can be built
    during a run).
 5. Copies the `winhttp.dll` that is in the game folder, writes `testenv-local/journal.json`, and only then puts ours there.
 6. Starts the games suspended on a desktop of their own, each in a job that ends with the supervisor, one after the other.
@@ -147,6 +149,9 @@ the tables of all games are compared (hashes, nothing open, every type confirmed
 errors and the state of every feature. It stops when less than 6 GB of memory are free.
 
 `--only cargo,orders` does some steps, `--attach` uses the run that is going on, `longtest.py 3` takes three real games.
+`--slow 2,80,1` puts a slow line between the host and everybody else: 2 Mbit/s each way, 80 ms there and back, 1 % of the packets lost (`tools/slowline.py`; what went through
+and what was thrown away is in `build/slowline.txt`, every ten seconds).
+The game does not bring a camp's dead back while one plays on, so a second fight begins by reviving the camp as a mission does.
 `python -u tools\scenes.py 3` plays what needs a look from outside with three real games (about 15 minutes): death, a full load, weapon in hand, postbox, bike and truck,
 both guests at one terminal. Each scene is photographed in all games at once; look at `shots/sheet_<scene>.png` in the run's folder. `--attach death ride` plays some in the run that is going on.
 `tools/play.py` has the single moves (walk, press, teleport, ride, a step of the run) for scripts of one's own.

@@ -112,8 +112,7 @@ void ExportKey(const fs::path& to) {
 
 void Places::FillIn(const fs::path& bin) {
     const fs::path from = bin.empty() ? root / "build" : bin;
-    dll = Newest(from, L"st2.dll");
-    proxy = Newest(from, L"winhttp.dll");
+    dll = Newest(from, L"winhttp.dll");
     if (game_dir.empty()) game_dir = FindGame();
     if (documents.empty()) {
         wchar_t* d = nullptr;
@@ -137,7 +136,7 @@ std::string SteamId(const Places& p) {
 std::string WhyNot(const Places& p, const Scenario& s) {
     const fs::path exe = p.game_dir / p.exe;
     if (p.game_dir.empty() || !fs::exists(exe)) return "the game was not found";
-    if (p.dll.empty() || p.proxy.empty()) return "st2.dll and winhttp.dll were not found: build the mod first, or name their folder with --bin";
+    if (p.dll.empty()) return "winhttp.dll was not found: build the mod first, or name its folder with --bin";
     if (!FindProcesses(p.exe).empty()) return Utf8(p.exe) + " is running and is not ours: close the game first";
     if (p.real()) {
         const DWORD steam = SteamNumber(L"pid");

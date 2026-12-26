@@ -22,6 +22,10 @@ inline bind::Fn<void(u8* info)> MissionMarkOpened{"campaign", "MissionMarkOpened
 inline bind::Fn<void(u64, u8* info)> MissionResumeFrom90{"campaign", "MissionResumeFrom90"};      // both: back to 20, as the game does when the cargo is in order
 inline bind::Fn<void(u64, u8* info)> MissionResumeFrom100{"campaign", "MissionResumeFrom100"};
 
+inline bind::Fn<void(u64, u8* info, void* out)> CargoCheck{"campaign", "MissionCargoCheck"};
+inline bind::Fn<u32(u64, u64 mission, void* out)> CargoRead{"campaign", "MissionCargoRead"};
+inline bind::Fn<void(u64, u64 mission, u64 piece)> CargoRegister{"campaign", "MissionCargoRegister"};
+
 enum Op : u8 { kNone = 0, kStart = 1, kCancel = 3, kFail = 4, kSuccess = 5, kOpen = 7 };   // the game's numbers; 7 is ours
 inline const char* OpName(u8 op) { static const char* const n[] = {"none", "start", "2", "cancel", "fail", "success", "reset", "open"}; return op < 8 ? n[op] : "?"; }
 
@@ -53,12 +57,15 @@ inline std::vector<Act> held;                 // guest: taken out of the queue
 inline std::vector<Done> done;                // what really happened
 inline std::map<u64, Guid> sections;          // the mission section a start named
 inline std::atomic<bool> hold{false}, watch{false}, dying{false}, live{false};   // watch: other players depend on this one's orders
-inline std::atomic<u32> swallowed{0};
+inline std::atomic<u32> swallowed{0}, unshelved{0};
+inline std::map<u64, u64> shelf;              // orders others began while this player stood at a terminal, and when
+inline std::atomic<u64> terminal_ms{0};       // when he was last there
 inline decltype(ProcessRequests)::Ptr o_process;
 inline decltype(MissionStart)::Ptr o_start;
 inline decltype(MissionEnd)::Ptr o_end;
 inline decltype(MissionSucceed)::Ptr o_succeed;
 inline decltype(RequestStart)::Ptr o_request;
+inline decltype(CargoCheck)::Ptr o_check;
 
 inline bool Take(std::vector<Ticket>& v, u64 id, u8 op, PlayerId& by) {
     const u64 now = NowMs();
@@ -91,7 +98,9 @@ inline void OnProcess(u8* ctrl) {
                 PlayerId by;
                 if ((a.op != kStart && a.op != kCancel && a.op != kFail && a.op != kSuccess) || !Synced(a.id) || Take(pass, a.id, a.op, by)) continue;
                 if (a.op == kFail && down) ++swallowed;       // one player's death is not the end of the order for the others
-                else if (!hold) continue;
+                // Handed in at a terminal (bit 0): the terminal waits only a moment for the order to end, and else leaves the cargo with him. So it ends
+                // here at once, and the host is told to follow (After). Over a line of 240 ms the answer came too late.
+                else if (!hold || (a.op == kSuccess && a.arg & 1)) continue;
                 else {
                     if (const auto s = sections.find(a.id); a.op == kStart && s != sections.end()) { a.section = s->second; sections.erase(s); }
                     held.push_back(a);
@@ -115,7 +124,23 @@ inline void Happened(u8* info, u8 op, const u8* req) {
     std::lock_guard l(mx);
     if (const auto s = sections.find(d.a.id); op == kStart && s != sections.end()) { d.a.section = s->second; sections.erase(s); }
     d.ours = Take(expected, d.a.id, op, d.a.by);
+    if (op != kStart) shelf.erase(d.a.id);
+    else if (d.ours && d.a.by != g_f.self && NowMs() - terminal_ms < 1000) shelf[d.a.id] = NowMs();
     if (done.size() < 512) done.push_back(d);
+}
+// A terminal has the cargo of every order it offers on its shelf. Who heads out leaves there what he did not choose, and that is thrown away: for
+// an order that another player began meanwhile it counted as lost, and the order failed for everybody. Its pieces are in use, by the others.
+inline void OnCargoCheck(u64 x, u8* info, void* out) {
+    const u64 id = At<u64>(info, 0x28);
+    bool there = false;
+    { std::lock_guard l(mx); there = live && shelf.contains(id) && LeftOnShelf(NowMs(), terminal_ms); }
+    if (there) {
+        struct { struct { u64 piece, a; u8 state, b[7]; u64 c; } v[127]; i32 n; u8 rest[12]; } r{};
+        static_assert(offsetof(decltype(r), n) == 0xFE0);
+        CargoRead(0, id, &r);
+        for (i32 i = 0; i < r.n && i < 127; ++i) if (r.v[i].state == 0x1E || r.v[i].state == 0x32) { CargoRegister(0, id, r.v[i].piece); ++unshelved; }
+    }
+    o_check(x, info, out);
 }
 inline u64 OnStart(u64 x, u8* info, const u8* req) { Happened(info, kStart, req); return o_start(x, info, req); }
 inline u64 OnEnd(u64 x, u8* info, u8 kind, const u8* req) { Happened(info, kind ? kCancel : kFail, req); return o_end(x, info, kind, req); }
@@ -135,7 +160,7 @@ public:
     bool Setup() {
         return hook::Install(ProcessRequests, mh::OnProcess, &mh::o_process) && hook::Install(MissionStart, mh::OnStart, &mh::o_start) &&
                hook::Install(MissionEnd, mh::OnEnd, &mh::o_end) && hook::Install(MissionSucceed, mh::OnSucceed, &mh::o_succeed) &&
-               hook::Install(RequestStart, mh::OnRequestStart, &mh::o_request);
+               hook::Install(RequestStart, mh::OnRequestStart, &mh::o_request) && CargoRead && CargoRegister && hook::Install(CargoCheck, mh::OnCargoCheck, &mh::o_check);
     }
     void SessionStart() {
         for (auto& [id, r] : rows_) r.has = r.made = false;
@@ -153,6 +178,7 @@ public:
             mh::pass.clear();
             mh::expected.clear();
             mh::sections.clear();
+            mh::shelf.clear();
         }
         for (auto& [id, r] : rows_) r.tries = 0, r.next = 0, r.odd_since = 0;
     }
@@ -164,6 +190,9 @@ public:
         mh::watch = g_f.acting && (g_f.guest || g_f.others);
         mh::dying = g_f.dying;
         Count("mission_death_fails") = mh::swallowed;
+        Count("cargo_left_on_shelf") = mh::unshelved;
+        if (g_world.bit(0)) mh::terminal_ms = g_f.now;
+        else if (!LeftOnShelf(g_f.now, mh::terminal_ms)) { std::lock_guard l(mh::mx); mh::shelf.clear(); }
         if (!g_f.acting) { std::lock_guard l(mh::mx); mh::held.clear(); mh::done.clear(); return; }
         if (g_f.host) Decide();
         else if (g_f.guest) Follow();

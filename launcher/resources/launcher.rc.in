@@ -7,6 +7,7 @@ IDR_LOGO RCDATA "logo.png"
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION @ST2_VERSION_COMMAS@
  PRODUCTVERSION @ST2_VERSION_COMMAS@
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
  FILEOS VOS_NT_WINDOWS32
  FILETYPE VFT_APP
 BEGIN
@@ -15,8 +16,10 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "Stranded Together"
-            VALUE "FileDescription", "Stranded Together 2"
+            VALUE "Comments", "The launcher: starts the game with the mod in winhttp.dll. Source: github.com/TrollTaylor/stranded-together-2"
+            VALUE "FileDescription", "Stranded Together 2, launcher"
             VALUE "FileVersion", "@ST2_VERSION@"
+            VALUE "InternalName", "StrandedTogether2"
             VALUE "LegalCopyright", "A fan-made co-op mod. Not affiliated with Kojima Productions or Sony."
             VALUE "OriginalFilename", "StrandedTogether2.exe"
             VALUE "ProductName", "Stranded Together 2"

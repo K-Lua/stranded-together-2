@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(StrandedTogether2 VERSION 0.1.0 LANGUAGES C CXX)
+project(StrandedTogether2 VERSION 0.2.0 LANGUAGES C CXX RC)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -8,6 +8,7 @@ if(MSVC)
   add_compile_options(/W4 /utf-8 /permissive- /MP /Zc:__cplusplus)
   add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 endif()
+add_compile_definitions(ST2_VERSION="${PROJECT_VERSION}")
 enable_testing()
 
 add_library(st2_core STATIC
@@ -61,16 +62,22 @@ st2_test(world_tests tests/world_tests.cpp)
 add_test(NAME world COMMAND world_tests)
 st2_test(transfer_tests tests/transfer_tests.cpp)
 add_test(NAME transfer COMMAND transfer_tests)
+st2_test(title_tests tests/title_tests.cpp)
+add_test(NAME title COMMAND title_tests)
+st2_test(local_tests tests/local_tests.cpp)
+add_test(NAME local COMMAND local_tests)
 st2_test(st2_phantoms tests/phantoms.cpp)      # players without a game, for the long test
 target_link_libraries(st2_phantoms PRIVATE st2_net)
 
+# winhttp.dll in the game's folder: the whole mod is this one file.
+string(REPLACE "." "," ST2_VERSION_COMMAS "${PROJECT_VERSION},0")
+configure_file(native/mod/winhttp.rc.in ${CMAKE_CURRENT_BINARY_DIR}/winhttp.rc @ONLY)
 add_library(st2 SHARED native/mod/common.cpp native/mod/bind.cpp native/mod/hook.cpp native/mod/platform.cpp native/mod/session.cpp
   native/mod/world.cpp native/mod/feature.cpp native/mod/transfer.cpp native/mod/title.cpp native/mod/status.cpp native/mod/crash.cpp native/mod/shot.cpp
-  native/mod/pipe.cpp native/mod/probe.cpp native/mod/boot.cpp ${ST2_FEATURES})
+  native/mod/pipe.cpp native/mod/probe.cpp native/mod/boot.cpp ${ST2_FEATURES} ${CMAKE_CURRENT_BINARY_DIR}/winhttp.rc)
+set_target_properties(st2 PROPERTIES OUTPUT_NAME winhttp)
 # /EHa: a fault inside a guarded call unwinds like an exception, so locks are released.
 target_compile_options(st2 PRIVATE /EHa /Zi)
-target_link_options(st2 PRIVATE /DEBUG /OPT:REF /OPT:ICF /PDBALTPATH:st2.pdb)   # st2.pdb: names for crash logs, never shipped
+target_link_options(st2 PRIVATE /DEBUG /OPT:REF /OPT:ICF /PDBALTPATH:winhttp.pdb /IGNORE:4104)   # winhttp.pdb: names for crash logs, never shipped
 target_link_libraries(st2 PRIVATE st2_net minhook bcrypt cabinet dbghelp winmm windowscodecs dxguid ole32 shell32 advapi32)
 
-add_library(st2_proxy SHARED native/proxy/proxy.cpp)
-set_target_properties(st2_proxy PROPERTIES OUTPUT_NAME winhttp)

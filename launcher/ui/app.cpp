@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "../../native/mod/characters.hpp"
+
 namespace st2::ui {
 namespace {
 
@@ -71,38 +73,55 @@ struct Columns {
     void End() { ImGui::EndGroup(); ImGui::SetCursorPos({left, std::max(bottom, ImGui::GetCursorPosY())}); ImGui::Dummy({0, 0}); }
 };
 
-// A porter from the chest up, in front of the cargo on his back. Drawn in a square of the size `s`.
-void Portrait(ImVec2 p, float s, bool tomorrow, bool selected) {
+// A character of the list, by what is in the settings; nullptr: somebody wrote it there by hand.
+const Character* Find(const std::string& key) {
+    for (const Character& c : kCharacters) if (key == c.key) return &c;
+    return nullptr;
+}
+std::string NameOf(const std::string& key) { const Character* c = Find(key); return c ? c->name : key; }
+// Sam and Tomorrow.
+bool Recommended(const Character& c) { return std::string_view(c.key) == kHostCharacter || std::string_view(c.key) == kRecommendedCharacter; }
+// Sam, Tomorrow, then the others as they come.
+std::vector<const Character*> InOrder() {
+    std::vector<const Character*> all;
+    for (const Character& c : kCharacters) all.push_back(&c);
+    const auto rank = [](const Character* c) { return std::string_view(c->key) == kHostCharacter ? 0 : Recommended(*c) ? 1 : 2; };
+    std::ranges::stable_sort(all, {}, rank);
+    return all;
+}
+
+// A frame to press, for what is drawn on it afterwards.
+bool Pad(const char* id, ImVec2 size, bool on) {
+    const ImVec2 p = ImGui::GetCursorScreenPos(), q(p.x + size.x, p.y + size.y);
+    const bool pressed = ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav), hovered = ImGui::IsItemHovered();
+    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     ImDrawList* d = ImGui::GetWindowDrawList();
-    const auto P = [&](float x, float y) { return ImVec2(p.x + x * s, p.y + y * s); };
-    const auto Shape = [&](ImU32 c, std::initializer_list<ImVec2> pts) { d->AddConcavePolyFilled(pts.begin(), static_cast<int>(pts.size()), c); };
-    const ImU32 sky = selected ? col::Rgb(0x3A2E1A) : col::Rgb(0x1F2933), box = col::Rgb(0x33414D), box2 = col::Rgb(0x3E4E5C);
-    const ImU32 suit = col::Rgb(0x55687A), suit_dark = col::Rgb(0x465767), strap = col::kAccent;
-    const ImU32 skin = tomorrow ? col::Rgb(0xE9C9B4) : col::Rgb(0xD0A586), hair = tomorrow ? col::Rgb(0xD9D3C6) : col::Rgb(0x4A382C);
-    d->AddRectFilled(p, P(1, 1), sky, s * 0.14f);
-    d->PushClipRect(p, P(1, 1), true);
-    // cargo
-    d->AddRectFilled(P(0.20f, 0.10f), P(0.80f, 0.34f), box, s * 0.03f);
-    d->AddRectFilled(P(0.15f, 0.36f), P(0.85f, 0.72f), box2, s * 0.03f);
-    d->AddRectFilled(P(0.24f, 0.17f), P(0.33f, 0.22f), strap, s * 0.01f);
-    // long hair falls behind the shoulders
-    if (tomorrow) Shape(hair, {P(0.34f, 0.36f), P(0.40f, 0.25f), P(0.50f, 0.21f), P(0.60f, 0.25f), P(0.66f, 0.36f), P(0.69f, 0.78f), P(0.31f, 0.78f)});
-    // neck, shoulders
-    d->AddRectFilled(P(0.44f, 0.54f), P(0.56f, 0.72f), col::Rgb(tomorrow ? 0xCFAE99 : 0xB48A6D));
-    const float w = tomorrow ? 0.29f : 0.34f;
-    Shape(suit, {P(0.42f, 0.66f), P(0.50f, 0.72f), P(0.58f, 0.66f), P(0.50f + w * 0.85f, 0.73f), P(0.50f + w, 0.84f), P(0.50f + w, 1.02f), P(0.50f - w, 1.02f), P(0.50f - w, 0.84f), P(0.50f - w * 0.85f, 0.73f)});
-    Shape(suit_dark, {P(0.42f, 0.66f), P(0.50f, 0.72f), P(0.58f, 0.66f), P(0.58f, 0.71f), P(0.50f, 0.79f), P(0.42f, 0.71f)});
-    d->AddLine(P(0.35f, 0.70f), P(0.38f, 1.02f), strap, s * 0.035f);
-    d->AddLine(P(0.65f, 0.70f), P(0.62f, 1.02f), strap, s * 0.035f);
-    // head
-    d->AddEllipseFilled(P(0.50f, 0.43f), {s * 0.125f, s * 0.16f}, skin);
-    if (tomorrow) {
-        Shape(hair, {P(0.365f, 0.46f), P(0.37f, 0.33f), P(0.43f, 0.255f), P(0.51f, 0.24f), P(0.59f, 0.265f), P(0.63f, 0.34f), P(0.635f, 0.46f), P(0.60f, 0.38f), P(0.54f, 0.33f), P(0.45f, 0.345f), P(0.40f, 0.39f)});
-    } else {
-        Shape(hair, {P(0.365f, 0.42f), P(0.365f, 0.32f), P(0.42f, 0.25f), P(0.51f, 0.235f), P(0.60f, 0.26f), P(0.64f, 0.33f), P(0.635f, 0.42f), P(0.61f, 0.36f), P(0.55f, 0.33f), P(0.44f, 0.34f), P(0.39f, 0.37f)});
-        Shape(hair, {P(0.378f, 0.46f), P(0.42f, 0.515f), P(0.50f, 0.50f), P(0.58f, 0.515f), P(0.622f, 0.46f), P(0.60f, 0.56f), P(0.545f, 0.61f), P(0.455f, 0.61f), P(0.40f, 0.56f)});   // beard
+    d->AddRectFilled(p, q, on ? col::Fade(col::kAccent, 0.10f) : hovered ? col::kHover : col::kCard, Px(10));
+    d->AddRect(p, q, on ? col::kAccent : hovered ? col::kBorderStrong : col::kBorder, Px(10), 0, std::max(1.0f, Px(on ? 1.5f : 1)));
+    return pressed;
+}
+// Name, one line below it, and a mark on the chosen one. `tag`: a word in the corner.
+bool CharacterCard(const char* id, ImVec2 size, bool on, const std::string& name, const std::string& note, const char* tag = "") {
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const bool pressed = Pad(id, size, on);
+    ImDrawList* d = ImGui::GetWindowDrawList();
+    const float x = p.x + Px(16), right = p.x + size.x - Px(14), mark = on ? Px(24) : 0;
+    float tag_width = *tag ? TextWidth(F().semibold, kLabel, tag) + Px(16) : 0;
+    if (TextWidth(F().semibold, 17, name.c_str()) + tag_width + mark + Px(6) > right - x) tag_width = 0;       // the name comes first
+    const float high = Px(note.empty() ? 17.0f : 38.0f), y = std::floor(p.y + (size.y - high) / 2);
+    Put(F().semibold, 17, {x, y - Px(2)}, col::kText, name, right - x - tag_width - mark - Px(6));
+    if (!note.empty()) Put(F().regular, kSmall, {x, y + Px(21)}, col::kDim, note, right - x);
+    float at = right;
+    if (on) {
+        d->AddCircleFilled({at - Px(9), y + Px(7)}, Px(9), col::kAccent);
+        DrawIcon(d, Icon::check, {at - Px(9), y + Px(7)}, Px(14), col::kOnAccent);
+        at -= mark;
     }
-    d->PopClipRect();
+    if (tag_width > 0) {
+        d->AddRectFilled({at - tag_width, y - Px(3)}, {at, y + Px(17)}, col::Fade(col::kAccent, 0.16f), Px(5));
+        Put(F().semibold, kLabel, {at - tag_width + Px(8), y}, col::kAccent, tag);
+    }
+    return pressed;
 }
 
 // The logo's thin, widely set letters with a few drips below them.
@@ -133,7 +152,7 @@ App::App(Launcher& launcher, Shell shell, Picture logo) : l_(launcher), shell_(s
 }
 
 void App::OnFocus() {
-    if (!shell_.clipboard || Playing() || question != Question::none) return;
+    if (!shell_.clipboard || Playing() || popup != Popup::none || !l_.s.placed) return;
     const std::string text = shell_.clipboard();
     if (text.empty() || text == offered_ || text.size() > 400) return;
     const CodeCheck c = CheckCode(text, l_.s.set.host_secret, l_.s.version);
@@ -147,20 +166,35 @@ void App::OnFocus() {
     Say(Tone::good, "The code from your clipboard was filled in.");
 }
 
-void App::Start(Role role, bool replace_foreign) {
-    const CodeCheck c = Check();
+bool App::Blocked() const {
+    const auto all = st2::Notices(l_.s);
+    return std::ranges::any_of(all, [](const Notice& n) { return n.blocks; });
+}
+
+void App::Start(Role role, bool alone) {
     error.clear();
+    start_role_ = role;
+    start_alone_ = alone;
     l_.LookAround();
-    switch (l_.Start(role, c.code, replace_foreign, error)) {
-    case Started::yes: page = Page::live; break;
-    case Started::foreign_dll: question = Question::foreign_dll; break;
-    case Started::no: break;
-    }
+    if (role == Role::guest || Blocked()) StartNow();
+    else l_.StartBackup();                  // Frame goes on when it is done
+}
+void App::StartNow() {
+    if (l_.Start(start_role_, Check().code, error, start_alone_)) page = Page::live;
+}
+
+void App::PickSaves() {
+    const fs::path p = shell_.pick_folder ? shell_.pick_folder() : fs::path();
+    if (p.empty()) return;
+    if (FindSaveFolder(p).empty()) { error = "There are no saves in that folder."; return; }
+    error.clear();
+    l_.s.set.test.save_folder = p;
+    l_.Save();
 }
 
 void App::Report() {
     const fs::path zip = l_.Report();
-    page = Page::settings;                  // it shows how it went
+    if (page != Page::debug) page = Page::settings;                  // they show how it went
     if (zip.empty()) { Say(Tone::bad, "The report could not be written. " + LastErrorText()); return; }
     Say(Tone::good, "The report is " + PathText(zip.filename()) + ". Send this file with a few words about what happened.");
     if (shell_.show_file) shell_.show_file(zip);
@@ -168,7 +202,12 @@ void App::Report() {
 
 void App::Frame(double time) {
     time_ = time;
-    moving_ = l_.s.play == Play::starting || note.until > time;
+    moving_ = l_.s.play == Play::starting || l_.s.test_runs || l_.s.copying || note.until > time;
+    if (l_.BackupDone(backup_error)) {
+        if (backup_error.empty()) StartNow();
+        else popup = Popup::backup_failed;
+    }
+    if (page == Page::debug && !l_.s.set.debug) page = Page::settings;
     if (l_.s.play != last_play_) {
         if (Playing() && last_play_ != Play::starting) page = Page::live;
         last_play_ = l_.s.play;
@@ -180,25 +219,27 @@ void App::Frame(double time) {
     Sidebar();
     ImGui::SameLine(0, 0);
     ImGui::BeginGroup();
-    const bool footer = page == Page::host || page == Page::join;
+    const bool placed = l_.s.placed, footer = placed && (page == Page::host || page == Page::join);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Px(32, 24));
     if (page != last_page_) ImGui::SetNextWindowScroll({0, 0});
     last_page_ = page;
     ImGui::BeginChild("##page", {0, footer ? ImGui::GetContentRegionAvail().y - footer_ : 0}, ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleVar();
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, Px(10, 10));
-    switch (page) {
+    if (!placed) PlacePage();
+    else switch (page) {
     case Page::host: HostPage(); break;
     case Page::join: JoinPage(); break;
     case Page::live: LivePage(); break;
     case Page::settings: SettingsPage(); break;
+    case Page::debug: DebugPage(); break;
     }
     ImGui::PopStyleVar();
     overflowed = ImGui::GetScrollMaxY() > 0;
     ImGui::EndChild();
     if (footer) Footer();
     ImGui::EndGroup();
-    Questions();
+    Popups();
     ImGui::End();
 }
 
@@ -222,10 +263,11 @@ void App::Sidebar() {
     float y = ty + Px(72);
     const State& s = l_.s;
     const struct { Page page; Icon icon; const char* name; } items[] = {
-        {Page::host, Icon::host, "Host"}, {Page::join, Icon::join, "Join"}, {Page::live, Icon::live, "Session"}, {Page::settings, Icon::settings, "Settings"}};
+        {Page::host, Icon::host, "Host"}, {Page::join, Icon::join, "Join"}, {Page::live, Icon::live, "Session"}, {Page::settings, Icon::settings, "Settings"}, {Page::debug, Icon::debug, "Debug"}};
     for (const auto& it : items) {
+        if (it.page == Page::debug && !s.set.debug) continue;
         const ImVec2 p(o.x + Px(12), y), size(w - Px(24), Px(40)), q(p.x + size.x, p.y + size.y);
-        const bool enabled = it.page != Page::live || s.play != Play::idle, active = page == it.page;
+        const bool enabled = s.placed && (it.page != Page::live || s.play != Play::idle), active = s.placed && page == it.page;
         ImGui::SetCursorScreenPos(p);
         ImGui::BeginDisabled(!enabled);
         if (ImGui::InvisibleButton(it.name, size, ImGuiButtonFlags_EnableNav) && enabled) { page = it.page; error.clear(); }
@@ -239,6 +281,7 @@ void App::Sidebar() {
         const ImU32 fg = !enabled ? col::Rgb(0x55616C) : active ? col::kText : col::kDim;
         DrawIcon(d, it.icon, {p.x + Px(24), p.y + size.y / 2}, Px(17), active ? col::kAccent : fg);
         Put(active ? F().semibold : F().regular, kBody, {p.x + Px(45), p.y + (size.y - Px(kBody)) / 2}, fg, it.name);
+        if (it.page == Page::debug && s.test_runs) Dot({q.x - Px(16), p.y + size.y / 2}, 3.5f, col::kCool);
         if (it.page == Page::live && Playing()) Dot({q.x - Px(16), p.y + size.y / 2}, 3.5f, ToneColor(s.live.valid ? s.live.tone : Tone::busy));
         y = q.y + Px(4);
     }
@@ -248,7 +291,8 @@ void App::Sidebar() {
     std::string text = "Ready to play";
     if (s.play == Play::starting) { tone = Tone::busy; text = "Starting the game"; }
     else if (s.play == Play::running) { tone = s.live.tone; text = s.live.state == "up" ? "Playing" : s.live.state == "rejected" || s.live.state == "failed" ? "Not connected" : "Connecting"; }
-    else for (const Notice& n : st2::Notices(s)) if (n.blocks) { tone = Tone::bad; text = "Not ready"; break; }
+    else if (s.test_runs) { tone = Tone::busy; text = "Local test"; }
+    else if (Blocked()) { tone = Tone::bad; text = "Not ready"; }
     const float b = o.y + h - Px(56);
     d->AddLine({o.x + Px(16), b - Px(12)}, {o.x + w - Px(16), b - Px(12)}, col::kBorder);
     Dot({o.x + Px(26), b + Px(kSmall / 2)}, 4, ToneColor(tone));
@@ -264,43 +308,37 @@ void App::Notices() {
         ImGui::PushID(id++);
         if (Message("##notice", n.tone, n.title, n.text, n.button)) {
             if (n.fix == Fix::start_steam && shell_.open) shell_.open(L"steam://open/main");
-            if (n.fix == Fix::pick_game && shell_.pick_folder)
-                if (const fs::path p = shell_.pick_folder(); !p.empty() && !l_.PickGame(p)) Say(Tone::bad, "DS2.exe is not in that folder.");
+            if (n.fix == Fix::open_folder && shell_.open) shell_.open(l_.folders().own);
         }
         ImGui::PopID();
     }
 }
 
-void App::Characters() {
+std::string& App::Picked(Whose whose) {
+    Settings& set = l_.s.set;
+    return whose == Whose::player ? set.character : whose == Whose::test_host ? set.test.host : set.test.guest;
+}
+
+// The two recommended ones at hand, all the others behind the third card.
+void App::Characters(Role role) {
     Label("YOUR CHARACTER");
-    const struct { const char* key; const char* name; const char* text; } cards[] = {
-        {"sam", "Sam", "Sam Porter Bridges, as you know him."}, {"tomorrow", "Tomorrow", "In a porter suit, with cargo on her back."}};
-    Columns c;
-    ImDrawList* d = ImGui::GetWindowDrawList();
-    for (int i = 0; i < 2; ++i) {
-        if (i) c.Next();
-        const bool on = l_.s.set.model == cards[i].key;
-        const ImVec2 p = ImGui::GetCursorScreenPos(), size(c.width, Px(96)), q(p.x + size.x, p.y + size.y);
-        if (ImGui::InvisibleButton(cards[i].key, size, ImGuiButtonFlags_EnableNav) && !on) { l_.s.set.model = cards[i].key; l_.Save(); }
-        const bool hovered = ImGui::IsItemHovered();
-        if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        d->AddRectFilled(p, q, on ? col::Fade(col::kAccent, 0.10f) : hovered ? col::kHover : col::kCard, Px(10));
-        d->AddRect(p, q, on ? col::kAccent : hovered ? col::kBorderStrong : col::kBorder, Px(10), 0, std::max(1.0f, Px(on ? 1.5f : 1)));
-        Portrait({p.x + Px(10), p.y + Px(10)}, Px(76), i == 1, on);
-        const float x = p.x + Px(102), room = q.x - x - Px(36);
-        Put(F().semibold, 17, {x, p.y + Px(18)}, col::kText, cards[i].name, room);
-        ImGui::SetCursorScreenPos({x, p.y + Px(42)});
-        Text(cards[i].text, col::kDim, kSmall, nullptr, room);
-        if (on) {
-            const ImVec2 k(q.x - Px(20), p.y + Px(20));
-            d->AddCircleFilled(k, Px(9), col::kAccent);
-            DrawIcon(d, Icon::check, k, Px(14), col::kOnAccent);
-        }
-        ImGui::SetCursorScreenPos(p);
-        ImGui::Dummy(size);
+    const std::string now = CharacterFor(l_.s.set.character, role);
+    const float gap = Px(12), width = (Room() - 2 * gap) / 3;
+    bool shown = false;
+    for (const Character* c : InOrder()) {
+        if (!Recommended(*c)) break;
+        const bool on = now == c->key;
+        shown |= on;
+        if (CharacterCard(c->key, {width, Px(68)}, on, c->name, c->note, Recommended(*c) ? "Recommended" : "")) { l_.s.set.character = c->key; l_.Save(); }
+        ImGui::SameLine(0, gap);
     }
-    c.End();
-    if (l_.s.set.model != "sam" && l_.s.set.model != "tomorrow") Hint(Icon::person, col::kCool, "Set by hand in launcher.ini: " + l_.s.set.model);
+    const int more = static_cast<int>(std::size(kCharacters)) - 2;
+    if (CharacterCard("##more", {width, Px(68)}, !shown, shown ? "More characters" : NameOf(now), shown ? std::to_string(more) + " others to choose from" : "Press to choose another one")) PickCharacter(Whose::player, role);
+}
+
+void App::CharacterButton(const char* id, Whose whose, float width) {
+    const Role role = whose == Whose::test_host ? Role::host : Role::guest;
+    if (CharacterCard(id, {width, Px(42)}, false, NameOf(CharacterFor(Picked(whose), role)), "", "Change")) PickCharacter(whose, role);
 }
 
 void App::Footer() {
@@ -318,15 +356,17 @@ void App::Footer() {
     const auto notices = st2::Notices(s);
     for (const Notice& n : notices) if (n.blocks && !blocked) blocked = &n;
     const CodeCheck c = Check();
-    const bool playing = Playing(), ready = !playing && !blocked && (host || c.state == CodeState::good);
+    const bool playing = Playing(), copying = l_.s.copying, ready = !playing && !blocked && !copying && (host || c.state == CodeState::good);
     bool pressed;
     if (playing) pressed = Button("Show the session", Look::secondary, Icon::live, true, {210, 52});
     else pressed = Button(host ? "Start and host" : "Join the game", Look::primary, Icon::play, ready, {210, 52});
     ImGui::SameLine(0, Px(20));
     Tone tone = Tone::quiet;
-    std::string text = host ? "Starts the game and opens your world. Friends can join at any time while you play."
-                            : "Starts the game and takes you to the host. The host has to be playing already.";
+    std::string text = !host ? "Starts the game. It waits in its main menu until the host's world is there, then loads it by itself."
+                     : StartValue(s) == "menu" ? "Starts the game. Choose a save in its main menu. Friends can join at any time."
+                                                    : "Starts the game and loads your world. Friends can join at any time.";
     if (playing) text = "The game is running. What you change here counts from the next start.";
+    else if (copying) { tone = Tone::busy; text = "Copying your saves first. The game starts in a moment."; }
     else if (!error.empty()) { tone = Tone::bad; text = error; }
     else if (blocked) { tone = Tone::bad; text = blocked->title + ". See above for what to do."; }
     else if (note.until > time_) { tone = note.tone; text = note.text; }
@@ -338,7 +378,7 @@ void App::Footer() {
     ImGui::EndChild();
     if (pressed) {
         if (playing) page = Page::live;
-        else Start(host ? Role::host : Role::guest, false);
+        else Start(host ? Role::host : Role::guest);
     }
 }
 
@@ -373,25 +413,14 @@ void App::HostPage() {
         ImGui::EndGroup();
     }
     EndCard();
-    Gap(0);
 
-    Columns c;
-    ImGui::BeginGroup();
     Label("PLAYERS, YOU INCLUDED");
     std::vector<std::string> counts;
     for (int i = kMinPlayers; i <= kUsualPlayers; ++i) counts.push_back(std::to_string(i));
     const bool many = s.set.max_players > kUsualPlayers;
     counts.push_back(many ? std::to_string(s.set.max_players) : "+");
     int at = std::min(s.set.max_players, kUsualPlayers + 1) - kMinPlayers;
-    if (Segmented("##players", counts, at, c.width)) { s.set.max_players = at + kMinPlayers; l_.Save(); }
-    ImGui::EndGroup();
-    if (s.saves.last < 0) {
-        c.Next();
-        Label("WHEN THE GAME STARTS");
-        int start = s.set.continue_save ? 0 : 1;
-        if (Segmented("##start", {"Continue newest save", "Stay in the menu"}, start, c.width)) { s.set.continue_save = start == 0; l_.Save(); }
-        c.End();
-    }
+    if (Segmented("##players", counts, at, 0)) { s.set.max_players = at + kMinPlayers; l_.Save(); }
     if (many) {
         const auto step = [&](const char* id, Icon icon, int by) {
             const int n = s.set.max_players + by;
@@ -405,47 +434,52 @@ void App::HostPage() {
         Hint(Icon::info, col::kWarn, "More than 8 players is allowed, up to 16, but hardly tested. Your upload has to carry all of them.");
         ImGui::EndGroup();
     }
-    if (s.saves.last >= 0) BeginWith();
+    BeginWith();
     Gap(0);
-    Characters();
+    Characters(Role::host);
+    BackupLine();
 }
 
-// The mod keeps saves of its own while one hosts. The game's menu does not know them, so they are chosen here.
+// The mod keeps saves of its own while one hosts. The game's menu offers the newest one, the others are chosen here.
 void App::BeginWith() {
     State& s = l_.s;
-    Label("WHEN THE GAME STARTS, PLAY ON FROM");
-    std::vector<Begin> what{Begin::last_session, Begin::session_before, Begin::game_save, Begin::menu};
-    std::vector<std::string> labels{"Last session", "Session before", "Newest game save", "The game's menu"};
-    if (s.saves.before < 0) { what.erase(what.begin() + 1); labels.erase(labels.begin() + 1); }
-    const Begin now = HowToBegin(s);
-    int at = static_cast<int>(std::find(what.begin(), what.end(), now) - what.begin());
+    const std::vector<Save>& all = s.saves.all;
+    Label("THE GAME STARTS WITH");
+    std::vector<std::string> labels{"Its main menu", "The newest save"};
+    if (all.size() > 1) labels.push_back("Another save");
+    const std::string now = StartValue(s);
+    const std::size_t which = static_cast<std::size_t>(std::ranges::find(all, now, &Save::start) - all.begin());
+    const int was = now == "menu" ? 0 : which ? 2 : 1;
+    int at = was;
     if (Segmented("##begin", labels, at, 0)) {
-        s.begin = what[static_cast<std::size_t>(at)];
-        s.set.continue_save = s.begin != Begin::menu;
-        l_.Save();
+        if (at == 2) popup = Popup::saves;                            // nothing has changed until one is picked there
+        else s.begin = at && !all.empty() ? all[0].start : "";
     }
-    const auto when = [t = UnixMs()](std::int64_t ms) { return When(ms, t); };
-    const std::string last = when(s.saves.last_ms), game = s.saves.game_ms ? when(s.saves.game_ms) : "";
-    std::string text;
-    Tone tone = Tone::quiet;
-    switch (now) {
-    case Begin::last_session:
-        text = "Saved by the mod " + last + ". ";
-        text += game.empty() ? "The game has no save of its own." : s.saves.newer() ? "The game's own newest save is older: " + game + "." : "The game's own newest save is newer: " + game + ".";
-        if (!s.saves.newer()) tone = Tone::warn;
-        break;
-    case Begin::session_before: text = "Saved by the mod " + when(s.saves.before_ms) + ". Your last session was saved later, " + last + "."; tone = Tone::warn; break;
-    case Begin::game_save:
-        text = game.empty() ? "The game has no save of its own yet." : "Saved by the game " + game + ".";
-        if (s.saves.newer()) { text += " Your last session was saved later, " + last + "."; tone = Tone::warn; }
-        break;
-    case Begin::menu: text = "The game's menu lists only its own saves. The mod's saves of your sessions are chosen here."; break;
-    }
-    Hint(tone == Tone::warn ? Icon::warning : Icon::info, tone == Tone::warn ? col::kWarn : col::kFaint, text);
+    const auto say = [&](const Save& x) { return (x.game() ? "The game saved it: " : "Your session: ") + Describe(x, UnixMs()) + "."; };
+    const bool first = s.saves.session_first();
+    // What is not as expected comes first: a small window shows only one line here without scrolling.
+    if (!s.saves.trouble.empty()) Hint(Icon::warning, col::kWarn, s.saves.trouble);
+    if (was == 2) Hint(Icon::warning, col::kWarn, "The newest save is another one: " + Describe(all[0], UnixMs()) + ".");
+    else if (s.saves.longer > 0 && (was || first)) Hint(Icon::warning, col::kWarn, "Another save was played longer: " + Describe(all[static_cast<std::size_t>(s.saves.longer)], UnixMs()) + ".");
+    if (was) Hint(Icon::info, col::kFaint, say(all[which]));
+    else if (all.empty()) Hint(Icon::info, col::kFaint, "There is no save yet. Begin a new game there.");
+    else Hint(Icon::info, col::kFaint, first ? "Its first entry goes on with your session: " + Describe(all[0], UnixMs()) + "." : "You choose there: go on, load a save, or begin a new game.");
+}
+
+void App::BackupLine() {
+    const Backup& b = l_.s.backup;
+    const std::string open = "Open the copies";
+    const float width = Room() - ButtonWidth(open, Icon::folder) - Px(16), top = ImGui::GetCursorPosY(), left = ImGui::GetCursorPosX(), side = left + Room() - ButtonWidth(open, Icon::folder);
+    ImGui::SetCursorPosY(top + Px(8));
+    Hint(Icon::copy, col::kFaint, b.made_ms ? "Your saves are copied before every start. Last copy: " + When(b.made_ms, UnixMs()) + "." : "Your saves are copied before every start. There is no copy yet.", col::kDim, width);
+    const float bottom = ImGui::GetCursorPosY();
+    ImGui::SetCursorPos({side, top});
+    if (Button(open, Look::quiet, Icon::folder, b.made_ms != 0) && shell_.open) shell_.open(l_.BackupFolder());
+    ImGui::SetCursorPos({left, std::max(bottom, ImGui::GetCursorPosY())});
+    ImGui::Dummy({0, 0});
 }
 
 void App::JoinPage() {
-    State& s = l_.s;
     Title("Join a friend", "You play in the host's world. Your own saves are never opened or changed.");
     Notices();
 
@@ -467,12 +501,11 @@ void App::JoinPage() {
         Hint(Icon::check, col::kGood, text, col::kText);
     } else Hint(Icon::warning, col::kBad, c.text, col::kText);
     Gap(4);
-    Characters();
+    Characters(Role::guest);
     Gap(0);
     BeginCard("##how");
-    Hint(Icon::info, col::kCool, "Your game loads the host's world by itself. What you do counts there and is saved by the host. Your key bindings and options come along.");
+    Hint(Icon::info, col::kCool, "Your game waits in its main menu for the host and loads the host's world by itself. What you do counts there and is saved by the host. Your key bindings and options come along.");
     EndCard();
-    (void)s;
 }
 
 void App::LivePage() {
@@ -637,69 +670,270 @@ void App::SettingsPage() {
 
     Label("THE GAME");
     BeginCard("##game");
-    const float change = ButtonWidth("Change", Icon::folder);
-    const float top = ImGui::GetCursorPosY(), room = Room() - change - Px(16);
-    if (s.game.dir.empty()) Text("Not found", col::kText, kBody, F().semibold, room);
-    else {
-        Text(PathText(s.game.dir), col::kText, kBody, nullptr, room);
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Px(5));
-        const bool known = s.game.build == kKnownBuild;
-        Text(s.game.build.empty() ? "Version not known" : "Build " + s.game.build + (known ? ", the one the mod was made for" : ", new to the mod"), known ? col::kDim : col::kWarn, kSmall, nullptr, room);
-    }
-    const float bottom = ImGui::GetCursorPosY();
-    ImGui::SetCursorPos({ImGui::GetWindowWidth() - Px(18) - change, top});
-    if (Button("Change", Look::secondary, Icon::folder, !Playing()) && shell_.pick_folder)
-        if (const fs::path p = shell_.pick_folder(); !p.empty()) {
-            if (l_.PickGame(p)) Say(Tone::good, "The launcher now uses this game folder.");
-            else Say(Tone::bad, "DS2.exe is not in that folder.");
-        }
-    ImGui::SetCursorPosY(std::max(bottom, ImGui::GetCursorPosY()));
-    ImGui::Dummy({0, 0});
+    Text(PathText(s.game.dir), col::kText);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Px(5));
+    const bool known = s.game.build == kKnownBuild;
+    Text(s.game.build.empty() ? "Version not known" : "Build " + s.game.build + (known ? ", the one the mod was made for" : ", new to the mod"), known ? col::kDim : col::kWarn, kSmall);
     EndCard();
     Gap(2);
 
     Label("HELP");
     if (Button("Make a problem report", Look::secondary, Icon::zip)) Report();
     ImGui::SameLine();
-    if (Button("Open log folder", Look::secondary, Icon::folder) && shell_.open) shell_.open(l_.folders().instance);
-    ImGui::SameLine();
-    if (Button("Remove from the game", Look::secondary, Icon::trash, !Playing() && !s.game.dir.empty())) question = Question::remove;
+    if (Button("Open the mod's folder", Look::secondary, Icon::folder) && shell_.open) shell_.open(l_.folders().instance);
     Hint(Icon::info, col::kFaint, "A report holds logs and settings, and the names of players. Join codes, account numbers and saves are left out.");
+    Hint(Icon::trash, col::kFaint, "To take the mod out, delete StrandedTogether2.exe, winhttp.dll and the folder stranded_together_2 from the game's folder. The saves of your sessions and the copies of your saves are in that folder: keep them if you want them.");
+    Gap(2);
+
+    Label("DEBUG MODE");
+    int debug = s.set.debug;
+    if (Segmented("##debug", {"Off", "On"}, debug, Px(180))) { s.set.debug = debug != 0; l_.Save(); }
+    ImGui::SameLine(0, Px(16));
+    ImGui::BeginGroup();
+    Text("Adds a page with a test of two games on this PC, a start without friends, and the log. Nobody needs it to play.", col::kDim, kSmall);
+    ImGui::EndGroup();
 }
 
-// ---------------------------------------------------------------- questions
-void App::Questions() {
-    if (question == Question::none) return;
-    if (!ImGui::IsPopupOpen("##question")) ImGui::OpenPopup("##question");
+// Everything a player does not need.
+void App::DebugPage() {
+    const State& s = l_.s;
+    Title("Debug", "For looking for faults on this PC. Nobody needs it to play.");
+    if (!error.empty()) Message("##error", Tone::bad, "That did not work", error);
+    else if (note.until > time_) Message("##note", note.tone, note.tone == Tone::good ? "Done" : "That did not work", note.text);
+    if (!s.test_runs) Notices();
+    TestCard();
+
+    Columns c;
+    ImGui::BeginGroup();
+    Label("START WITHOUT FRIENDS");
+    if (Button("Start alone", Look::secondary, Icon::play, !Playing() && !s.test_runs && !l_.s.copying && !Blocked())) Start(Role::host, true);
+    Text("You host on your own saves, which are copied first. The mod does all it does, but nobody can join.", col::kDim, kSmall, nullptr, c.width);
+    ImGui::EndGroup();
+    c.Next();
+    Label("FOLDERS");
+    const struct { const char* name; fs::path path; } folders[] = {{"The mod's", l_.folders().instance}, {"Crashes", l_.folders().instance / L"crash"}, {"Local test", l_.folders().instance / L"local"}};
+    for (const auto& f : folders) {
+        std::error_code ec;
+        if (Button(f.name, Look::secondary, Icon::none, fs::exists(f.path, ec)) && shell_.open) shell_.open(f.path);
+        ImGui::SameLine(0, Px(8));
+    }
+    ImGui::NewLine();
+    if (Button("Make a problem report", Look::secondary, Icon::zip)) Report();
+    c.End();
+
+    Label("LOG");
+    const fs::path of[] = {l_.folders().instance, l_.test.Folder(Role::host), l_.test.Folder(Role::guest)};
+    if (Segmented("##log", {"Your game", "Test: host", "Test: guest"}, log_of_, 0)) log_read_ = -1;
+    if (!l_.folders().instance.empty() && (log_read_ < 0 || time_ - log_read_ >= 1)) { log = l_.LogTail(of[log_of_]); log_read_ = time_; }
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, col::kField);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Px(12, 10));
+    ImGui::BeginChild("##lines", {0, Px(190)}, ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_HorizontalScrollbar);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+    ImGui::PushFont(F().mono, 12.5f);
+    ImGui::TextUnformatted(log.empty() ? "There is no log yet." : log.c_str());
+    ImGui::PopFont();
+    if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1 || ImGui::IsWindowAppearing()) ImGui::SetScrollHereY(1);     // follows, unless one reads further up
+    ImGui::EndChild();
+}
+
+void App::TestCard() {
+    State& s = l_.s;
+    auto& set = s.set.test;
+    BeginCard("##test");
+    Text("Two games on this PC", col::kText, kHeading, F().semibold);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Px(5));
+    Text("Host on the left, guest on the right, joined without Steam. Both play on copies; your own saves are only read.", col::kDim, kSmall);
+    if (!s.test_runs) {
+        Columns c;
+        ImGui::BeginGroup();
+        Label("SAVES");
+        int own = set.save_folder.empty() ? 0 : 1;
+        if (Segmented("##saves", {"My newest save", "A folder"}, own, c.width)) {
+            if (own) PickSaves();
+            else { set.save_folder.clear(); l_.Save(); }
+        }
+        ImGui::EndGroup();
+        c.Next();
+        Label("THE HOST STARTS WITH");
+        int load = set.load;
+        if (Segmented("##load", {"The main menu", "The copied save"}, load, c.width)) { set.load = load != 0; l_.Save(); }
+        c.End();
+        if (!set.save_folder.empty()) Hint(Icon::folder, col::kFaint, PathText(set.save_folder));
+        Columns k;
+        ImGui::BeginGroup();
+        Label("HOST'S CHARACTER");
+        CharacterButton("##hostchar", Whose::test_host, k.width);
+        ImGui::EndGroup();
+        k.Next();
+        Label("GUEST'S CHARACTER");
+        CharacterButton("##guestchar", Whose::test_guest, k.width);
+        k.End();
+        Label("FRAMES PER SECOND, EACH GAME");
+        constexpr int rates[] = {30, 60, 120, 0};
+        int rate = static_cast<int>(std::ranges::find(rates, set.fps) - rates);
+        if (Segmented("##fps", {"30", "60", "120", "No limit"}, rate, 0)) { set.fps = rates[rate]; l_.Save(); }
+        constexpr std::uint64_t kNeeded = 28ull << 30;             // measured: 13 to 14.5 GB each (docs/testenv.md)
+        static std::uint64_t free = 0;
+        static double read = -10;
+        if (time_ < read || time_ - read > 3) { free = l_.folders().instance.empty() ? kNeeded : FreeCommit(); read = time_; }
+        if (free < kNeeded) Hint(Icon::warning, col::kWarn, "Two games need about 28 GB, memory and page file together. This PC has " + std::to_string(free >> 30) + " GB left: close other programs first.");
+    }
+    const auto line = [&](Role side) {
+        const TestGame& g = l_.test.games[side == Role::guest];
+        if (g.play == Play::idle) return;
+        const std::string who = side == Role::host ? "Host: " : "Guest: ";
+        Tone tone = Tone::busy;
+        std::string text = "starting";
+        if (g.play == Play::closed) { tone = g.why.empty() ? Tone::quiet : Tone::bad; text = g.why.empty() ? "closed" : "closed. " + g.why; }
+        else if (g.play == Play::running) {
+            tone = g.live.tone;
+            text = g.live.title + (g.live.players.empty() ? "" : ". " + g.live.players[0].doing);
+            if (!g.live.problems.empty()) { tone = g.live.problems[0].tone; text += ". " + g.live.problems[0].title; }
+        }
+        Hint(ToneIcon(tone), ToneColor(tone), who + text, col::kText);
+    };
+    line(Role::host);
+    line(Role::guest);
+    Gap(0);
+    if (s.test_runs) {
+        if (Button("Close both games", Look::primary, Icon::cross)) l_.CloseTest();
+    } else {
+        if (Button("Start both games", Look::primary, Icon::play, !Playing() && !l_.s.copying && !Blocked())) {
+            l_.LookAround();
+            l_.StartTest(error);
+        }
+        ImGui::SameLine();
+        if (Button("Reset the copies", Look::secondary, Icon::refresh)) {
+            error.clear();
+            if (l_.test.Reset(error)) Say(Tone::good, "The next test begins with new copies.");
+        }
+    }
+    EndCard();
+}
+
+void App::PlacePage() {
+    const State& s = l_.s;
+    Title("Put these files into the game's folder", "Stranded Together 2 works from the folder where DS2.exe is.");
+    BeginCard("##what");
+    Label("THESE THREE BELONG BESIDE DS2.EXE");
+    Text("StrandedTogether2.exe", col::kText, kBody, F().semibold);
+    Text("winhttp.dll", col::kText, kBody, F().semibold);
+    Text("stranded_together_2  (the folder)", col::kText, kBody, F().semibold);
+    EndCard();
+    Gap(0);
+    BeginCard("##where");
+    Label("THE GAME'S FOLDER");
+    if (s.elsewhere.empty()) {
+        Text("Steam does not say where the game is on this PC.", col::kText);
+        Text("In Steam, right-click DEATH STRANDING 2, then Manage, then Browse local files. The folder with DS2.exe opens.", col::kDim, kSmall);
+    } else {
+        Text(PathText(s.elsewhere), col::kText);
+        if (Button("Open the game's folder", Look::primary, Icon::folder) && shell_.open) shell_.open(s.elsewhere);
+    }
+    EndCard();
+    Gap(0);
+    BeginCard("##here");
+    Label("THIS LAUNCHER IS HERE NOW");
+    Text(PathText(l_.folders().own), col::kDim, kSmall);
+    if (Button("Open this folder", Look::secondary, Icon::folder) && shell_.open) shell_.open(l_.folders().own);
+    EndCard();
+    Hint(Icon::info, col::kFaint, "Close this window, drag the three over, then start StrandedTogether2.exe there. If Windows asks whether to replace a winhttp.dll that is not from this mod, "
+                                  "choose Skip: another mod uses that file.");
+}
+
+// ---------------------------------------------------------------- over the page
+void App::Popups() {
+    if (popup == Popup::none) return;
+    const bool list = popup == Popup::characters, saves = popup == Popup::saves;
+    if (!ImGui::IsPopupOpen("##popup")) ImGui::OpenPopup("##popup");
     const ImGuiViewport* v = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos({v->Pos.x + v->Size.x / 2, v->Pos.y + v->Size.y / 2}, 0, {0.5f, 0.5f});
-    ImGui::SetNextWindowSize({Px(520), 0});
+    const float rows = std::ceil(static_cast<float>(std::size(kCharacters)) / 3);
+    ImGui::SetNextWindowSize(list ? ImVec2(std::min(Px(760), v->Size.x - Px(40)), std::min(Px(145 + 72 * rows), v->Size.y - Px(60)))
+                             : saves ? ImVec2(Px(520), std::min(Px(98 + 46 * static_cast<float>(l_.s.saves.all.size() - 1)), v->Size.y - Px(60))) : ImVec2(Px(520), 0));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Px(26, 22));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, Px(12));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, std::max(1.0f, Px(1)));
     ImGui::PushStyleColor(ImGuiCol_Border, col::kBorderStrong);
-    const bool open = ImGui::BeginPopupModal("##question", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+    const bool open = ImGui::BeginPopupModal("##popup", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(3);
     if (!open) return;
-    const bool foreign = question == Question::foreign_dll;
-    Text(foreign ? "Another mod is in the game folder" : "Remove Stranded Together 2 from the game?", col::kText, kHeading, F().semibold);
-    Text(foreign ? "There is a winhttp.dll that does not belong to Stranded Together 2. Only one of the two can be there.\n\nIf you go on, the other file is kept beside it as winhttp.dll.before-st2 and "
-                   "does nothing for now. \"Remove from the game\" in Settings brings it back."
-                 : "This deletes the mod's winhttp.dll from the game folder and puts back a file that was there before. Your saves are not touched. "
-                   "Your settings and logs stay; the next start from here installs the mod again.", col::kDim);
-    Gap(4);
-    const bool yes = Button(foreign ? "Go on and start" : "Remove", Look::primary);
-    ImGui::SameLine();
-    const bool no = Button("Cancel", Look::secondary) || ImGui::IsKeyPressed(ImGuiKey_Escape);
-    if (yes || no) { question = Question::none; ImGui::CloseCurrentPopup(); }
+    if (list) CharacterList();
+    else if (saves) SaveList();
+    else BackupQuestion();
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) popup = Popup::none;
+    if (popup == Popup::none) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
-    if (yes && foreign) Start(page == Page::join ? Role::guest : Role::host, true);
-    if (yes && !foreign) {
-        std::string why;
-        if (l_.Remove(why)) Say(Tone::good, "The mod is out of the game folder.");
-        else Say(Tone::bad, why);
+}
+
+void App::CharacterList() {
+    std::string& picked = Picked(whose_);
+    const std::string now = CharacterFor(picked, list_role_);
+    const auto pick = [&](const Character& c) { picked = c.key; l_.Save(); popup = Popup::none; };
+    Text(whose_ == Whose::player ? "Choose your character" : list_role_ == Role::host ? "The host's character in the test" : "The guest's character in the test", col::kText, kHeading, F().semibold);
+    const float cancel = ButtonWidth("Cancel", Icon::none);
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    Field("##search", search, "Search by name", Room() - cancel - Px(10));
+    const bool enter = ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_Enter, false);
+    ImGui::SameLine(0, Px(10));
+    if (Button("Cancel", Look::secondary, Icon::none, true, {0, 38})) popup = Popup::none;
+    Gap(0);
+    ImGui::BeginChild("##all", {0, 0}, ImGuiChildFlags_NavFlattened);
+    // The cards' frames and the mark of the keyboard need a little room, or the edge cuts them.
+    ImGui::SetCursorPos(Px(4, 4));
+    const std::string word = Lower(Trim(search));
+    const auto matches = [&](const Character& c) { return word.empty() || (Lower(c.name) + "\n" + Lower(c.note)).find(word) != std::string::npos; };
+    const int columns = Room() > Px(600) ? 3 : 2;
+    const float gap = Px(10), width = (Room() - Px(12) - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns), left = ImGui::GetCursorPosX();
+    int n = 0;
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {gap, gap});
+    for (const Character* c : InOrder()) {
+        if (!matches(*c)) continue;
+        if (enter && !word.empty() && !n) pick(*c);              // Enter takes the first one that fits
+        if (n % columns) ImGui::SameLine();
+        else ImGui::SetCursorPosX(left);
+        if (CharacterCard(c->key, {width, Px(62)}, now == c->key, c->name, c->note, Recommended(*c) ? "Recommended" : "")) pick(*c);
+        ++n;
     }
+    ImGui::PopStyleVar();
+    if (!n) Hint(Icon::info, col::kFaint, "Nobody has a name like that.");
+    Gap(2);
+    ImGui::EndChild();
+}
+
+void App::SaveList() {
+    Text("Choose a save", col::kText, kHeading, F().semibold);
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + Room() - ButtonWidth("Cancel", Icon::none));
+    if (Button("Cancel", Look::secondary)) popup = Popup::none;
+    ImGui::BeginChild("##saves", {0, 0}, ImGuiChildFlags_NavFlattened);
+    ImGui::SetCursorPos(Px(4, 4));
+    const float left = ImGui::GetCursorPosX(), width = (Room() - Px(12)) / Px(1);
+    const std::int64_t now = UnixMs();
+    for (std::size_t i = 1; i < l_.s.saves.all.size(); ++i) {
+        const Save& save = l_.s.saves.all[i];
+        ImGui::SetCursorPosX(left);
+        ImGui::PushID(static_cast<int>(i));
+        if (Button((save.game() ? "The game: " : "A session: ") + Describe(save, now), save.start == l_.s.begin ? Look::primary : Look::secondary, Icon::none, true, {width, 38})) {
+            l_.s.begin = save.start;
+            popup = Popup::none;
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+}
+
+void App::BackupQuestion() {
+    Text("Your saves could not be copied", col::kText, kHeading, F().semibold);
+    Text(backup_error, col::kText);
+    Text("The copy is there so that you can go back if something goes wrong. The older copies are still there. You can start without a new one.", col::kDim);
+    Gap(4);
+    const bool on = Button("Start without a copy", Look::primary);
+    ImGui::SameLine();
+    if (Button("Cancel", Look::secondary) || on) popup = Popup::none;
+    if (on) StartNow();
 }
 
 } // namespace st2::ui

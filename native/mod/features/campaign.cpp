@@ -131,6 +131,7 @@ private:
         else if (kind == kAskQpid) get(QpidAsk{}, [&](const QpidAsk& v) { places_.OnAsk(from, v); });
         else if (kind == kAskPoints) get(PointsAsk{}, [&](const PointsAsk& v) { places_.OnAsk(from, v); });
         else if (kind == kAskScene) get(Spot{}, [&](const Spot& v) { scenes_.OnAsk(from, v); });
+        else if (kind == kSceneEnded) get(EndWire{}, [&](const EndWire& v) { scenes_.OnEnded(v); });
     }
     // here: what this game has; table: what everybody should have. Equal in all games, and here equal to table, when all is well.
     std::string Hashes() const {

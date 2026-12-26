@@ -42,7 +42,6 @@ struct Pc {
         fs::copy_file(g_fake, game / exe);
         if (had_proxy) Write(game / "winhttp.dll", "original");
         Write(root / "bin/winhttp.dll", "ours");
-        Write(root / "bin/st2.dll", "the mod");
         Write(saves / "checkpointsave0.dat", "my save");
         Write(saves / "game_settings.cfg", "\"GameDifficulty\" \"2\"\r\n\"PauseOnFocusLost\" \"1\"\r\n");
         Write(root / "testenv-saves/seed/manualsave4.dat", "seed");
@@ -217,7 +216,7 @@ void TestOne() {
     Pc pc(false);
     pc.Scenario(kSolo, R"([
         {"wait":["game_state.phase == title","around.desktop has st2-"],"timeout":10,"text":"title"},
-        {"check":["around.winhttp == ours","around.dll == \"the mod\"","around.app == 3280350/3280350","around.args has -nolauncher","around.args has -noStreamline","around.cwd_is_game_folder == true",
+        {"check":["around.winhttp == ours","around.app == 3280350/3280350","around.args has -nolauncher","around.args has -noStreamline","around.cwd_is_game_folder == true",
                   "around.below_normal == true","around.cpus_left_free == 1","state == off"]},
         {"send":"start continue"}, {"wait":"game_state.phase == world"}, {"sleep":0.2},
         {"send":"nonsense","expect":"ok == false"}, {"shot":"world"}])", R"("leave_cpus":1,"user_settings":true,)");

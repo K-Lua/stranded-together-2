@@ -28,6 +28,108 @@ void ToMatrix(const Quat& q, float m[9]) {
     m[6] = 2 * (q.x * q.z - q.y * q.w); m[7] = 2 * (q.y * q.z + q.x * q.w); m[8] = 1 - 2 * (q.x * q.x + q.y * q.y);
 }
 
+namespace {
+// The joint each one hangs on. The same for every body with the layout of kHumanLayout.
+constexpr std::array<signed char, kJoints> kParent{
+    -1, 0, 1, 2, 3, 4,  5, 6, 7, 8,  9, 10, 11, 9, 13, 14, 9, 16, 17, 9, 19, 20, 21, 9, 23, 24, 25,  9, 9, 9,  5, 30, 31, 32, 32, 32,
+    5, 36, 37, 38,  39, 40, 41, 39, 43, 44, 39, 46, 47, 39, 49, 50, 51, 39, 53, 54, 55,  39, 39, 39,  5, 5, 5,
+    1, 63, 64, 65, 65,  1, 68, 69, 70, 70,  1, 1, 1, 0, 0, 0, 0};
+constexpr int kUpper[4] = {7, 37, 63, 68};                 // right arm, left arm, right leg, left leg; the next two joints follow
+
+Vec operator+(const Vec& a, const Vec& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec operator-(const Vec& a, const Vec& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec operator*(const Vec& a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+float Dot(const Vec& a, const Vec& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec Cross(const Vec& a, const Vec& b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+float Length(const Vec& a) { return std::sqrt(Dot(a, a)); }
+Vec Unit(const Vec& a) { const float n = Length(a); return n > 1e-6f ? a * (1 / n) : Vec{0, 0, 1}; }
+Quat About(const Vec& axis, float angle) { const Vec v = axis * std::sin(angle / 2); return {v.x, v.y, v.z, std::cos(angle / 2)}; }
+Quat Turn(const Vec& from, const Vec& to) {                // the shortest way
+    const Vec a = Unit(from), b = Unit(to), c = Cross(a, b);
+    const float d = Dot(a, b);
+    return d > -0.9999f ? Norm({c.x, c.y, c.z, 1 + d}) : About(Unit(Cross(a, std::fabs(a.x) < 0.9f ? Vec{1, 0, 0} : Vec{0, 1, 0})), 3.14159265f);
+}
+float Smooth(float from, float to, float v) { const float t = std::clamp((v - from) / (to - from), 0.f, 1.f); return t * t * (3 - 2 * t); }
+// Every joint seen from the model's origin.
+void Place(const Joint* local, std::array<Joint, kJoints>& at) {
+    at[0] = {};
+    for (std::size_t i = 1; i < kJoints; ++i) {
+        const Joint& on = at[static_cast<std::size_t>(kParent[i])];
+        at[i].pos = on.pos + Rotate(on.rot, local[i].pos);
+        at[i].rot = Norm(Mul(on.rot, local[i].rot));
+    }
+}
+}  // namespace
+
+Fit::Fit(const Joint* sam, const Joint* body) {
+    std::copy(sam, sam + kJoints, sam_.begin());
+    std::copy(body, body + kJoints, body_.begin());
+    for (std::size_t i = 1; i < 72; ++i) same_ &= Length(sam_[i].pos - body_[i].pos) < 0.001f;
+    std::array<Joint, kJoints> at, his;
+    Place(body, at);
+    Place(sam, his);
+    for (std::size_t i = 0; i < limbs_.size(); ++i) {
+        const std::size_t u = static_cast<std::size_t>(kUpper[i]);
+        // A knee bends about the axis from right to left. An elbow is bent a little at rest already.
+        const Vec hinge = i < 2 ? Unit(Cross(at[u + 1].pos - at[u].pos, at[u + 2].pos - at[u + 1].pos)) : Vec{-1, 0, 0};
+        limbs_[i] = {kUpper[i], Rotate(Inv(at[u].rot), hinge), Length(body[u + 1].pos), Length(body[u + 2].pos),
+                     Length(sam[u + 1].pos) + Length(sam[u + 2].pos), Rotate(Inv(his[u + 2].rot), {0, 0, 1})};
+    }
+    sole_ = at[65].pos.z - his[65].pos.z;
+}
+// Bends and turns one limb until its end is there, as little as possible. The end keeps the rotation it is to have, seen from the model.
+void Fit::Bend(const Limb& l, const Vec& to, float weight, const Quat& end, std::array<Joint, kJoints>& at, Joint* out) {
+    const std::size_t u = static_cast<std::size_t>(l.upper);
+    const Vec root = at[u].pos;
+    const Vec goal = Blend(at[u + 2].pos, to, weight) - root;
+    const float reach = std::clamp(Length(goal), std::fabs(l.a - l.b) + 0.02f, (l.a + l.b) * 0.998f);
+    const Vec upper = at[u + 1].pos - root, lower = at[u + 2].pos - at[u + 1].pos;
+    const Vec axis = Unit(Cross(upper, lower) * (1 / (l.a * l.b)) + Rotate(at[u].rot, l.hinge) * 0.05f);
+    const auto bent = [&](float length) { return std::acos(std::clamp((length * length - l.a * l.a - l.b * l.b) / (2 * l.a * l.b), -1.f, 1.f)); };
+    const Quat fold = About(axis, bent(reach) - bent(Length(upper + lower)));
+    const Quat turn = Turn(upper + Rotate(fold, lower), goal);
+    const Quat first = Norm(Mul(turn, at[u].rot)), second = Norm(Mul(turn, Mul(fold, at[u + 1].rot)));
+    out[u].rot = Norm(Mul(Inv(at[static_cast<std::size_t>(kParent[u])].rot), first));
+    out[u + 1].rot = Norm(Mul(Inv(first), second));
+    out[u + 2].rot = Norm(Mul(Inv(second), end));
+}
+void Fit::Apply(const Pose& p, Joint* out) const {
+    std::array<Joint, kJoints> sam;
+    for (std::size_t i = 1; i < kJoints; ++i) {
+        sam[i] = sam_[i];
+        if (Sent(static_cast<int>(i))) sam[i].rot = p.rot[i];
+        const Quat rot = Sent(static_cast<int>(i)) ? p.rot[i] : body_[i].rot;
+        out[i] = body_[i];                                 // the body keeps its own proportions
+        out[i].rot = rot;
+    }
+    sam[1].pos = out[1].pos = p.hips;
+    for (std::size_t i = 0; i < kHands.size(); ++i) {
+        if (!(p.hands >> i & 1)) continue;
+        const std::size_t k = static_cast<std::size_t>(kHands[i]);
+        out[k].rot = p.rot[k];
+        out[k].pos = p.hand[i];
+    }
+    if (same_) return;
+    std::array<Joint, kJoints> his, at;
+    Place(sam.data(), his);
+    // Upright the hips are as high as these legs reach, bent as far as Sam's. Who sits or lies has them where Sam has them.
+    const int low = his[65].pos.z < his[70].pos.z ? 65 : 70;
+    const auto sole = [&](std::size_t foot, const Limb& l) { return his[foot].pos + Rotate(his[foot].rot, l.up) * sole_; };
+    const float ankle = his[static_cast<std::size_t>(low)].pos.z, height = (his[63].pos.z + his[68].pos.z) / 2 - ankle;
+    const float legs = (limbs_[2].a + limbs_[2].b) / limbs_[2].sam;
+    const Vec middle = Rotate(p.rot[1], (sam_[63].pos + sam_[68].pos) * 0.5f - (body_[63].pos + body_[68].pos) * 0.5f);   // the hip joints sit elsewhere on the hips
+    const float upright = Smooth(0.55f, 0.9f, height / limbs_[2].sam);
+    out[1].pos = p.hips + middle;
+    out[1].pos.z += upright * ((low == 65 ? sole(65, limbs_[2]) : sole(70, limbs_[3])).z - ankle + height * (legs - 1));
+    Place(out, at);
+    for (std::size_t i = 0; i < limbs_.size(); ++i) {
+        const std::size_t end = static_cast<std::size_t>(limbs_[i].upper) + 2;
+        if (i >= 2) { Bend(limbs_[i], sole(end, limbs_[i]), 1, his[end].rot, at, out); continue; }
+        // Hands that hang down hold nothing that stands in the world: the arm keeps its own length.
+        Bend(limbs_[i], his[end].pos, Smooth(-0.1f, 0.05f, his[end].pos.z - his[1].pos.z), his[end].rot, at, out);
+    }
+}
+
 void Pack(const Quat& in, u8 out[6]) {
     const Quat q = Norm(in);
     const float v[4] = {q.x, q.y, q.z, q.w};

@@ -10,10 +10,11 @@
 namespace st2::bodies {
 
 struct Kind {
-    const char* name;
+    const char* name;          // as in characters.hpp
     Guid root, resource;       // what is loaded, and the character inside of it
-    float legs;                // length of the legs, Sam = 1
+    u8 covers = 0;             // kHat, kFace: the character's own things are there, Sam's would stick out of them
 };
+inline constexpr u8 kHat = 1, kFace = 2;
 const std::vector<Kind>& Kinds();
 const Kind* FindKind(const std::string& name);
 
@@ -36,7 +37,11 @@ public:
     // Spawns it when it is not there, moves it otherwise. False: not (yet) in the world.
     // `on_foot`: the player says that nothing carries him, no vehicle, no scene.
     bool Place(const Transform& t, bool jump, bool on_foot);
-    void Show(const pose::Pose& p, const pose::Vec& hips_scale = {1, 1, 1});
+    void Show(const pose::Pose& p);
+    // Instead of both, for the one the local player sees as himself: it hangs on his Sam, goes where he goes and takes his pose of the
+    // same update. Unseen until Display. False: not ready to be seen (yet).
+    bool Wear(u8* sam);
+    void Display(bool on);
     void Remove();
     u8* entity() const { return entity_; }
     bool Head(double out[3]) const;   // where the head is, by the pose shown last
@@ -48,12 +53,16 @@ public:
     std::atomic<u32> animated{0};   // times the pose was written
 private:
     friend void Animated(u8* model, bool& mine);
+    friend void OwnAnimated(u8* model);
+    bool Make(const Transform& t);  // one step on the way into the world. True: it is there now
     bool Adopt(u8* e);
+    bool HangOn(u8* sam);
+    void Fade(u8* sam);
     void Solid(const Transform& t, bool may);
     u8* entity_ = nullptr;
     u8* capsule_ = nullptr;         // its component; goes with the entity
     u8* info_ = nullptr;            // the engine's spawn request, while it is worked on
-    u64 asked_ms_ = 0;
+    u64 asked_ms_ = 0, there_ms_ = 0;
     u32 asked_world_ = 0;           // g_world.serial then
     u32 serial_ = 0;
     unsigned tries_ = 0, solid_tries_ = 0;
@@ -63,6 +72,12 @@ private:
     SRWLOCK lock_ = SRWLOCK_INIT;   // pose_, between the game's thread and the animation's
     pose::Pose pose_;
     bool has_pose_ = false;
+    bool fades_ = false;
+    bool worn_ = false;             // by the local Sam. Set before the body is in the table, never changed
+    u32 followed_ = 0, followed_sam_ = 0;   // worn: `animated` when it last grew, and Sam's count then
+    std::atomic<bool> seen_{false}; // worn: in Sam's place on the screen
+    std::vector<pose::Joint> rest_; // Sam's rest pose
+    std::unique_ptr<pose::Fit> fit_;   // set before the first pose is written, never changed
 };
 
 // A worn thing whose joints are posed as they are on the one who wears it. Lives as long as its entity may be animated; game thread.
@@ -80,12 +95,16 @@ private:
     pose::PiecePose want_;
     std::vector<pose::Joint> now_;
 };
+u8* SkeletonOf(u8* model);          // the whole one, with the joints its parts bring along
+Guid JointName(u8* model, i32 joint);
 // The joints of a worn thing as they are now, and at rest. False: it has none.
 bool JointsOf(u8* model, std::vector<pose::Joint>& now, const pose::Joint*& rest);
 
 // References of a description we made: it never dies. The game counts in the low 22 bits only (0x140109d80); a higher bit is no reference at
 // all, and the description goes with the first entity that lets go of it.
 inline constexpr i32 kForever = 1 << 20;
+// An entity description of our own with these components of a real one. plain: any description of the engine's plain kind. nullptr: no memory.
+u8* Describe(u8* plain, const Guid& id, const std::vector<u8*>& components);
 
 bool Setup();                       // the one hook: the end of a character's animation
 // The local Sam's pose as of his last animation.

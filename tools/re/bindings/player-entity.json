@@ -120,6 +120,14 @@
   "note": "makes a random entity GUID each time"
  },
  {
+  "name": "Script_IntersectLine",
+  "kind": "func",
+  "va": "0x14019dbd0",
+  "proto": "bool (const WorldPosition* from, const WorldPosition* to, u32 layer, Entity* without, bool andItsChildren, bool, u64, WorldPosition* hit, Vec3* normal, u32* material, Entity** entity, void** body, int* part, u32*)",
+  "confidence": "proven",
+  "note": "The script node IntersectLine: the first thing on a line. layer is an index into the physics layer names at 0x14420e110 (8 = Player: floors and walls as he meets them; 14 = Humanoid raycast movement and 47 = Ray vs Static miss the floors of houses). normal z is 1 on level ground, returns 1 for a hit. Every result is written, also without a hit. Registered at 0x14019fbd0"
+ },
+ {
   "name": "PlayerTeleport",
   "kind": "func",
   "va": "0x140752560",

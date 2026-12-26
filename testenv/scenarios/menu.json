@@ -1,0 +1,52 @@
+{
+ "text": "The main menu: the host goes back to it and picks another save, a guest leaves and comes again, the host goes and comes back",
+ "user_settings": true,
+ "timeout": 700,
+ "hang": 60,
+ "leave_cpus": 4,
+ "games": [
+  {"name": "host", "save": "complete-100", "set": {"game": {"start": "menu"}, "session": {"name": "Fragile"}}},
+  {"name": "g1", "set": {"session": {"model": "tomorrow"}, "game": {"start": "join"}}}
+ ],
+ "steps": [
+  {"wait": ["state == up", "title.ready == true"], "timeout": 120, "text": "both in the menu"},
+  {"wait": ["title.line == Waiting for Fragile to choose a save", "title.hidden > 0"], "game": "g1", "timeout": 10, "text": "the guest waits"},
+  {"send": "start continue", "game": "host"},
+  {"wait": "game_state.in_session == true", "timeout": 100, "text": "both in the world"},
+  {"sleep": 5},
+
+  {"send": "start title", "game": "host", "text": "the host goes back to the menu"},
+  {"wait": ["title.ready == true", "title.line == Waiting for Fragile to choose a save"], "game": "g1", "timeout": 60, "text": "so does the guest"},
+  {"wait": "title.ready == true", "game": "host", "timeout": 60},
+  {"sleep": 2},
+  {"shot": "back"},
+  {"send": "start slot 1 4", "game": "host", "text": "the host loads a save"},
+  {"wait": "game_state.phase == world", "game": "host", "timeout": 60},
+  {"wait": "transfer.take == done", "game": "g1", "timeout": 100, "text": "the guest comes along"},
+  {"sleep": 5},
+
+  {"send": "start title", "game": "g1", "text": "the guest leaves the world"},
+  {"wait": ["title.ready == true", "title.line == Join Fragile again"], "game": "g1", "timeout": 60},
+  {"sleep": 5},
+  {"check": "title.line == Join Fragile again", "game": "g1", "text": "he is left alone"},
+  {"shot": "again", "game": "g1"},
+  {"send": "pad a 80", "game": "g1"},
+  {"wait": "transfer.take == done", "game": "g1", "timeout": 100, "text": "he is back in the world"},
+  {"sleep": 5},
+
+  {"quit": "host"},
+  {"wait": ["title.ready == true", "title.line == Fragile has left the session"], "game": "g1", "timeout": 60, "text": "without a host the guest is back in his menu"},
+  {"sleep": 2},
+  {"shot": "gone", "game": "g1"},
+  {"start": "host"},
+  {"wait": "title.line == Waiting for Fragile to choose a save", "game": "g1", "timeout": 120, "text": "the host is there again"},
+  {"wait": "title.ready == true", "game": "host", "timeout": 60},
+  {"send": "start continue", "game": "host"},
+  {"wait": "game_state.phase == world", "game": "host", "timeout": 60},
+  {"wait": "transfer.take == done", "game": "g1", "timeout": 100},
+  {"wait": ["players.*.state == here", "game_state.in_session == true"], "timeout": 60, "text": "together"},
+  {"sleep": 5},
+  {"shot": "together"},
+  {"check": "errors.# == 0"}
+ ]
+}

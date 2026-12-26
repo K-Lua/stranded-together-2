@@ -77,6 +77,19 @@ static void Fates() {
     CHECK(deeper.Look(kFaint, 1, kDead, true, 60) == Word::tell);     // and given back meanwhile
     CHECK(deeper.Look(kDead, 2, kDead, true, 61) == Word::same);
 }
+static void WhoseItIs() {
+    CHECK(!AtPlayer(false, 3));                      // it is still on its way, and drawn where its owner has it
+    CHECK(AtPlayer(false, 0.8));
+    CHECK(AtPlayer(true, 3));                        // he struggles, it drifts a little
+    CHECK(!AtPlayer(true, 4.5));
+    CHECK(Leaves(true, false, true, 600));           // a BT that is at a player goes to him, though its owner looks at it
+    CHECK(!Leaves(true, true, true, 60000));         // not while it is at its owner as well
+    CHECK(!Leaves(true, false, false, 100));
+    CHECK(!Leaves(false, false, true, 60000));       // a bandit stays with whoever he sees
+    CHECK(!Leaves(false, false, false, 2000));
+    CHECK(Leaves(false, false, false, 4000));
+}
+
 static void Wishes() {
     Served s;
     CHECK(s.New(0, 1000));                                     // the host's step
@@ -96,6 +109,7 @@ static void Wishes() {
 }
 int main() {
     Fates();
+    WhoseItIs();
     Wishes();
     std::puts("ok");
 }

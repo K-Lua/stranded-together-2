@@ -1,5 +1,5 @@
 #pragma once
-// The four pages of the launcher and its two questions. Draws Launcher::s and calls its functions; knows nothing about windows.
+// The pages of the launcher, the list of characters and one question. Draws Launcher::s and calls its functions; knows nothing about windows.
 #include <functional>
 #include <string>
 
@@ -18,26 +18,32 @@ struct Shell {
     std::function<void(const std::string&)> copy;
     std::function<void(const fs::path&)> open;       // a folder, or steam://...
     std::function<void(const fs::path&)> show_file;  // in its folder
-    std::function<fs::path()> pick_folder;
+    std::function<fs::path()> pick_folder;           // with saves
 };
 
-enum class Page { host, join, live, settings };
-enum class Question { none, foreign_dll, remove };
+enum class Page { host, join, live, settings, debug };
+enum class Popup { none, characters, saves, backup_failed };
 
 class App {
 public:
     App(Launcher& launcher, Shell shell, Picture logo);
     void Frame(double time);
     void OnFocus();                 // the window came to the front: a code may be in the clipboard
-    bool Moving() const { return moving_; }
+    bool Moving() const { return moving_; }       // something changes without the player
     void SetLogo(Picture logo) { logo_ = logo; }
 
     Page page = Page::host;
-    Question question = Question::none;
+    Popup popup = Popup::none;
     std::string typed_code;
     std::string error;              // why the last start did not work
     struct { Tone tone = Tone::good; std::string text; double until = 0; } note;
+    std::string backup_error;       // for the question
+    std::string search;             // in the list of characters
+    std::string log;                // what the Debug page shows
     bool overflowed = false;        // the page needed scrolling (screenshots report it)
+
+    enum class Whose { player, test_host, test_guest };
+    void PickCharacter(Whose whose, Role role) { popup = Popup::characters; whose_ = whose; list_role_ = role; search.clear(); }
 
 private:
     void Sidebar();
@@ -45,15 +51,27 @@ private:
     void JoinPage();
     void LivePage();
     void SettingsPage();
+    void DebugPage();
+    void TestCard();
+    void PlacePage();               // the launcher does not lie in the game's folder
     void Footer();
-    void Questions();
     void Notices();
-    void Characters();
+    void Characters(Role role);
+    std::string& Picked(Whose whose);
+    void CharacterButton(const char* id, Whose whose, float width);
     void BeginWith();
-    void Start(Role role, bool replace_foreign);
+    void BackupLine();
+    void Popups();
+    void CharacterList();
+    void SaveList();
+    void BackupQuestion();
+    void Start(Role role, bool alone = false);
+    void StartNow();
+    void PickSaves();
     void Report();
     void Say(Tone tone, std::string text) { note = {tone, std::move(text), time_ + 6}; }
     bool Playing() const { return l_.s.play == Play::starting || l_.s.play == Play::running; }
+    bool Blocked() const;
     CodeCheck Check() const { return CheckCode(typed_code, l_.s.set.host_secret, l_.s.version); }
 
     Launcher& l_;
@@ -65,6 +83,12 @@ private:
     Play last_play_ = Play::idle;
     Page last_page_ = Page::host;
     std::string offered_;           // the clipboard text that was already filled in once
+    Role start_role_ = Role::host;  // what goes on when the copy of the saves is done
+    bool start_alone_ = false;
+    Whose whose_ = Whose::player;   // whose character the list is for
+    Role list_role_ = Role::host;
+    int log_of_ = 0;                // the Debug page's log: the player's own game, the test's host, its guest
+    double log_read_ = -1;
 };
 
 } // namespace st2::ui

@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <chrono>
 
 namespace st2 {
 
@@ -82,6 +83,16 @@ std::vector<fs::path> FilesIn(const fs::path& dir) {
     std::error_code ec;
     for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) out.push_back(it->path());
     return out;
+}
+
+fs::path LongPath(const fs::path& p) {
+    if (p.empty() || !p.is_absolute() || p.native().starts_with(L"\\\\")) return p;
+    return L"\\\\?\\" + fs::path(p).make_preferred().native();
+}
+
+std::int64_t UnixMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
+std::int64_t UnixMs(fs::file_time_type t) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::clock_cast<std::chrono::system_clock>(t).time_since_epoch()).count();
 }
 
 std::string LastErrorText() {

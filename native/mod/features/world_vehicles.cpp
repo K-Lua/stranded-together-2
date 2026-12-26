@@ -92,8 +92,10 @@ std::atomic<const u8*> g_self{nullptr};        // the local player's body
 struct Question { const u8* v; u64 ms; u8 answer; bool taken; };
 Question g_question{};                         // the game's last question whether he can get on; game thread only
 std::mutex g_open_mutex;
-struct Open { const u8* v; u64 ms; };
+struct Open { const u8* v; u64 ms, first; bool enemys; };
 std::vector<Open> g_open;                      // copies that drove into the local player, and when they last touched him
+struct EnemyDriven { const u8* v; u64 ms; double pos[3]; float r[9]; };
+std::vector<EnemyDriven> g_led;                // vehicles of enemies another game moves, fast ones only; under g_lock
 std::atomic<u32> g_hits{0};
 std::atomic<u32> g_loads{0};
 u64 (*o_load)(u8*, u8*) = nullptr;
@@ -209,7 +211,7 @@ u8 OnFillMarker(u8* v, u8* marker, const double* camera) {
 // May this contact hold or push a character? A copy gets its speed anew in every frame, so nothing slows it: it would carry the local
 // player along for as long as the friend drives. One that comes at him faster than kNudge goes through him instead, until they are apart.
 // Slower ones nudge him as any rolling vehicle does. Who stands on top of it is not hit by it.
-constexpr u64 kApartMs = 300;
+constexpr u64 kApartMs = 300, kLedMs = 200;
 u8 OnContact(u8* listener, const u8* contact) {
     const u8 valid = o_contact(listener, contact);
     const u8* self = At<const u8*>(listener - 8, 0);
@@ -220,16 +222,18 @@ u8 OnContact(u8* listener, const u8* contact) {
     const u64 now = NowMs();
     std::lock_guard l(g_open_mutex);
     std::erase_if(g_open, [now](const Open& o) { return now - o.ms >= kApartMs; });
-    if (const auto o = std::find_if(g_open.begin(), g_open.end(), [v](const Open& x) { return x.v == v; }); o != g_open.end()) { o->ms = now; return 0; }
+    if (const auto o = std::find_if(g_open.begin(), g_open.end(), [v](const Open& x) { return x.v == v; }); o != g_open.end()) { o->ms = now; return Counts(o->enemys, now - o->first) ? valid : u8{0}; }
+    bool enemys = false;
     {
         Srw s(&g_lock, false);
         const auto f = std::find_if(g_follow.begin(), g_follow.end(), [v](const Follow& x) { return x.v == v; });
-        if (f == g_follow.end() || f->push || f->stands || std::hypot(f->vel[0], f->vel[1]) < kNudge) return valid;
+        enemys = std::any_of(g_led.begin(), g_led.end(), [&](const EnemyDriven& x) { return x.v == v && now - x.ms < kLedMs; });
+        if (!enemys && (f == g_follow.end() || f->push || f->stands || std::hypot(f->vel[0], f->vel[1]) < kNudge)) return valid;
     }
     if (OnTop(&At<double>(self, 0xE8), &At<double>(v, 0xE8), &At<float>(v, 0x100))) return valid;
-    g_open.push_back({v, now});
+    g_open.push_back({v, now, now, enemys});
     ++g_hits;
-    return 0;
+    return Counts(enemys, 0) ? valid : u8{0};
 }
 // The game feels for the ground under the player's feet and lets him tumble when it is too steep. A vehicle that goes through him is
 // such ground: he would lie there for four seconds. While it does, the question waits; it is asked again in every frame. The contacts
@@ -238,13 +242,14 @@ u8 OnFooting(u8* fall) {
     const u8* self = At<const u8*>(fall, 0x30);
     if (g_on && self && self == g_self) {
         const double* at = &At<double>(self, 0xE8);
+        const u64 now = NowMs();
         {
             Srw s(&g_lock, false);
             for (const Follow& f : g_follow) {
                 if (!f.push && !f.stands && std::hypot(f.vel[0], f.vel[1]) >= kNudge && Within(at, f.pos, f.at.r) && !OnTop(at, f.pos, f.at.r)) return 0;
             }
+            for (const EnemyDriven& x : g_led) if (now - x.ms < kLedMs && Within(at, x.pos, x.r) && !OnTop(at, x.pos, x.r)) return 0;
         }
-        const u64 now = NowMs();
         std::lock_guard l(g_open_mutex);
         for (const Open& o : g_open) if (now - o.ms < kApartMs) return 0;
     }
@@ -405,6 +410,7 @@ private:
         puppet_ = nullptr;
         Srw l(&g_lock, true);
         g_follow.clear();
+        g_led.clear();
         g_taken.clear();
         g_friends.clear();
     }
@@ -982,4 +988,14 @@ private:
 }  // namespace
 
 u8* VehicleOf(PlayerId driver) { return g_vehicles.With(driver); }
+void shared_world::Led(const u8* v, const double* pos, const float* axes, const float* speed) {
+    const u64 now = NowMs();
+    Srw l(&g_lock, true);
+    std::erase_if(g_led, [&](const EnemyDriven& x) { return x.v == v || now - x.ms >= kLedMs; });
+    if (std::hypot(speed[0], speed[1]) < kNudge) return;
+    EnemyDriven x{v, now, {}, {}};
+    std::copy_n(pos, 3, x.pos);
+    std::copy_n(axes, 9, x.r);
+    g_led.push_back(x);
+}
 } // namespace st2

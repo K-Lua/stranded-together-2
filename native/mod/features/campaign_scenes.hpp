@@ -1,6 +1,7 @@
 #pragma once
 // Story scenes. A scene that begins for one begins for all who can see it: each game plays it with its own Sam. Nobody waits for a
-// player whose game does not have the scene at hand. A skip counts when everybody still watching wants it.
+// player whose game does not have the scene at hand. A skip counts when everybody still watching wants it. Who is on the other map, dead, in
+// his room or in a load misses the scene and goes on playing; his game takes the story up where it stands when the others are through.
 #include <set>
 
 #include "campaign.hpp"
@@ -15,6 +16,8 @@ inline bind::Fn<u8*(u8* mgr, const Guid* net)> SceneFind{"campaign", "SeqNetFind
 inline bind::Fn<u8*(u8* instance)> SceneNode{"campaign", "SeqNetCurrentNode"};                    // the sequence node it stands at
 inline bind::Fn<u8*(u8* instance, u8* node)> SceneNodeInstance{"campaign", "SeqNetNodeInstance"};
 inline bind::Fn<void(u8* instance, u8* node_instance, u8* visited)> SceneGoto{"campaign", "SeqNetGotoNode"};
+inline bind::Fn<void(u8* instance, u8 now, u8 how)> SceneStop{"campaign", "SeqNetStopInstance"};
+inline bind::Fn<u8*(void*, const Guid* place)> ScenePlace{"campaign", "SceneByGuid"};
 inline bind::Fn<bool()> SceneAllowed{"campaign", "CanStartCutscene"};
 inline bind::Fn<void(u8* player, const void* transform, int mode, void*, u8)> TeleportSam{"campaign", "PlayerTeleport"};
 inline bind::Fn<void(u8* event, float dt)> SkipUpdate{"campaign", "SkipEventUpdate"};
@@ -30,11 +33,13 @@ inline const char* StatusName(u8 s) { static const char* const n[] = {"idle", "w
 #pragma pack(push, 1)
 struct Spot { Guid net, node; double pos[3]{}; u16 area = 0; u8 local = 0; };    // local: a small scene, only for who is near where it began
 struct SceneWire { u32 serial = 0; Spot at; double ms = 0; PlayerId by = kNobody; u8 on = 0; };                        // object 0, the host's
+struct EndWire { Guid net, node; u32 serial = 0; };                                                                     // named by its network, the host's: where the story stands after it
 struct WatchWire { u32 serial = 0; u8 status = kIdle, skip = 0; bool operator==(const WatchWire&) const = default; };  // made(player, 0)
 #pragma pack(pop)
 
 namespace sh {
 inline std::atomic<bool> shared{false}, agreed{false}, wish{false};
+inline std::atomic<const u8*> playing{nullptr};      // the sequence they are about: the next scene can begin before the feature's own step has seen it
 inline std::atomic<u32> held{0};
 inline decltype(SkipUpdate)::Ptr o_update;
 inline decltype(SkipExecute)::Ptr o_execute;
@@ -55,7 +60,7 @@ inline void OnUpdate(u8* event, float dt) {
     o_update(event, dt);
     if (!shared || !wish || !agreed || At<u8>(event, 0x48)) return;
     u8 *res = At<u8*>(event, 0x38), *seq = At<u8*>(event, 0x40);
-    if (res && seq && !At<u8>(seq, 0x338) && At<i32>(seq, 0x34C) < At<i32>(seq, 0x33C) && SkipReady(seq)) o_execute(event, At<u8>(res, 0x40));
+    if (res && seq && seq == playing && !At<u8>(seq, 0x338) && At<i32>(seq, 0x34C) < At<i32>(seq, 0x33C) && SkipReady(seq)) o_execute(event, At<u8>(res, 0x40));
 }
 } // namespace sh
 
@@ -69,21 +74,40 @@ public:
         me_key_ = MakeKey(kScene, MadeId(session::Self(), 0));
         session::Create(me_key_);
         session::Put(me_key_, 0, me_);
-        if (session::HostRole()) { scene_.on = 0; session::Create(MakeKey(kScene, 0)); session::Put(MakeKey(kScene, 0), 0, scene_); }
+        if (session::HostRole()) {
+            scene_.on = 0;
+            session::Create(MakeKey(kScene, 0));
+            session::Put(MakeKey(kScene, 0), 0, scene_);
+            for (const auto& [net, w] : std::map(ends_)) TellEnd(w);
+        }
         else { scene_ = {}; if (session::Update u; session::Get(MakeKey(kScene, 0), u)) Learn(u); }
     }
     void NewWorld(bool loaded) {
         cut_ = false;
         key_ = looked_ = skip_ = {};
-        fetch_at_ = 0;
+        if (loaded || g_world.area != spot_area_) fetched_at_ = landed_at_ = 0;      // the ground that loads around him is no new world
+        dark_.clear();
+        next_look_ = 0;
         if (!loaded) return;
         seen_.clear();
+        stands_.clear();
+        parked_.clear();
+        missed_.clear();
+        begun_.clear();
+        ends_.clear();
         if (!session::HostRole()) return;
+        for (const auto& u : session::All(kScene)) if (u.id() && !IsMade(u.key)) session::Remove(u.key);
         scene_.on = 0;         // it was one of the world that is gone; here the same scene may come once more
         scene_.at = {};
         session::Put(MakeKey(kScene, 0), 0, scene_);
     }
     void OnAsk(PlayerId from, const Spot& at) { if (session::Host()) Announce(at, from); }
+    // The first who is through with it says where its network stands then.
+    void OnEnded(const EndWire& w) {
+        const auto b = begun_.find(w.net);
+        if (!session::Host() || b == begun_.end() || b->second != w.serial || !w.node || ends_.contains(w.net)) return;
+        TellEnd(w);
+    }
 
     void Before() {
         for (const auto& u : session::Updates(kScene)) if (!u.id()) Learn(u);
@@ -93,10 +117,12 @@ public:
     void After(bool dead) {
         waking_.Step(g_f.now, dead, g_world.bit(6) || g_world.bit(20), g_world.phase == Phase::world || g_world.phase == Phase::room);
         if (!g_f.acting) return;
-        // PrivateRoom, HeartmanRoom, Onsen, DirectIntoPrivateRoom, StayPrivateRoom, RaceMode, VR and coming back from death: a player's own business
+        Lighten();
+        Land();
+        // PrivateRoom, HeartmanRoom, Onsen, DirectIntoPrivateRoom, StayPrivateRoom, RaceMode, VR, a rest and coming back from death: a player's own business
         const bool any = g_world.bit(6);
         own_ = waking_.on && !(any && SharedPlays());
-        const bool ours = any && !own_ && !g_world.bit(3) && !g_world.bit(25) && !g_world.bit(27) && !g_world.bit(32) && !g_world.bit(38) && !g_world.bit(54) && !g_world.bit(55) && !g_world.bit(69);
+        const bool ours = any && !own_ && !g_world.bit(3) && !g_world.bit(25) && !g_world.bit(27) && !g_world.bit(32) && !g_world.bit(38) && !g_world.bit(54) && !g_world.bit(55) && !g_world.bit(69) && !Resting();
         if (!any) { std::copy_n(g_world.pos, 3, stood_); stood_area_ = g_world.area; }      // the scene may move Sam
         bool small_one = false;
         const Guid k = ours ? Key(small_one) : Guid{};
@@ -105,9 +131,8 @@ public:
             key_ = k;
             bool loading = false;
             Spot at = Playing(k, &loading);
-            fetch_at_ = loading ? g_f.now + 2000 : 0;
-            std::copy_n(stood_, 3, at.pos);
-            at.area = stood_area_;
+            std::copy_n(stood_area_ == g_world.area ? stood_ : g_world.pos, 3, at.pos);
+            at.area = g_world.area;
             at.local = small_one;
             if (!loading) Log("campaign: a story scene: network %s, node %s", Str(at.net).c_str(), Str(at.node).c_str());
             if (loading) {}                      // nobody else needs to see this game load
@@ -115,7 +140,9 @@ public:
             else {
                 seen_.insert(at.node);
                 const bool part = here_ == at.net && g_f.now - cut_at_ < 4000;      // a long scene has many parts, with short gaps
+                if (here_ != at.net) Through(), here_serial_ = 0;
                 here_ = at.net;
+                missed_.erase(here_);
                 if (!part && !(scene_.on && scene_.at.net == here_)) {
                     if (g_f.host) Announce(at, g_f.self);
                     else campaign::Tell(kHost, kAskScene, at);
@@ -124,16 +151,21 @@ public:
         }
         cut_ = cut;
         if (cut) cut_at_ = g_f.now;
-        else key_ = {}, fetch_at_ = 0;
-        if (fetch_at_ && g_f.now >= fetch_at_) Fetch();
+        else key_ = {};
+        if (here_ && !cut && g_f.now - cut_at_ > 4000) Through();
+        Unstick();
         const bool mine = scene_.on && here_ == scene_.at.net;
-        if (mine && cut) { if (me_.status != kWatching) { Count("scenes_watched")++; Status(kWatching); } }
+        if (mine && cut) { here_serial_ = scene_.serial; if (me_.status != kWatching) { Count("scenes_watched")++; Status(kWatching); } }
         else if (me_.status == kWatching && !(mine && g_f.now - cut_at_ < 4000)) Status(kFinished);
         const bool shared = scene_.on && me_.status == kWatching;
         const bool skipping = cut && key_ == skip_;
-        if (!shared) sh::wish = skipping;
+        if (!shared || (skip_ && !skipping)) sh::wish = skipping;      // the wish was about the scene that is over now
+        if (!skipping) skip_ = {};
         sh::agreed = skipping || (shared && Agreed());
         sh::shared = shared || skipping;
+        const u8* i = cut && here_ ? Resident(here_) : nullptr;
+        const u8* p = i ? At<u8*>(i, 0x128) : nullptr;
+        sh::playing = p ? p - 0x20 : nullptr;
         if (shared && sh::wish && !me_.skip) { me_.skip = 1; Tell(); Log("campaign: a wish to skip; %s", sh::agreed ? "everybody agrees" : "others still watch"); }
         Count("skips_held") = sh::held;
         if (g_f.host && scene_.on && g_f.now - since_ > 9000 && g_f.now >= next_end_) {
@@ -147,7 +179,8 @@ public:
         for (const auto& u : session::All(kScene)) if (WatchWire w; u.id() && Unpack(u, 0, w) && w.serial == scene_.serial)
             v.push_back(Json().Int("player", u.owner).Str("status", StatusName(w.status)).Bool("skip", w.skip).Object());
         return Json().Int("serial", scene_.serial).Bool("on", scene_.on).Str("net", Str(scene_.at.net)).Int("by", scene_.by).Bool("cutscene", cut_).Bool("own", own_).Str("me", StatusName(me_.status))
-            .Bool("wish", sh::wish).Bool("agreed", sh::agreed).Raw("players", JsonList(v, [](const std::string& s) { return s; })).Object();
+            .Bool("wish", sh::wish).Bool("agreed", sh::agreed)
+            .Int("dark", static_cast<i64>(dark_.size())).Int("parked", static_cast<i64>(parked_.size())).Int("missed", static_cast<i64>(missed_.size())).Raw("players", JsonList(v, [](const std::string& s) { return s; })).Object();
     }
     std::string List() const {     // the networks at hand, and the node each stands at
         std::vector<std::string> v;
@@ -157,7 +190,8 @@ public:
     std::string PressStart(const std::string& net, const std::string& node) {
         Spot at;
         if (!ParseGuid(net, at.net) || !ParseGuid(node, at.node)) return "a network and a node are 32 hex digits each";
-        return Play(at) ? "" : "not at hand here";
+        u8* i = Resident(at.net);      // as the game would step it, even into the dark
+        return i && Goto(i, at.node) ? "" : "not at hand here";
     }
     std::string PressSkip() { if (!sh::shared) return "no shared scene is running here"; sh::wish = true; return {}; }
 
@@ -175,6 +209,14 @@ private:
         if (v && n > 0 && n < 10000) all.assign(v, v + n);
         ReleaseSRWLockShared(lock);
         for (u8* i : all) if (u8* res = i ? At<u8*>(i, 0x58) : nullptr) f(i, At<Guid>(res, 0x10));
+    }
+    // Rest in Shelter, from the terminal of a facility: one network leads through it and stands at its first node when nobody rests.
+    static bool Resting() {
+        static const auto guid = [](const char* s) { Guid g; ParseGuid(s, g); return g; };
+        static const Guid net = guid("45325cd83be24a6ea5dc2b65a833f066"), first = guid("3ba9bdc8c46b4b1ca864b508c10fe10c");
+        u8* i = Resident(net);
+        const u8* n = i && Busy(i) ? SceneNode(i) : nullptr;
+        return n && At<Guid>(n, 0x10) != first;
     }
     // The game's own list of the cutscenes that play, by their sequence: a map in the state object, entries of 0x1C. Kind 1 and 7 are the great
     // scenes of the story. Kind 0 are small ones, and also all that happens at a terminal (delivery, results, gifts): that is the player's own.
@@ -199,22 +241,153 @@ private:
             const u8* s = n ? At<u8*>(n, 0x20) : nullptr;
             if (!s || At<Guid>(s, 0x10) != sequence) return;
             at.net = net, at.node = At<Guid>(n, 0x10);
-            if (const char* type = At<const char*>(reinterpret_cast<u8* (*)(u8*)>((*reinterpret_cast<void***>(n))[0])(n), 0x40); type && loading)
-                *loading = !std::strcmp(type, "SequenceNetworkWaitLoadingNode");
+            if (loading) *loading = Waits(n);
         });
         return at;
     }
-    // The story goes on for all, also for a player far away. His game then waits in the dark for a place that only loads around Sam,
-    // and it would wait forever: he is taken to where the others' scene began.
+    static bool Waits(const u8* node) {
+        const char* type = At<const char*>(reinterpret_cast<u8* (*)(const u8*)>((*reinterpret_cast<void** const*>(node))[0])(node), 0x40);
+        return type && !std::strcmp(type, "SequenceNetworkWaitLoadingNode");
+    }
+    // Are the places it waits for on this map? They need not be loaded.
+    static bool OnThisMap(const u8* node) {
+        const i32 n = At<i32>(node, 0xA8);
+        const Guid* v = At<const Guid*>(node, 0xB0);
+        for (i32 i = 0; v && i < n && i < 64; ++i) if (!ScenePlace(nullptr, v + i)) return false;
+        return true;
+    }
+    static u8* NodeOf(const u8* instance, const Guid& node) {
+        const u8* res = At<u8*>(instance, 0x58);
+        const i32 n = res ? At<i32>(res, 0x28) : 0;
+        u8** v = n > 0 ? At<u8**>(res, 0x30) : nullptr;
+        for (i32 k = 0; v && k < n && k < 10000; ++k) if (v[k] && At<Guid>(v[k], 0x10) == node) return v[k];
+        return nullptr;
+    }
+    static ObjKey EndKey(const Guid& net) { const u64 id = Mix(net.a, net.b) & (kMadeBit - 1); return MakeKey(kScene, id ? id : 1); }
+    // Where the story stands after a scene of this network that was not seen here.
+    bool Ended(const Guid& net, Guid& node) const {
+        const auto m = missed_.find(net);
+        session::Update u;
+        EndWire w;
+        if (m == missed_.end() || !session::Get(EndKey(net), u) || !Unpack(u, 0, w) || w.net != net || w.serial < m->second) return false;
+        node = w.node;
+        return true;
+    }
+    bool Free() const { return !waking_.on && !g_world.bit(3) && !g_world.bit(10) && !g_world.bit(14) && !g_world.bit(15) && !g_world.bit(41) && !g_world.bit(42) && g_world.player; }
+    // No player stays in the dark of a scene that he cannot see (struct Dark says why it would never end).
+    void Lighten() {
+        if (g_f.now < next_look_) return;
+        next_look_ = g_f.now + 250;
+        if (g_world.bit(24) || g_world.bit(31)) { for (auto& [net, d] : dark_) d.Over(); next_look_ = 0; return; }      // a load or a journey is under way: that is what it waits for
+        const bool scene = g_world.bit(6);
+        std::vector<std::pair<u8*, Guid>> waiting;
+        EachNet([&](u8* i, const Guid& net) {
+            u8* n = Busy(i) ? SceneNode(i) : nullptr;
+            if (n && Waits(n)) waiting.push_back({i, net});
+            else if (n && !scene) {
+                stands_[net] = At<Guid>(n, 0x10);
+                // It may go on by itself after the scene: who missed it follows to where it stands now.
+                if (const auto e = ends_.find(net); e != ends_.end() && e->second.node != stands_[net] && !missed_.contains(net) && !parked_.contains(net))
+                    TellEnd({net, stands_[net], e->second.serial});
+                if (Guid end; Ended(net, end) && end == stands_[net]) missed_.erase(net);      // caught up: the next dark is that of the next scene
+            }
+        });
+        std::erase_if(dark_, [&](auto& d) {
+            if (std::any_of(waiting.begin(), waiting.end(), [&](const auto& w) { return w.second == d.first; })) return false;
+            d.second.Over();
+            return g_f.now - d.second.left() > 60000;
+        });
+        for (const auto& [i, net] : waiting) {
+            Dark& d = dark_[net];
+            const Guid at = At<Guid>(SceneNode(i), 0x10);
+            const auto before = stands_.find(net);
+            Guid after;
+            Dark::Sight s;
+            s.place = OnThisMap(SceneNode(i));
+            s.free = Free();
+            const u64 since = d.since() ? d.since() : g_f.now;
+            s.others = scene_.on && scene_.by != g_f.self && Apart(g_world.area, g_world.pos, scene_.at.area, scene_.at.pos) >= 100 && scene_.at.area == g_world.area &&
+                       SameEvent(net == scene_.at.net, since_, since);
+            s.ended = Ended(net, after);
+            s.known = before != stands_.end() && before->second != at && NodeOf(i, before->second);
+            const Dark::Act act = d.Step(g_f.now, s);
+            if (act == Dark::wait) continue;
+            if (act == Dark::fetch) { Fetch(); continue; }
+            Count("scenes_left")++;
+            missed_.try_emplace(net, scene_.serial);
+            Log("campaign: network %s waits for a place%s: after %llu ms %s", Str(net).c_str(), s.place ? "" : " of the other map", static_cast<unsigned long long>(g_f.now - since),
+                act == Dark::jump ? "on to where it stands for the others" : act == Dark::back ? "back to where it stood" : "stopped for now");
+            if (act == Dark::jump) { missed_.erase(net); if (Goto(i, after)) continue; }
+            if (act == Dark::back && Goto(i, before->second)) continue;
+            SceneStop(i, 1, 3);
+            Parked& p = parked_[net];
+            p.at = at;
+            if (s.known) p.before = before->second;
+            p.again = g_f.now + (p.tries++ ? p.tries == 2 ? 60000 : 300000 : 10000);
+        }
+        for (auto k = parked_.begin(); k != parked_.end();) {
+            u8* i = Resident(k->first);
+            Guid after;
+            if (!i || (Busy(i) && !scene && g_f.now > k->second.again + 60000)) { k = parked_.erase(k); continue; }     // gone with its map, or it goes on
+            if (Busy(i)) { ++k; continue; }
+            if (Ended(k->first, after)) { missed_.erase(k->first); Goto(i, after); k = parked_.erase(k); continue; }
+            const u8* n = NodeOf(i, k->second.at);
+            if (g_f.quiet && Free() && !scene_.on && g_f.now >= k->second.again && n && (k->second.tries < 2 || OnThisMap(n))) Goto(i, k->second.before ? k->second.before : k->second.at);
+            ++k;
+        }
+    }
+    // A scene that the mod started here, not the game's own scripts: should its pictures not move for half a minute, it does not hold him.
+    void Unstick() {
+        u8* i = joined_ && cut_ && here_ == scene_.at.net ? Resident(here_) : nullptr;
+        const u8* playing = i ? At<u8*>(i, 0x128) : nullptr;
+        const i32 frame = playing ? At<i32>(playing, 0x34C - 0x20) : -1;
+        if (!i || frame != frame_ || g_world.bit(2) || g_world.bit(30)) { frame_ = frame; moved_at_ = g_f.now; return; }
+        if (g_f.now - moved_at_ < 30000) return;
+        joined_ = false;
+        missed_[here_] = scene_.serial;
+        Count("scenes_stuck")++;
+        Log("campaign: scene %u stands still here: left", scene_.serial);
+        const auto before = stands_.find(here_);
+        if (before == stands_.end() || !Goto(i, before->second)) SceneStop(i, 1, 3);
+    }
+    // He is alive and on the right map, but far away: he is taken to where the others' scene began.
     void Fetch() {
-        fetch_at_ = g_f.now + 10000;             // should it not have helped
-        if (!scene_.at.net || scene_.by == g_f.self || scene_.at.area != g_world.area || g_f.now - since_ > 300000 || !g_world.player) return;
-        if (Apart(g_world.area, g_world.pos, scene_.at.area, scene_.at.pos) < 100) return;
-        struct { double pos[3]; float rot[9]{1, 0, 0, 0, 1, 0, 0, 0, 1}; u32 pad = 0; } t;
-        std::copy_n(scene_.at.pos, 3, t.pos);
+        std::copy_n(scene_.at.pos, 3, spot_);
+        spot_area_ = g_world.area;
         Count("scenes_fetched")++;
         Log("campaign: taken to the scene, which cannot load from here");
-        TeleportSam(g_world.player, &t, 2, nullptr, 0);
+        fetched_at_ = g_f.now;
+        PutAtSpot(2);
+    }
+    void PutAtSpot(int mode) {        // 2: onto the ground, which is under the floor in a house; 0: right there
+        struct { double pos[3]; float rot[9]{1, 0, 0, 0, 1, 0, 0, 0, 1}; u32 pad = 0; } t;
+        std::copy_n(spot_, 3, t.pos);
+        t.pos[2] += 0.3;
+        TeleportSam(g_world.player, &t, mode, nullptr, 0);
+        put_at_ = g_f.now;
+    }
+    // The ground there loads only after he has arrived, and he falls meanwhile: he is put on it once it is there (seen 300 m under it, and under the floor of a house).
+    void Land() {
+        if (!fetched_at_ || g_f.now - put_at_ < 1000 || g_world.bit(24) || !g_world.player) return;
+        if (g_world.bit(6) && !InDark()) { fetched_at_ = landed_at_ = 0; return; }     // the scene has begun and moves him itself
+        if (g_world.pos[2] < spot_[2] - 1) { PutAtSpot(0); landed_at_ = 0; }
+        else if (!landed_at_) landed_at_ = g_f.now;
+        if (g_f.now - fetched_at_ > 30000 || (landed_at_ && g_f.now - landed_at_ > 3000)) fetched_at_ = landed_at_ = 0;
+    }
+    bool InDark() const { return std::any_of(dark_.begin(), dark_.end(), [](const auto& d) { return d.second.since() != 0; }); }
+    void TellEnd(const EndWire& w) {
+        if (session::Create(EndKey(w.net)) && session::Put(EndKey(w.net), 0, w)) ends_[w.net] = w;
+    }
+    // This game is through with the scene of here_.
+    void Through() {
+        const Guid net = here_;
+        here_ = {};
+        u8* i = here_serial_ ? Resident(net) : nullptr;
+        u8* n = i && Busy(i) ? SceneNode(i) : nullptr;
+        if (!n || Waits(n)) return;
+        const EndWire w{net, At<Guid>(n, 0x10), here_serial_};
+        if (g_f.host) OnEnded(w);
+        else campaign::Tell(kHost, kSceneEnded, w);
     }
     // Does the scene of the session play here? It is never the player's own, whenever it begins.
     bool SharedPlays() {
@@ -225,22 +398,20 @@ private:
         return looked_net_ == scene_.at.net;
     }
     // Most networks run all the time and wait at some node: the scene is a step to another node, as the network's own conditions make it.
+    static bool Goto(u8* i, const Guid& node) {
+        u8* n = NodeOf(i, node);
+        if (!n) return false;
+        if (!Busy(i)) SceneStart(i, n);
+        else {
+            alignas(16) u8 visited[0x210]{};
+            SceneGoto(i, SceneNodeInstance(i, n), visited);
+        }
+        return true;
+    }
     static bool Play(const Spot& at) {
         u8* i = Resident(at.net);
-        const u8* res = i && At<u64>(i, 0xF0) ? At<u8*>(i, 0x58) : nullptr;
-        if (!res) return false;
-        const i32 n = At<i32>(res, 0x28);
-        u8** v = At<u8**>(res, 0x30);
-        for (i32 k = 0; v && k < n && k < 10000; ++k) {
-            if (!v[k] || At<Guid>(v[k], 0x10) != at.node) continue;
-            if (!Busy(i)) SceneStart(i, v[k]);
-            else {
-                alignas(16) u8 visited[0x210]{};
-                SceneGoto(i, SceneNodeInstance(i, v[k]), visited);
-            }
-            return true;
-        }
-        return false;
+        const u8* n = i && At<u64>(i, 0xF0) ? NodeOf(i, at.node) : nullptr;
+        return n && (!Waits(n) || OnThisMap(n)) && Goto(i, at.node);
     }
     void Tell() { session::Put(me_key_, 0, me_); }
     void Status(u8 s) {
@@ -248,6 +419,7 @@ private:
         me_.serial = scene_.serial;
         me_.status = s;
         if (s != kWatching) me_.skip = 0;
+        if (s == kCannot && scene_.on && !scene_.at.local) missed_[scene_.at.net] = scene_.serial;
         Tell();
     }
     void Learn(const session::Update& u) {
@@ -263,6 +435,8 @@ private:
         // Whoever is in the next scene already is through with this one: a wish to skip that waited for the others is granted.
         if (sh::wish && cut_ && here_ != scene_.at.net) skip_ = key_;
         sh::wish = false;
+        joined_ = false;
+        if (!late) missed_.erase(scene_.at.net);
         Status(late ? kCannot : kWaiting);
         Log("campaign: scene %u: network %s, begun by player %u%s", scene_.serial, Str(scene_.at.net).c_str(), scene_.by, late ? ", too late for this game" : "");
     }
@@ -270,7 +444,9 @@ private:
         if (!at.net || (scene_.on && scene_.at.net == at.net)) return;                                // begun by another game too
         if (scene_.at.net == at.net && scene_.at.node == at.node && g_f.now - since_ < 120000) return;   // a player who comes to it later sees it alone
         if (scene_.on && StillOn() && !Watched(by)) { Count("scenes_beside")++; return; }          // one at a time: this one stays a player's own
+        if (ends_.erase(at.net)) session::Remove(EndKey(at.net));       // it goes on from there
         ++scene_.serial;
+        begun_[at.net] = scene_.serial;
         scene_.at = at;
         scene_.ms = session::Ms();
         scene_.by = by;
@@ -281,16 +457,25 @@ private:
     }
     // Every game's own scripts usually start it too: they get a moment; then it is started here, if it can be.
     void Join() {
-        if (!scene_.on || me_.serial != scene_.serial || me_.status != kWaiting || cut_) return;
+        if (!scene_.on || me_.serial != scene_.serial || me_.status != kWaiting) return;
         const u64 t = g_f.now - since_;
-        // In the room, dead or loading: it will not be seen here, and nobody has to wait to find out.
-        const bool away = t > 1000 && (g_world.phase == Phase::room || g_world.phase == Phase::dead || g_world.phase == Phase::loading);
-        if (t > 8000 || away || (!tried_ && Far())) { Count("scenes_missed")++; Log("campaign: scene %u cannot be seen here", scene_.serial); Status(kCannot); return; }
-        if (t < 700 || tried_ || g_world.phase != Phase::world || !g_f.quiet || !SceneAllowed()) return;
+        Expected e;
+        e.map = g_world.area != scene_.at.area;
+        e.remote = !tried_ && Far();
+        e.away = g_world.phase == Phase::room || g_world.phase == Phase::dead || g_world.phase == Phase::loading;
+        e.cut = cut_;
+        e.same = here_ == scene_.at.net;
+        e.dark = InDark();
+        if (NotExpected(t, e)) { Count("scenes_missed")++; Log("campaign: scene %u cannot be seen here", scene_.serial); Status(kCannot); return; }
+        if (cut_ || t < 700 || tried_ || g_world.phase != Phase::world || !g_f.quiet || !SceneAllowed()) return;
         tried_ = true;
         if (seen_.contains(scene_.at.node) || !Play(scene_.at)) { Count("scenes_missed")++; Log("campaign: scene %u %s", scene_.serial, seen_.contains(scene_.at.node) ? "was seen here before" : "is not at hand here"); Status(kCannot); return; }
+        joined_ = true;
+        moved_at_ = g_f.now;
         Count("scenes_joined")++;
     }
+    struct Parked { Guid before, at; u64 again = 0; unsigned tries = 0; };
+
     bool Far() const { return scene_.at.local && Apart(stood_area_, stood_, scene_.at.area, scene_.at.pos) > 100; }
     // f(status, skip) of every other player for the present scene; one who has not said anything yet counts as waiting for a while.
     // One whose line is down keeps the place for minutes and its last word with it, one who still joins has seen nothing: they hold nobody up.
@@ -327,10 +512,22 @@ private:
     double stood_[3]{};               // where Sam was before it
     u16 stood_area_ = 0;
     u64 since_ = 0, next_end_ = 0, cut_at_ = 0;
-    u64 fetch_at_ = 0;                // when to take Sam to the scene; 0: this game does not wait for its place
+    u64 next_look_ = 0;
+    u32 spot_area_ = 0;
+    double spot_[3]{};                // where he was taken to, and when; 0: he stands on his feet
+    u64 fetched_at_ = 0, put_at_ = 0, landed_at_ = 0;
+    u32 here_serial_ = 0;             // the number of the scene watched last; 0: it was not everybody's
+    std::map<Guid, u32> begun_;       // host: the number of the last scene of each network
+    std::map<Guid, EndWire> ends_;    // host: as told
+    std::map<Guid, Dark> dark_;       // networks that show a black screen until a place is loaded
+    std::map<Guid, Guid> stands_;     // the node each network stands at when no scene plays
+    std::map<Guid, Parked> parked_;   // stopped ones: at leads into the dark, before is where they stood
+    std::map<Guid, u32> missed_;      // scenes not seen here: the network, and the number of the scene
     Guid looked_, looked_net_;        // the sequence whose network was looked up last, while he wakes
     Waking waking_;
-    bool cut_ = false, tried_ = false;
+    bool cut_ = false, tried_ = false, joined_ = false;    // joined: the scene of the session was started here by the mod
+    i32 frame_ = -1;                  // the picture of it that shows, and since when it does
+    u64 moved_at_ = 0;
     bool own_ = false;                // the scenes that play now belong to a death
 };
 

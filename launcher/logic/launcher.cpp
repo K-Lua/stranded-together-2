@@ -1,4 +1,5 @@
 #include "launcher.hpp"
+#include "../../native/mod/session_file.hpp"
 
 #include <windows.h>
 
@@ -27,11 +28,15 @@ bool CrashedSince(const fs::path& instance, std::int64_t since) {
     }
     return false;
 }
-}  // namespace
-
-std::int64_t UnixMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+// 0.1.0 kept its files in %LOCALAPPDATA%. They are copied once; the old ones stay. launcher.ini comes last: when it is there, all is.
+void TakeOver(const fs::path& old, const fs::path& instance) {
+    std::error_code ec;
+    if (fs::exists(instance / L"launcher.ini", ec) || !fs::exists(old / L"launcher.ini", ec)) return;
+    fs::create_directories(instance / kept::kFolder, ec);
+    for (int n = 0; n < kept::kOldFiles; ++n) fs::copy_file(kept::PathOf(old / kept::kFolder, 0, n, true), kept::PathOf(instance / kept::kFolder, 0, n, true), fs::copy_options::skip_existing, ec);
+    for (const wchar_t* name : {L"st2.ini", L"launcher.ini"}) fs::copy_file(old / name, instance / name, fs::copy_options::skip_existing, ec);
 }
+}  // namespace
 
 std::string HostAddress(const State& s) {
     if (!s.set.lan) return s.steam.account.id ? std::to_string(s.steam.account.id) : "";
@@ -40,35 +45,37 @@ std::string HostAddress(const State& s) {
 }
 std::string HostCode(const State& s) { return HostCode(s.set.host_secret, HostAddress(s), s.version); }
 
-Begin HowToBegin(const State& s) {
-    if (s.begin == Begin::last_session && s.saves.last >= 0) return Begin::last_session;
-    if (s.begin == Begin::session_before && s.saves.before >= 0) return Begin::session_before;
-    if (!s.set.continue_save) return Begin::menu;
-    return !s.begin && s.saves.newer() ? Begin::last_session : Begin::game_save;
-}
 std::string StartValue(const State& s) {
-    switch (HowToBegin(s)) {
-    case Begin::last_session: return "session:" + std::to_string(s.saves.last);
-    case Begin::session_before: return "session:" + std::to_string(s.saves.before);
-    case Begin::menu: return "menu";
-    default: return "continue";
-    }
+    return std::ranges::any_of(s.saves.all, [&](const Save& x) { return x.start == s.begin; }) ? s.begin : "menu";
 }
 
 std::vector<Notice> Notices(const State& s) {
     std::vector<Notice> n;
-    if (!s.files_ok)
-        n.push_back({Tone::bad, "Some files of the mod are missing",
-                     "winhttp.dll and st2.dll belong in the same folder as StrandedTogether2.exe. Extract the whole zip again. If they disappear again, look into your virus scanner's quarantine."});
-    if (s.game.dir.empty())
-        n.push_back({Tone::bad, "Death Stranding 2 was not found",
-                     "Steam does not have it installed on this PC, or it is somewhere unusual. You can show the launcher where it is.", Fix::pick_game, "Choose the folder"});
+    if (!s.placed) return {{Tone::bad, "Put these files into the game's folder", "StrandedTogether2.exe has to lie beside DS2.exe."}};
+    const auto folder = [&](std::string title, std::string text) { n.push_back({Tone::bad, std::move(title), std::move(text), Fix::open_folder, "Open the folder"}); };
+    switch (s.mod.what) {
+    case ModFile::ours: break;
+    case ModFile::missing:
+        folder("winhttp.dll is missing", "The mod itself is in this file. Extract the whole zip into the game's folder again. If the file disappears again, a virus scanner may have taken it: README.txt in the folder stranded_together_2 has more about that.");
+        break;
+    case ModFile::other_version:
+        folder("winhttp.dll is from another version of the mod", "It has version " + s.mod.version + ", the launcher has " + s.version + ". Extract the whole zip into the game's folder again and let Windows replace the files.");
+        break;
+    case ModFile::foreign:
+        folder("Another mod's winhttp.dll is in the game's folder", "Only one file of that name can be there. Move it somewhere else, then extract winhttp.dll from the zip of Stranded Together 2 again.");
+        break;
+    case ModFile::unreadable:
+        folder("winhttp.dll cannot be opened", "Another program holds it, or a virus scanner has blocked it. Close the game and wait a moment. README.txt in the folder stranded_together_2 has more about virus scanners.");
+        break;
+    }
+    if (!s.writable)
+        folder("The game's folder cannot be written to", "The mod keeps its settings, logs and copies of your saves in stranded_together_2 there. Check that your Windows account may write in this folder and that the disk is not full.");
     if (!s.steam.running)
         n.push_back({Tone::bad, "Steam is not running", "The game needs it. Start Steam and log in; this message goes away by itself.", Fix::start_steam, "Start Steam"});
     else if (!s.steam.logged_in)
         n.push_back({Tone::bad, "You are not logged in to Steam", "Log in to Steam; this message goes away by itself.", Fix::start_steam, "Show Steam"});
-    if (s.game_runs_alone)
-        n.push_back({Tone::bad, "The game is already running", "It was not started from here. Close it, then use the button below."});
+    if (s.test_runs) n.push_back({Tone::bad, "The local test is running", "Close both games on the Debug page first."});
+    else if (s.game_runs_alone) n.push_back({Tone::bad, "The game is already running", "Close it, then use the button below."});
     if (!s.game.dir.empty() && s.game.updating)
         n.push_back({Tone::warn, "Steam has an update for the game", "Let Steam finish it first: everyone who plays together needs the same version of the game.", Fix::none, "", false});
     else if (!s.game.dir.empty() && s.game.build.empty())
@@ -79,28 +86,44 @@ std::vector<Notice> Notices(const State& s) {
     return n;
 }
 
-Launcher::Launcher(Folders folders, std::string version) : dirs_(std::move(folders)) {
+Launcher::Launcher(Folders folders, std::string version) : test(folders.instance / L"local", folders.old), dirs_(std::move(folders)) {
     s.version = std::move(version);
+    s.placed = !GameAt(dirs_.own).dir.empty();
+    s.set.host_secret = NewSecret(RandomBytes);
+    if (s.placed) Open();
+}
+
+// Nothing is written outside the game's folder, and nothing at all as long as the launcher is somewhere else.
+void Launcher::Open() {
+    TakeOver(dirs_.old, dirs_.instance);
+    const std::string made = s.set.host_secret;
     s.set = LoadSettings(dirs_.instance / L"launcher.ini");
-    if (s.set.host_secret.empty()) {
-        s.set.host_secret = NewSecret(RandomBytes);
-        Save();
-    }
+    if (s.set.host_secret.empty()) s.set.host_secret = made;
     s.role = s.set.role;
+    open_ = s.writable = SaveSettings(dirs_.instance / L"launcher.ini", s.set);
+}
+
+void Launcher::Save() {
+    if (open_) SaveSettings(dirs_.instance / L"launcher.ini", s.set);
 }
 
 void Launcher::LookAround() {
     s.steam = ReadSteam();
-    std::error_code ec;
-    s.files_ok = fs::exists(dirs_.own / L"winhttp.dll", ec) && fs::exists(dirs_.own / L"st2.dll", ec);
-    s.game = s.set.game_dir.empty() ? Game() : GameAt(s.set.game_dir);
-    if (s.game.dir.empty()) s.game = FindGame(s.steam.dir);
+    s.game = GameAt(dirs_.own);
+    s.placed = !s.game.dir.empty();
+    s.elsewhere = s.placed ? fs::path() : FindGame(s.steam.dir).dir;
+    if (!s.placed) return;
+    if (!open_) Open();
+    s.mod = ReadModDll(dirs_.own / L"winhttp.dll", s.version);
     s.lan = LanAddresses();
-    s.saves = s.steam.account.id ? FindSaves(dirs_.documents, dirs_.instance, s.steam.account.id) : Saves{};
+    s.saves = FindSaves(dirs_.documents, dirs_.instance, s.steam.account.id, &s.saves);
+    s.backup = NewestBackup(BackupFolder());
     s.game_runs_alone = s.play != Play::starting && s.play != Play::running && FindProcess(kGameExe) != 0;
 }
 
 void Launcher::ReadLive() {
+    test.Look();
+    s.test_runs = test.Running();
     const std::int64_t now = UnixMs();
     LiveView v;
     if (const auto text = ReadFile(dirs_.instance / kStatus, 4u << 20)) v = ReadStatus(*text, s.set.name.empty() ? s.steam.account.name : s.set.name, now);
@@ -115,7 +138,7 @@ void Launcher::ReadLive() {
             then.set.host_secret = ini.Get("session", "secret");
             then.set.lan = ini.Get("session", "transport") == "udp";
             then.set.port = std::atoi(ini.Get("session", "port").c_str());
-            s.live_code = v.role == Role::host ? HostCode(then) : "";
+            s.live_code = v.role == Role::host && ini.Get("session", "loopback") != "1" ? HostCode(then) : "";
         }
         s.after.clear();
         s.play = v.valid ? Play::running : Play::starting;
@@ -135,7 +158,7 @@ void Launcher::ReadLive() {
     pid_ = 0;
     s.after.clear();
     if (CrashedSince(dirs_.instance, started_ ? started_ : seen_alive_ - 60000))
-        s.after.push_back({Tone::bad, "The game crashed", "Your last save is still there: the Host page offers the newest one. Please make a problem report, so that this can be fixed."});
+        s.after.push_back({Tone::bad, "The game crashed", "Your saves are still there. Please make a problem report, so that this can be fixed."});
     else if (early)
         s.after.push_back({Tone::warn, "The game closed before the mod was ready", "Try once more. If it happens again, start the game from Steam one time to see whether it works without the mod."});
 }
@@ -145,72 +168,83 @@ void Launcher::NewCode() {
     Save();
 }
 
-bool Launcher::PickGame(const fs::path& picked) {
-    const Game g = GameAt(picked);
-    if (g.dir.empty()) return false;
-    s.set.game_dir = g.dir;
-    s.game = g;
-    Save();
+void Launcher::StartBackup() {
+    s.copying = true;
+    backup_ = std::async(std::launch::async, [from = dirs_.documents / kDocumentsGame, to = BackupFolder()] {
+        std::string error;
+        BackUp(from, to, error);
+        return error;
+    });
+}
+bool Launcher::BackupDone(std::string& error) {
+    if (!backup_.valid() || backup_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+    error = backup_.get();
+    s.copying = false;
+    s.backup = NewestBackup(BackupFolder());
     return true;
 }
 
-Started Launcher::Start(Role role, const JoinCode& code, bool replace_foreign, std::string& error) {
+bool Launcher::Start(Role role, const JoinCode& code, std::string& error, bool alone) {
     error.clear();
-    for (const Notice& n : Notices(s)) if (n.blocks) { error = n.title + ". " + n.text; return Started::no; }
-    const std::string own_code = HostCode(s);
-    if (role == Role::host && own_code.empty()) {
+    for (const Notice& n : Notices(s)) if (n.blocks) { error = n.title + ". " + n.text; return false; }
+    const std::string own_code = alone ? "" : HostCode(s);
+    if (role == Role::host && !alone && own_code.empty()) {
         error = s.set.lan ? "This PC has no network address, so nobody could join. Connect it to the network first." : "Your Steam account could not be read. Restart Steam, then try again.";
-        return Started::no;
+        return false;
     }
-    const fs::path dll = dirs_.instance / L"st2.dll";       // also where an accepted Steam invitation looks for it
-    if (!CopyIfDifferent(dirs_.own / L"st2.dll", dll)) { error = "The mod's st2.dll could not be copied. " + LastErrorText(); return Started::no; }
-    if (!replace_foreign && CheckModFile(dirs_.own / L"winhttp.dll", s.game.dir) == ModFile::foreign) return Started::foreign_dll;
-    if (!Install(dirs_.own / L"winhttp.dll", s.game.dir, replace_foreign, error)) return Started::no;
-
     Session session;
     session.role = role;
     session.code = role == Role::guest ? code : JoinCode{s.set.host_secret, "", ""};
-    session.lan = s.set.lan;
+    session.lan = s.set.lan || alone;
+    session.loopback = alone;
     session.port = s.set.port;
     session.name = s.set.name;
-    session.model = s.set.model;
+    session.model = CharacterFor(s.set.character, role);
     session.start = StartValue(s);
     session.version = s.version;
     session.max_players = s.set.max_players;
+    if (role == Role::guest) {
+        const fs::path usual = dirs_.instance / L"sandbox", sandbox = SandboxFor(dirs_.instance, dirs_.old / L"sandbox");
+        if (sandbox != usual) session.sandbox = sandbox;
+        CopyGuestOptions(dirs_.documents, sandbox, s.steam.account.id);
+    }
     const fs::path file = dirs_.instance / L"st2.ini";
     Ini ini = Ini::Parse(ReadFile(file).value_or(""));
     WriteSession(ini, session);
-    if (!WriteFile(file, ini.Text())) { error = "The settings for the game could not be written. " + LastErrorText(); return Started::no; }
-    if (role == Role::guest) CopyGuestOptions(dirs_.documents, dirs_.instance, s.steam.account.id);
+    if (!WriteFile(file, ini.Text())) { error = "The settings for the game could not be written. " + LastErrorText(); return false; }
 
     started_ = seen_alive_ = UnixMs();
-    pid_ = StartProgram(s.game.exe, L"-nolauncher",
-                        {{L"ST2_DIR", dirs_.instance.native()}, {L"ST2_DLL", dll.native()}, {L"SteamAppId", Wide(kAppId)}, {L"SteamGameId", Wide(kAppId)}});
-    if (!pid_) { error = "The game did not start. " + LastErrorText(); return Started::no; }
+    pid_ = StartGame(s.game.exe, dirs_.instance);
+    if (!pid_) { error = "The game did not start. " + LastErrorText(); return false; }
     s.play = Play::starting;
     s.role = role;
     s.live = {};
     s.after.clear();
     s.live_code = role == Role::host ? own_code : "";
-    s.begin.reset();                                        // the next start looks anew at which save is the newest
+    s.begin.clear();
     s.set.role = role;
     if (role == Role::guest) s.set.join_code = FormatCode(code);
     Save();
-    return Started::yes;
+    return true;
 }
 
-bool Launcher::Remove(std::string& error) {
-    if (s.game.dir.empty()) { error = "The game was not found, so there is nothing to remove."; return false; }
-    return Uninstall(s.game.dir, error);
+bool Launcher::StartTest(std::string& error) {
+    error.clear();
+    for (const Notice& n : Notices(s)) if (n.blocks) { error = n.title + ". " + n.text; return false; }
+    if (!test.Start({s.game.exe, dirs_.documents, s.steam.account.id, s.version, s.set.test}, error)) return false;
+    s.test_runs = true;
+    return true;
 }
+
+std::string Launcher::LogTail(const fs::path& instance) const { return ReadTail(instance / L"st2.log", 12u << 10).value_or(""); }
 
 std::string Launcher::About() const {
     std::string t = "Stranded Together 2, version " + s.version + "\n";
     t += "Game build " + (s.game.build.empty() ? "unknown" : s.game.build) + (s.game.updating ? " (Steam has an update)" : "") + ", the mod knows " + kKnownBuild + "\n";
     t += "Game folder " + PathText(s.game.dir) + "\n";
-    const ModFile m = s.game.dir.empty() ? ModFile::missing : CheckModFile(dirs_.own / L"winhttp.dll", s.game.dir);
-    t += std::string("winhttp.dll in it: ") + (m == ModFile::missing ? "none" : m == ModFile::current ? "ours" : m == ModFile::old ? "ours, another version" : "somebody else's") + "\n";
-    t += std::string("Connection: ") + (s.set.lan ? "LAN" : "Steam") + ", players up to " + std::to_string(s.set.max_players) + ", model " + s.set.model + "\n";
+    const ModFile m = s.mod.what;
+    t += "winhttp.dll: " + (m == ModFile::missing ? "none" : m == ModFile::ours ? "ours" : m == ModFile::other_version ? "ours, version " + s.mod.version : m == ModFile::foreign ? "somebody else's" : std::string("cannot be read")) + "\n";
+    t += std::string("Connection: ") + (s.set.lan ? "LAN" : "Steam") + ", players up to " + std::to_string(s.set.max_players) + ", character " + (s.set.character.empty() ? "not picked" : s.set.character) + "\n";
     for (const Notice& n : Notices(s)) t += "Notice: " + n.title + "\n";
     for (const Problem& p : s.live.problems) t += "Problem: " + p.title + " | " + p.advice + "\n";
     for (const Problem& p : s.after) t += "Problem: " + p.title + "\n";
@@ -220,7 +254,9 @@ std::string Launcher::About() const {
 fs::path Launcher::Report() {
     JoinCode friends;
     ParseCode(s.set.join_code, friends);
-    return MakeReport(dirs_.instance, About(), {s.set.host_secret, friends.secret}, Stamp());
+    std::vector<ReportFolder> from{{"", dirs_.instance}};
+    if (s.set.debug) for (const Role side : {Role::host, Role::guest}) from.push_back({side == Role::host ? "test-host/" : "test-guest/", test.Folder(side)});
+    return MakeReport(from, About(), {s.set.host_secret, friends.secret}, Stamp());
 }
 
 } // namespace st2

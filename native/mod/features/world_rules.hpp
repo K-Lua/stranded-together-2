@@ -54,5 +54,8 @@ inline bool TakenTooEarly(const std::vector<CraterWire>& craters, u16 area, cons
     return closed;
 }
 
+// Host: whose a structure is. The save's have no creator in the table; the ones the host's own game calls its own are the host's.
+inline PlayerId CreatorOf(PlayerId known, bool own_here, PlayerId host) { return known == kNobody && own_here ? host : known; }
+
 } // namespace shared_world
 } // namespace st2

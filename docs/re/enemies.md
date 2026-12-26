@@ -152,6 +152,10 @@ Order [P]: `World_QueueDamage(_, entity, DamageInfo*)` 0x1401792e0 (takes the wo
 - `RemoveDeadBandits()` 0x141a63ba0 posts a message to every bandit in the info array and clears part of the saved bandit state (manager+0x208) [P]. `IsExtinctionCP(GUID*)` 0x141babbc0: export target, body not read [L].
 - The phase machine is CP vt+0x1a8 (0x141bc0b60, bandit 0x141a30cb0). Observe by polling CP+0x110; no hook needed.
 
+- **Nothing but a mission brings a camp's dead back** as far as seen. Live, one game without a guest and without our other features [S]: all 22 bandits of a camp killed; none stood again beside it (1 minute), after
+  1 minute 40 s spent 2.5 km away, after a save and a load, and after another minute away, 8 minutes in all, and the manager's revive 0x141a381f0 (DSBanditManager 0x14623f348, vt+0x30) was not called once.
+  In a session the same camp stayed empty for 27 minutes. In code [P] only the script exports above call 0x141a381f0 directly. The names RespawnDays and RespawnDaysFact in the exe belong to the BT managers. Not tried: resting, a day of
+  game time, an order that begins at the camp.
 - Seen live [S]: a fight in one game raises the camp's phase to 4 and the other game follows once; the phases fall back to equal values. A revival
   called in a guest is held back, done by the host and seen in both.
 

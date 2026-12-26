@@ -283,6 +283,29 @@ def scene_desk(g):
     expect(everywhere(lambda w: all(piece(w, k)["where"] in ("gone", "none") for k in ids), 30), "pieces of the finished order are left")
 
 
+def scene_story(g):
+    """The others see a scene of the story while he is on the other map. His own game is stepped into the dark of a scene that cannot load there: he must come out of it by himself."""
+    story = lambda w: ask(w, "campaign state")["scene"]
+    gather()
+    home = ask(g, "structures travel 101")
+    expect(home["ok"] and until(lambda: state(g)["area"] == 100 and state(g)["phase"] == "world", 40), "%s does not get to the other map" % g)
+    time.sleep(3)
+    before = story("host")["serial"]
+    ask(others(g)[0], "campaign scene 00745a3081214157bbc65ee802819b35 fb4e77bb9ccf4d70a8eba1601f3b9433")
+    expect(until(lambda: story(g)["serial"] > before, 5) and story(g)["me"] == "cannot" and state(g)["phase"] == "world", "%s on the other map is drawn into the scene" % g)
+    shots("story_%s_1on" % g)
+    ask(g, "campaign scene a8616d49a4884a3780646f890a79c768 a2deb503ff40410ead7c20383509b28b")
+    expect(until(lambda: state(g)["phase"] == "cutscene", 5, 0.1), "%s is not in the dark" % g)
+    expect(until(lambda: state(g)["phase"] == "world", 16), "%s stays in the dark" % g)
+    p = pos(g)
+    pad(g, 0, -1, 1200)
+    expect(math.dist(p, pos(g)) > 0.5, "%s cannot walk after the dark" % g)
+    shots("story_%s_2after" % g)
+    expect(until(lambda: all(state(w)["phase"] == "world" or not ask(w, "campaign skip") for w in others(g)), 40, 1), "the scene does not end for the others")
+    ask(g, "structures travel %d" % home["from"])
+    expect(until(lambda: state(g)["area"] != 100 and state(g)["phase"] == "world", 40), "%s does not get back" % g)
+
+
 SCENES = {n[6:]: f for n, f in list(globals().items()) if n.startswith("scene_")}
 
 

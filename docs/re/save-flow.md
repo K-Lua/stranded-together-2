@@ -193,7 +193,7 @@ success, so scripts and menus that wait for a save do not hang. Dropping the cal
 ## 6. Title and starting a game without input
 
 The title is not a separate map: the last save is preloaded and `WaitOnTitle` (state bit 67) holds it.
-GameModule+0x4D8 = hash of the preloaded save, -1 = none.
+GameModule+0x4D8 = hash of the preloaded save, -1 = none. The menu's page, its entries and the guest's version of it: title.md.
 
 | VA | Script name | |
 |---|---|---|
@@ -210,7 +210,7 @@ Without input, in order of preference:
 1. **Load slot N:** `UIQueueLoad(ui, type, slot, reason, subReason)` 0x14149FBB0, where `ui = **(void***)0x14623EBF8`
    (two loads, checked at the call 0x1414DF2E5; test both for null). It fades and the page manager then calls SelectAndLoadGame.
 2. **Newest save:** same call with type 0x7F, slot 0xFF, reason 2 (the game itself uses reason 1 in OnStartGameFlowImpl).
-3. **Return to title:** 0x14070A100(1, preloadLast, 0).
+3. **Return to title:** 0x14070A100(1, preloadLast, 0): title.md, section 3.
 4. **New game:** 0x14070A9F0(GameModule*) sets +0x4D6 bits 2 and 4; the GameModule tick then does the blank start.
    GUESS that this alone is enough from the title.
 
@@ -274,22 +274,44 @@ a memory save (section 5) on the host, at least 3 minutes after the last save or
 (`AutoSave` in transfer.cpp). It waits while a menu is open, during scenes, death and loads, and while the refusal mask holds anything but bits 0 and 21 (bit 3 = he rides).
 `status` shows `unsaved`, `saved_s`, `save_held_by`, `kept` (the mod's file for what is played now, empty: none yet) and `kept_s` (its age) under `transfer`.
 
-**The mod's own files** (session_save.hpp, rules in transfer_rules.hpp). With ten autosaves the game writes over the oldest, so a save of the mod among them would cost the player one of his. The mod's
-are not the game's files at all: `saves/session0.st2` and `session1.st2` in the mod's folder, a head and the same blob that goes to a guest. The game's menu does not know them; the launcher
-starts from them with `start=session:<n>`.
+**The mod's own files** (rules in session_save.hpp and transfer_rules.hpp, the disk in session_file.hpp). With ten autosaves the game writes over the oldest, so a save of the mod among them
+would cost the player one of his. The mod's are not the game's files at all: `saves/<account>/session<n>.st2` in the mod's folder, a head and the same blob that goes to a guest. `<account>`
+is a hash of the SteamID64; the number itself is in no log.
 
-- A session writes one file, the older of the two, and stays with it. Its number in the head is one more than the highest there, so the order does not hang on the clock.
-- The session ends when the host loads something that does not go on from it (class `Line`): his next save takes the other file. Going on from it are the mod's own save and what the game saved after
-  that one, so a death and "load the last save" change nothing. The title always ends it. With two files, the third such line of play in one run takes the file of the first.
-- A file that cannot be unpacked, or whose checksum is wrong, is the first one to be written over. This is tried when a session chooses its file, on the worker thread.
+- **A number for every state.** Each save, the mod's and the game's own, gets one that is higher than all before it: the time, or one more than the highest seen. A wrong clock does not
+  change the order.
+- **A line of play has a file of its own.** The head names the line, and what is played knows the number of the state it goes on from (`Played`, `Now::base`). A save goes over a file only
+  when exactly that state is in it. After an older save was loaded, or on another PC with the same folder, or while somebody holds the file, it goes to a new one.
+- **Which save was loaded** is read from the buffer: the game gives every save a GUID at +0x148 (the campaign's is at +0x138). `game.txt` beside the files notes for the game's own saves
+  which line and state they belong to. A save it does not know begins a line; so a lost `game.txt` costs a file more, never one that is there.
+- **Twelve files stay.** The thirteenth drops first what was left behind within a line (a retry point, say), beginning with the least play time ahead; then the line that rested longest. The
+  file with the most play time always stays.
+- A file that is damaged (checksum over head and body), of another version or account, or cannot be opened is never written over, never dropped and never counted. The launcher says so.
 - The file goes to `<name>.tmp`, is flushed, then moved over the old one: a crash or a full disk leaves the old file whole.
-- The game's "last save" fields (+0x220/+0x221) then name the memory slot, so "load the last save" after a death leads to the mod's save. They are set when a save is finished and in the restore of a
-  load (0x1406BE860), not when RequestLoad is called.
-- A save counts as done only when an entry was made and result +0x193, cleared at that moment, is 1. Dropped or failed: asked again after 30 s.
+- The two files of 0.1.0 (`saves/session0.st2`, `session1.st2`) are read and never written. They do not say whose they are: the menu offers one only when the game's newest save is of the same
+  campaign and older.
+- **In the title** the mod looks for a state that is ahead of the save the game has put behind its menu. With both numbers known they decide; for a save made without the mod it is the
+  clock, or more play time in the same campaign (play time in seconds: double at GameModule+0x160). What the menu shows then: title.md, section 5.
+- **Two copies in memory.** The host's last save (`g_host.own`) and the copy for guests (`g_blob`) are kept apart. The buffer is shared, and "load the last save" with slot -2 takes what is in
+  it: after a start the game's newest file is loaded this way (type 0x7F, slot -2), so without that a copy for a guest would become the host's last save. A load gets its world when its entry
+  is the first one: before that a save may still be on its way from the same buffer to its file.
+- A copy for a guest waits up to 20 s while the host fights, falls or is in danger (`kBadMoment`); the mod's own save waits for all reasons but 21.
+- The game's "last save" fields (+0x220/+0x221) name the memory slot after the mod's save, so "load the last save" after a death leads to it. They are set when a save is finished and in the
+  restore of a load (0x1406BE860), not when RequestLoad is called. A retry point (type 0x10) does not set them.
+- A save counts as done only when an entry was made and result +0x193, cleared at that moment, is 1. Dropped or failed: asked again after 30 s. A load counts as begun only when there is an
+  entry in state 5 to 0x13 that was not there before: `RequestLoad` may refuse without a word, and it throws away saves that have not begun.
 
-LIVE (runs 20261225-225150, 20261226-001819): a host with ten autosaves keeps all ten, but for what the game itself replaces; a start from either file; the next session writes the older one;
-"Load Latest Save Data" after the mod's save brings what was built before it and not what was built after, in all games; an older game save loaded in the same run: the next save takes the other
-file, the first keeps its hash; 64 bytes spoiled in the middle of the newer file: the next save goes over it, and a start from it ends at the title with an error; a `.tmp` left over is harmless.
+`EDSUnsaveReason`, by bit: 1 BTEncounter, 2 EnemyArea, 3 RideVehicle, 4 PoisonArea, 5 FallingSam, 6 Adrenaline, 7 InWater, 8 BossBattle, 9 WaitSavingByGame, 10 WaitSavingBySystem,
+11 CancelSavingByGame, 12 CancelSavingBySystem, 13 IsLoading, 14 DisableAutosaveByFact, 15 DisableSaveByFact, 16 MovingSamBaggages, 17 BusyBaggageManager, 18 BusyLostBaggageSystem,
+19 BaggageInTarSwamp, 20 ZipLine, 21 InFiringRange, 22 InDanger, 23 InDSPreparationPhase, 24 BusyMissionSystem, 25 BikeBattleMode, 26 BusyParkingManager, 27 BeginCountDown,
+28 InconvenientAction, 29 Wildfire, 30 OutOfArea, 31 Earthquake, 32 RunForbidSaveTimer, 33 BusyConstructionManager, 34 RideBike, 35 BusyAidRequestStart, 36 CCEncounter,
+37 TheMuleRunning, 38 UsingCatapult, 39 BeachArea, 40 WeaponReloading, 41 OnStrandObject, 42 OutOfPrivateRoomByFact, 43 WaitingChangeSection.
+
+LIVE (runs 20261226-131908, -140204, -141706): after a kill of the game the menu offers the session when it is ahead, and leads there; when the game's autosave came later the menu is the game's
+own, and the next save of the mod goes into the same file; the same after a return to the title. A death, the last save, the mod's next save: the same file. A new game: a file of its own, and a
+start from the old one goes on in the old one. A game killed six times while saves followed each other: the file was whole each time. A file of 0.1.0 is offered and goes on in a new file, its hash
+stays. Without any save of the game's the session is offered too. A guest who joined during a fight with bandits (mask: bits 2 and 6) got the copy after 20 s, and "load the last save"
+then took the host to his own save before the fight. A pause let through in the title is taken back in the world.
 With the game's saving switched off (`AllowSaveGames` 0) the mod asks again every 31 s and saves as soon as it is on.
 What happens in the first 20 s after a load is not noticed as unsaved by itself (the tables fill then); it is saved with the next change. A guest without saves of his own has no load entries in his menu.
 
@@ -338,7 +360,7 @@ Never discard one silently: the game-over screen waits for it.
 3. `[GameModule+0x340] != 0` is true for saves as well; use the state range 5..0x13 for loads.
 4. The buffer is shared by saves and loads. Copy out or in only when no entry is active.
 5. The host's own Memory save also changes "last save" (coordinator +0x220/+0x221/+0x228) to slot -2, so its next game-over reload
-   would use the snapshot. Save and put back these three fields around a snapshot (+0x228 is an engine String).
+   would use the snapshot. Put type and slot back after a snapshot for guests. That is not enough when the last save is the memory slot itself: keep its content too (section 8).
 6. A game update can change save version 10 or the flag bit. Compare `v1.7.76.0` text in the handshake and refuse a mismatch.
 7. The slot list is cached; a file added later is invisible (section 3).
 

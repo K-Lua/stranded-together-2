@@ -192,6 +192,10 @@ void DrawIcon(ImDrawList* d, Icon icon, ImVec2 c, float s, ImU32 color) {
         Lines({P(0, -0.30f), P(-0.32f, 0.28f), P(0.32f, 0.28f)}, true);
         for (const ImVec2& p : {P(0, -0.30f), P(-0.32f, 0.28f), P(0.32f, 0.28f)}) d->AddCircleFilled(p, s * 0.13f, color);
         break;
+    case Icon::debug:                             // two windows side by side
+        d->AddRect(P(-0.44f, -0.34f), P(-0.05f, 0.34f), color, s * 0.05f, 0, t);
+        d->AddRect(P(0.05f, -0.34f), P(0.44f, 0.34f), color, s * 0.05f, 0, t);
+        break;
     }
 }
 

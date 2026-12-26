@@ -26,6 +26,10 @@ std::optional<std::string> ReadTail(const fs::path& p, std::uint64_t bytes);
 bool WriteFile(const fs::path& p, std::string_view data);
 // What is in a folder; empty when it cannot be read.
 std::vector<fs::path> FilesIn(const fs::path& dir);
+// The same place written so that Windows' limit of 260 letters does not count.
+fs::path LongPath(const fs::path& p);
+std::int64_t UnixMs();
+std::int64_t UnixMs(fs::file_time_type t);
 // "Windows says: access denied." for the last failed call.
 std::string LastErrorText();
 

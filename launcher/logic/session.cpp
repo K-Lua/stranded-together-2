@@ -1,12 +1,13 @@
 #include "session.hpp"
+#include "../../native/mod/session_file.hpp"
 
 #include <algorithm>
 #include <charconv>
-#include <chrono>
 #include <ctime>
 #include <fstream>
 
 #include "../../native/core/crypto.hpp"
+#include "../../native/mod/characters.hpp"
 #include "system.hpp"
 
 namespace st2 {
@@ -33,7 +34,7 @@ bool ValidPort(int port) { return port >= 1024 && port <= 65535; }
 bool ValidStart(std::string_view s) {
     if (s == "menu" || s == "continue") return true;
     const auto number = [](std::string_view n) { return !n.empty() && n.size() <= 3 && n.find_first_not_of("0123456789") == n.npos; };
-    if (s.starts_with("session:")) return s == "session:0" || s == "session:1";
+    if (int n = 0; s.starts_with("session:")) { bool old = false; return kept::ParseRef(s.substr(8), n, old); }
     const std::size_t colon = s.find(':', 5);
     return s.starts_with("slot:") && colon != s.npos && number(s.substr(5, colon - 5)) && number(s.substr(colon + 1));
 }
@@ -58,13 +59,19 @@ Settings LoadSettings(const fs::path& file) {
     if (ValidSecret(get("host_secret"))) s.host_secret = get("host_secret");
     s.join_code = get("join_code");
     s.name = CleanName(get("name"));
-    if (!get("model").empty()) s.model = get("model");
+    s.character = get("character");
+    // Before 0.2.0 this was "model", and "sam" was written there without anybody having picked him.
+    if (s.character.empty() && get("model") != "sam") s.character = get("model");
     s.lan = get("transport") == "udp";
     s.port = Number(get("port"), 1024, 65535, kDefaultPort);
     s.lan_address = get("lan_address");
     s.max_players = Number(get("max_players"), kMinPlayers, kMaxPlayers, kUsualPlayers);
-    s.continue_save = get("start") != "menu";
-    s.game_dir = Wide(get("game_dir"));
+    s.debug = get("debug") == "1";
+    s.test.save_folder = Wide(get("test_saves"));
+    s.test.host = get("test_host");
+    s.test.guest = get("test_guest");
+    s.test.fps = Number(get("test_fps"), 0, 240, s.test.fps);
+    s.test.load = get("test_load") == "1";
     return s;
 }
 
@@ -76,16 +83,22 @@ bool SaveSettings(const fs::path& file, const Settings& s) {
     set("host_secret", s.host_secret);
     set("join_code", s.join_code);
     set("name", s.name);
-    set("model", s.model);
+    set("character", s.character);
     set("transport", s.lan ? "udp" : "steam");
     set("port", std::to_string(s.port));
     set("lan_address", s.lan_address);
     set("max_players", std::to_string(s.max_players));
-    set("start", s.continue_save ? "continue" : "menu");
-    set("game_dir", PathText(s.game_dir));
+    set("debug", s.debug ? "1" : "0");
+    set("test_saves", PathText(s.test.save_folder));
+    set("test_host", s.test.host);
+    set("test_guest", s.test.guest);
+    set("test_fps", std::to_string(s.test.fps));
+    set("test_load", s.test.load ? "1" : "0");
     const std::string text = ini.Text();
     return text == old || WriteFile(file, text);
 }
+
+std::string CharacterFor(const std::string& picked, Role role) { return !picked.empty() ? picked : role == Role::host ? kHostCharacter : kRecommendedCharacter; }
 
 std::string HostCode(const std::string& secret, const std::string& address, const std::string& version) {
     return secret.empty() || address.empty() ? "" : FormatCode({secret, address, version});
@@ -151,6 +164,7 @@ void WriteSession(Ini& ini, const Session& s) {
     ini.Set("game", "redirect", guest ? "1" : "0");
     ini.Set("game", "start", guest ? "join" : s.start);
     ini.Set("game", "offline", "1");
+    if (!s.sandbox.empty() || !ini.Get("game", "sandbox").empty()) ini.Set("game", "sandbox", PathText(s.sandbox));
 }
 
 std::string When(std::int64_t unix_ms, std::int64_t now_ms) {
@@ -161,34 +175,70 @@ std::string When(std::int64_t unix_ms, std::int64_t now_ms) {
     std::strftime(b, sizeof b, same(today) ? "today at %H:%M" : same(yesterday) ? "yesterday at %H:%M" : "%Y-%m-%d at %H:%M", &t);
     return b;
 }
-Saves FindSaves(const fs::path& documents, const fs::path& instance, std::uint64_t steam_id) {
+std::string Describe(const Save& s, std::int64_t now_ms) {
+    const unsigned minutes = s.play_s / 60;
+    const std::string played = !s.play_s ? "" : minutes < 60 ? std::to_string(minutes) + " min, " : std::to_string(minutes / 60) + " h " + std::to_string(minutes % 60) + " min, ";
+    return played + When(s.ms, now_ms);
+}
+Saves FindSaves(const fs::path& documents, const fs::path& instance, std::uint64_t steam_id, const Saves* seen) {
+    const fs::path folder = instance / kept::kFolder;
+    const std::uint64_t owner = kept::Owner(steam_id);
     Saves s;
-    kept::Heads heads;
-    for (std::size_t i = 0; i < heads.size(); ++i) {
-        const fs::path file = instance / kept::kFolder / kept::kNames[i];
-        std::error_code ec;
-        const std::uint64_t size = fs::file_size(file, ec);
-        kept::Head h;
-        if (std::ifstream f(file, std::ios::binary); !ec && f.read(reinterpret_cast<char*>(&h), sizeof h) && kept::Good(h, size)) heads[i] = h;
+    s.files = kept::List(folder, owner, true, seen ? &seen->files : nullptr);
+    int damaged = 0, other = 0, busy = 0;
+    for (const kept::File& f : s.files) {
+        damaged += f.is == kept::Is::damaged;
+        other += f.is == kept::Is::other;
+        busy += f.is == kept::Is::busy;
+        if (f.is == kept::Is::good) s.all.push_back({"session:" + kept::Ref(f), f.head.unix_ms, f.head.play_s});
     }
-    s.last = kept::Newest(heads);
-    if (s.last < 0) return s;
-    s.last_ms = heads[static_cast<std::size_t>(s.last)].unix_ms;
-    if (const auto& other = heads[static_cast<std::size_t>(1 - s.last)]; other.session) { s.before = 1 - s.last; s.before_ms = other.unix_ms; }
-    // Of the game's own files only the names and times are looked at.
-    for (const fs::path& p : FilesIn(documents / L"DEATH STRANDING 2 - ON THE BEACH" / std::to_wstring(steam_id))) {
-        const std::string name = Lower(PathText(p.filename()));
-        if (!name.ends_with(".dat") || name.find("save") == name.npos) continue;
+    s.trouble = damaged ? "A save of a session is damaged. It stays where it is." : other ? "A save of a session is another version's of the mod, and stays as it is."
+              : busy ? "A save of a session cannot be opened just now." : "";
+    // The newest is the one with the highest number. The files of 0.1.0 have no such number, only a time.
+    const auto key = [&](const Save& x) {
+        for (const kept::File& f : s.files) if (f.is == kept::Is::good && x.start == "session:" + kept::Ref(f)) return f.old ? x.ms : static_cast<std::int64_t>(f.head.order);
+        return x.ms;
+    };
+    std::ranges::stable_sort(s.all, std::ranges::greater{}, key);
+    const int newest = kept::Newest(s.files), longer = kept::Longer(s.files, newest);
+    // Of the game's own files only the names and times are looked at. What the mod noted about them says more.
+    Save game{"continue"};
+    for (const fs::path& p : FilesIn(documents / kDocumentsGame / std::to_wstring(steam_id))) {
+        if (!IsSave(p)) continue;
         std::error_code ec;
         const auto t = fs::last_write_time(p, ec);
-        if (!ec) s.game_ms = std::max<std::int64_t>(s.game_ms, std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::clock_cast<std::chrono::system_clock>(t).time_since_epoch()).count());
+        if (!ec) game.ms = std::max(game.ms, UnixMs(t));
     }
+    if (game.ms) {
+        const kept::Journal journal = owner ? kept::ReadJournal(folder, owner) : kept::Journal();
+        const kept::GameSave* known = journal.At(game.ms);
+        if (known) game.play_s = known->play_s;
+        const auto before = [&](const Save& x) {
+            for (const kept::File& f : s.files) if (f.is == kept::Is::good && !f.old && x.start == "session:" + kept::Ref(f))
+                return kept::Ahead(f.head, {true, known ? known->order : 0, game.play_s, game.ms, false});
+            return x.ms > game.ms;
+        };
+        s.all.insert(std::ranges::find_if_not(s.all, before), game);
+    }
+    if (longer >= 0 && s.session_first() && s.all[0].start == "session:" + kept::Ref(s.files[static_cast<std::size_t>(newest)]))
+        for (std::size_t i = 0; i < s.all.size(); ++i) if (s.all[i].start == "session:" + kept::Ref(s.files[static_cast<std::size_t>(longer)])) s.longer = static_cast<int>(i);
     return s;
 }
 
-void CopyGuestOptions(const fs::path& documents, const fs::path& instance, std::uint64_t steam_id) {
-    const fs::path below = fs::path(L"DEATH STRANDING 2 - ON THE BEACH") / std::to_wstring(steam_id);
-    const fs::path from = documents / below, to = instance / L"sandbox" / L"Documents" / below;
+bool IsSave(const fs::path& file) {
+    const std::string name = Lower(PathText(file.filename()));
+    return name.ends_with(".dat") && name.find("save") != name.npos;
+}
+
+fs::path SandboxFor(const fs::path& instance, const fs::path& other) {
+    const fs::path usual = instance / L"sandbox";
+    // The longest the game makes: Documents\<its folder>\<17 digits>\<file>, with room for a file name of 48.
+    return usual.native().size() + sizeof "\\Documents\\DEATH STRANDING 2 - ON THE BEACH\\" + 17 + 1 + 48 < 260 ? usual : other;
+}
+
+void CopyGuestOptions(const fs::path& documents, const fs::path& sandbox, std::uint64_t steam_id) {
+    const fs::path below = fs::path(kDocumentsGame) / std::to_wstring(steam_id);
+    const fs::path from = documents / below, to = sandbox / L"Documents" / below;
     for (const wchar_t* name : {L"game_settings.cfg", L"bindings.cfg"}) {
         std::error_code ec, none;
         const auto ours = fs::last_write_time(from / name, ec);

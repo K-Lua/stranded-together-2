@@ -1,5 +1,5 @@
 {
- "text": "What players get: host and guest with the st2.ini the launcher writes, the guest's game started by the launcher's own code (tools/launcherrun.sh)",
+ "text": "What players get: host and guest with the st2.ini the launcher writes, the guest's game started by the launcher's own code; both begin in the main menu (tools/launcherrun.sh)",
  "user_settings": true,
  "timeout": 600,
  "hang": 60,
@@ -9,6 +9,11 @@
   {"name": "g1", "ini": "../../testenv-local/launcher/g1/st2.ini", "launcher": true}
  ],
  "steps": [
+  {"wait": ["state == up", "game_state.phase == title", "title.ready == true"], "timeout": 150, "text": "both in the main menu"},
+  {"sleep": 5},
+  {"check": ["game_state.phase == title", "session.players == 2"], "text": "they stay there, and are connected"},
+  {"shot": "menu"},
+  {"send": "start continue", "game": "host", "text": "the host chooses his save"},
   {"wait": ["state == up", "game_state.phase == world"], "game": "host", "timeout": 150, "text": "host in the world"},
   {"wait": ["state == up", "game_state.phase == world"], "game": "g1", "timeout": 200, "text": "guest in the world"},
   {"wait": ["session.players == 2", "players.*.state == here"], "timeout": 60, "text": "they see each other"},

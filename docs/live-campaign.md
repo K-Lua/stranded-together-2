@@ -19,38 +19,27 @@ facilities meanwhile. `campaign busy 0` ends it.
 - **A real death**
   - do: Die with an order running that forbids it, close to the other player
   - expect: mission_death_fails above 0, and the order runs on in both. A fatal fall of a guest was seen: 43 orders ran on, and the revival scene stayed his own.
-- **Facts that differ without being shared**
-  - do: `campaign hash` in both right after a join and after some play: compare saved_facts, not only facts
-  - expect: Equal, or every fact that differs has a reason. 'here' and 'table' cover only what was published. Seen equal after a join, after four loads by the
-    host and after 25 minutes. In a new game four saved facts were only in the guest's list: three are 0,
-    83bd28c200f44aa0a24b62e0e3e2e67e is 1. The host's game never wrote it; why, was not looked at. The script of a facility sets ac470663d23e430eb520bf5401ef8664 in each game to another value right after a load (docs/re/missions.md, 3.3).
-- **A story scene while one player is on the other map.** On the same map a far player is taken to it (docs/re/missions.md, 6.3).
-  - do: The host on foot into a scene of the story whose order goes on by itself, the guest in the other area; `campaign state` and `shot` in both
-  - expect: Not known. If his game goes on to a scene there it waits in the dark for a place that cannot load, and the mod moves nobody to another map.
 - **A story scene that begins at a terminal**
   - do: Hand in a main order at a terminal; `campaign state` in both
   - expect: Kind 1 is shared even there. If it is kind 0, only the player at the terminal sees it.
-- **More than two players**
-  - do: Host and two guests: a skip wished by one, two and three of them, one guest dead or away. Orders from each were seen, with players 3 to 8 without a game.
-  - expect: One outcome everywhere. The skip runs only with the last wish; dead and distant players hold nobody up.
-- **What the fact filter does in real play**
-  - do: Play 15 minutes in both games, then `campaign filtered`, `campaign facts recent`, counters facts_filtered, facts_fought, facts_too_many
-  - expect: No fact with a per-player meaning in the shared list; facts_fought near 0. Wrong ones go into st2.ini [campaign] skip=<guid>,<guid>.
-- **Area change with something pending**
-  - do: Guest asks for an order right before a fast travel or a change of the country
-  - expect: The order runs in both afterwards, or was refused and runs in none.
 
 ## Known gaps
 
+- **A crash at a terminal.** If somebody cancels an order while another player has that order's cargo on the terminal's shelf screen, that player's game crashes as he goes back a page
+  (0x141236f84 reads a piece that is gone; seen in several runs, with the host at the terminal). The order's end has to wait until he has left the terminal.
+- A scene that waits in the dark for its place because the story leads there of itself (not stepped by a command) was seen only on the same map. The way out of the dark (docs/re/missions.md, 6.3)
+  was proven with networks stepped there by hand.
+- The private room was entered by stepping its network, not through a terminal. The guest was not drawn into the scene; his picture was black before the scene began, from that kind of entry.
 - Not shared: messages of a mission's steps between start and success, sections that scripts switch on after the start, full-screen movies, in-game cutscenes
   (state bit 20), corpus and tips, Vec3 and WorldPosition facts. Floats only with campaign.floats=1.
 - Orders with ids of one machine (lost cargo, aid requests, online) stay each player's own.
+- Nobody waits for a player whose game shows another scene, or none, for longer than 8 s, in the dark 15 s: skip and end go on without him. He finishes his own.
 - One shared scene at a time; a second one stays with the player who sees it.
 - What to say in a scene each player chooses for himself. The game of who is done first goes on, and he waits for nobody.
 - Two players who deliver to the same facility while one of them is still on his results screen: the higher total counts, a part of the other's points
   can be lost.
 - Fact changes between a load and the first look (10 s on a guest, 3 s on the host) are measured against what the save says and are told late, not lost. Where the
-  table already has the fact, a guest takes the table's value.
+  table already has the fact, a guest takes the table's value. One fact, 83bd28c200f44aa0a24b62e0e3e2e67e, is written by the game itself at every load of a save, so it is told as well; it is the same for all.
 - Two players who raise the same number by the same amount before the host has answered: it counts once.
 - If the host's own game reloads after his death, the world goes back for everybody.
 - FactShardLocks has no signature: after a game update fact sync stays off until it is bound again.

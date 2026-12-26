@@ -7,6 +7,7 @@
 #include <numbers>
 #include <string_view>
 
+#include "../name_text.hpp"
 #include "../hook.hpp"
 #include "../json.hpp"
 #include "../transfer.hpp"
@@ -35,7 +36,6 @@ decltype(BuildTitle)::Ptr o_title;
 // The head joint sits at the base of the skull: a bare head ends about 0.2 m above it. The lower edge of the letters stands on this point.
 constexpr float kAboveHead = 0.23f, kAboveTop = 0.02f;
 constexpr float kTextBelow = 80;                // the label's own layout lays the text this far below its place, in the HUD's units (1080 to the picture's height)
-constexpr std::size_t kLetters = 24;            // a full-width one counts as two
 constexpr i32 kSlots = 3;                       // labels one logic instance can show
 constexpr u32 kRing = 0x100, kFar = 0x200;      // test names; below them: player numbers
 constexpr u16 kPorterIcon = 0xF9;
@@ -309,45 +309,9 @@ void OnHud(u8* hud, float dt) {
     run(Dress);
 }
 
-// ---- the text
-// Whether a letter belongs in a name. Not: control and direction marks, the game's own symbols (private use), emoji (no font has them).
-bool Letter(u32 c) {
-    if (c < 0x20 || (c >= 0x7F && c < 0xA0) || c == 0xAD) return false;
-    if ((c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F)) return false;
-    if ((c >= 0xD800 && c <= 0xF8FF) || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF || (c >= 0xFFF0 && c <= 0xFFFF)) return false;
-    return !(c >= 0x1F000 && c < 0x20000) && c < 0xE0000;
-}
-// Kana, Chinese characters, Hangul and full-width forms: twice as wide as a Latin letter.
-bool FullWidth(u32 c) {
-    return (c >= 0x1100 && c < 0x1160) || (c >= 0x2E80 && c < 0xA4D0) || (c >= 0xAC00 && c < 0xD7A4) || (c >= 0xF900 && c < 0xFB00) || (c >= 0xFF01 && c < 0xFF61) || (c >= 0xFFE0 && c < 0xFFE7) || c >= 0x20000;
-}
-// What the label's text parser takes: valid UTF-8 (it stops at a bad byte), no markup of the player's.
-std::string Clean(const std::string& name) {
-    std::string out;
-    std::size_t letters = 0;
-    for (std::size_t i = 0; i < name.size() && letters < kLetters;) {
-        const u8 b = static_cast<u8>(name[i]);
-        const std::size_t n = b < 0x80 ? 1 : b >= 0xC2 && b < 0xE0 ? 2 : b >= 0xE0 && b < 0xF0 ? 3 : b >= 0xF0 && b < 0xF5 ? 4 : 0;
-        u32 c = n < 2 ? b : b & (0x7Fu >> n);
-        std::size_t k = 1;
-        for (; k < n && i + k < name.size() && (name[i + k] & 0xC0) == 0x80; ++k) c = c << 6 | (name[i + k] & 0x3F);
-        if (!n || k < n || (n == 3 && c < 0x800) || (n == 4 && c < 0x10000)) { ++i; continue; }
-        const std::string_view one(name.data() + i, n);
-        i += n;
-        if (!Letter(c) || (c == ' ' && out.empty())) continue;
-        letters += FullWidth(c) ? 2 : 1;
-        if (letters > kLetters) break;
-        if (c == '&') out += "&amp;";
-        else if (c == '<') out += "&lt;";
-        else if (c == '>') out += "&gt;";
-        else out += one;
-    }
-    while (!out.empty() && out.back() == ' ') out.pop_back();
-    return out;
-}
 std::string NameOf(PlayerId id) {
     if (id == players::kEcho) return "Echo";
-    const std::string s = Clean(session::Name(id));
+    const std::string s = text::Clean(session::Name(id));
     return s.empty() ? "Player " + std::to_string(id + 1) : s;
 }
 
@@ -438,7 +402,7 @@ public:
             ring_metres_ = a.size() > 2 ? std::atof(a[2].c_str()) : 4;
             std::string text;
             for (std::size_t i = 3; i < a.size(); ++i) text += (i > 3 ? " " : "") + a[i];
-            ring_text_ = Clean(text);
+            ring_text_ = text::Clean(text);
             return Ok(Json().Int("names", ring_).Str("text", ring_text_).Fields());
         }
         if (c == "look" && a.size() >= 2) return SetLook(a) ? Ok(LookNow()) : Fail("look band <width factor> <height factor> <opacity> [dark|blue], look line <opacity>, look text <size factor> <opacity> [shadow|dropshadow|dropshadow_em|highlight_s], look up <units>, look reset");

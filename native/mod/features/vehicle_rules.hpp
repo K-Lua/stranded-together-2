@@ -1,11 +1,17 @@
 #pragma once
 // What needs no game to be decided about vehicles: tests/world_tests.cpp.
 #include <cmath>
+#include <cstdint>
 
 namespace st2::shared_world {
 
 constexpr double kOnTop = 0.6;                 // metres above the vehicle's origin, which is on the ground while it stands
 constexpr float kNudge = 2;                    // metres per second
+
+// Does a contact with a copy that somebody else's game moves count? A friend's vehicle goes through the player from the first one on. An
+// enemy's hits him as in the game alone, but once: the copy gets its speed anew in every frame, so it would push him along as well.
+constexpr std::uint64_t kHitMs = 60;
+inline bool Counts(bool enemys, std::uint64_t since_first) { return enemys && since_first < kHitMs; }
 
 // Does a player stand on a vehicle, not beside it? axes: its rotation, right, forward and up. On a slope the height in the world says nothing:
 // who stands before a truck that comes uphill is higher than its origin, who stands at the back of its bed may be lower. So it is measured along
@@ -22,5 +28,8 @@ inline bool Within(const double* player, const double* origin, const float* axes
     return std::fabs(x * axes[0] + y * axes[1] + z * axes[2]) < 1.8 && std::fabs(x * axes[3] + y * axes[4] + z * axes[5]) < 4 &&
            std::fabs(x * axes[6] + y * axes[7] + z * axes[8]) < 3;
 }
+
+// The enemies tell which vehicle they put right in this frame, and how fast it goes. Game thread.
+void Led(const std::uint8_t* vehicle, const double* pos, const float* axes, const float* speed);
 
 } // namespace st2::shared_world

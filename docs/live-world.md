@@ -28,7 +28,7 @@ Here is only what nobody has seen working yet, or what is known to be missing.
 - Engine sound and exhaust of a friend's vehicle: the copy has no driver.
 - Vehicle parts or colour changed after the vehicle was made.
 - Crystals and other pickups: each game has its own. It is not proven that their ids are equal.
-- Vehicles of enemies are left out here.
+- Vehicles of enemies are left out here; the enemies feature moves the ones with a driver. An empty one stays where each game has it: after a camp was reset the host's truck was back at its start and the guest's 70 m away.
 - The test command `vehicles drive` often does not move a vehicle in some directions (the bike of the save, 005ce30e8ed5bb43, and a new truck), cause unknown. Riding by hand works; the pad's x gets on and off.
 - A parked bike can slide up to a metre on a slope in one game: only more than 4 m is put right.
 - A player who joins while a crater is still closed has it open: a save does not say that it waits.

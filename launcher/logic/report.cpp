@@ -127,21 +127,25 @@ std::string MakeZip(const std::vector<std::pair<std::string, std::string>>& file
     return body;
 }
 
-fs::path MakeReport(const fs::path& instance, const std::string& about, const std::vector<std::string>& secrets, const std::string& stamp) {
+fs::path MakeReport(const std::vector<ReportFolder>& from, const std::string& about, const std::vector<std::string>& secrets, const std::string& stamp) {
     std::vector<std::string> hide = secrets;
-    const std::string ini = ReadFile(instance / L"st2.ini").value_or("");
-    for (const char* key : {"secret", "token"}) hide.push_back(Ini::Parse(ini).Get("session", key));
-
+    std::vector<std::string> inis;
+    for (const ReportFolder& f : from) {
+        inis.push_back(ReadFile(f.instance / L"st2.ini").value_or(""));
+        for (const char* key : {"secret", "token"}) hide.push_back(Ini::Parse(inis.back()).Get("session", key));
+    }
     std::vector<std::pair<std::string, std::string>> files{{"about.txt", Redact(about, hide)}};
-    if (!ini.empty()) files.emplace_back("st2.ini", Redact(RedactIni(ini), hide));
-    for (const char* name : {"status.json", "st2.log", "st2.prev.log"})
-        if (const auto text = ReadTail(instance / name, kMaxLog)) files.emplace_back(name, Redact(*text, hide));
-    // Only the text beside a crash dump: the dump is a piece of the game's memory, and the secret can be in it.
-    for (const fs::path& p : FilesIn(instance / L"crash"))
-        if (SameText(PathText(p.extension()), ".txt"))
-            if (const auto text = ReadTail(p, 256u << 10)) files.emplace_back("crash/" + PathText(p.filename()), Redact(*text, hide));
-
-    const fs::path zip = instance / L"reports" / Wide("st2-report-" + stamp + ".zip");
+    for (std::size_t i = 0; i < from.size(); ++i) {
+        const auto& [folder, instance] = from[i];
+        if (!inis[i].empty()) files.emplace_back(folder + "st2.ini", Redact(RedactIni(inis[i]), hide));
+        for (const char* name : {"status.json", "st2.log", "st2.prev.log"})
+            if (const auto text = ReadTail(instance / name, kMaxLog)) files.emplace_back(folder + name, Redact(*text, hide));
+        // Only the text beside a crash dump: the dump is a piece of the game's memory, and the secret can be in it.
+        for (const fs::path& p : FilesIn(instance / L"crash"))
+            if (SameText(PathText(p.extension()), ".txt"))
+                if (const auto text = ReadTail(p, 256u << 10)) files.emplace_back(folder + "crash/" + PathText(p.filename()), Redact(*text, hide));
+    }
+    const fs::path zip = from.at(0).instance / L"reports" / Wide("st2-report-" + stamp + ".zip");
     return WriteFile(zip, MakeZip(files)) ? zip : fs::path();
 }
 

@@ -461,7 +461,7 @@
   "va": "0x14070a100",
   "proto": "void(_, bool preloadLast, bool)",
   "confidence": "proven",
-  "note": ""
+  "note": "at once, behind the loading picture; also with a menu open. Proven live"
  },
  {
   "name": "BlankStart",
@@ -518,6 +518,14 @@
   "proto": "void(DSUITitleMenuFunction*)",
   "confidence": "proven",
   "note": ""
+ },
+ {
+  "name": "Title_OnStartSynopsis",
+  "kind": "func",
+  "va": "0x1414de610",
+  "proto": "void(DSUITitleMenuFunction*)",
+  "confidence": "proven",
+  "note": "Recap"
  },
  {
   "name": "Title_OnPressAcceptDifficulty",
@@ -806,6 +814,62 @@
   "proto": "void(UIManager*, u32 pageHash)",
   "confidence": "PROVEN",
   "note": "title page = 0x63ed7512"
+ },
+ {
+  "name": "TitleMenuData_Update",
+  "kind": "func",
+  "va": "0x1414daae0",
+  "proto": "void(DSUITitleMenuDataSource*)",
+  "confidence": "PROVEN",
+  "note": "every frame of the title menu; writes the texts and switches its page is bound to. Map of values at +0x20, its root entry at +0x28"
+ },
+ {
+  "name": "TitleMenu_Update",
+  "kind": "func",
+  "va": "0x1414dd7e0",
+  "proto": "void(DSUITitleMenuFunction*, float dt)",
+  "confidence": "PROVEN",
+  "note": "every frame of the title menu; +0xF8 = the list with its entries"
+ },
+ {
+  "name": "TitleMenu_NotNow",
+  "kind": "func",
+  "va": "0x141878110",
+  "proto": "void(DSUIMenuFunctionTag*)",
+  "confidence": "PROVEN",
+  "note": "what the title's entries do while the last save is not loaded yet: the sound for 'not possible'"
+ },
+ {
+  "name": "DataSource_Entry",
+  "kind": "func",
+  "va": "0x14232b3d0",
+  "proto": "DataSourceEntry*(map*, DataSourceEntry* parent, const u32* key, i32 index)",
+  "confidence": "PROVEN",
+  "note": "finds or makes a value; +0x20 value, +0x28 its type, +0x30 kind (1 bool, 4 text), +0x38 String"
+ },
+ {
+  "name": "DataSource_SetBool",
+  "kind": "func",
+  "va": "0x14068c850",
+  "proto": "u64(map*, DataSourceEntry*, const bool*)",
+  "confidence": "PROVEN",
+  "note": "tells what is bound to it, if it is a change"
+ },
+ {
+  "name": "DataSource_SetText",
+  "kind": "func",
+  "va": "0x141489de0",
+  "proto": "u64(map*, DataSourceEntry*, String*)",
+  "confidence": "PROVEN",
+  "note": "tells what is bound to it, if it is a change"
+ },
+ {
+  "name": "Tag_SetVisible",
+  "kind": "func",
+  "va": "0x142304500",
+  "proto": "void(Tag*, bool)",
+  "confidence": "PROVEN",
+  "note": "+0xC0 = visible; +0x58 = its resource, whose GUID is at +0x10"
  },
  {
   "name": "SplashStep",

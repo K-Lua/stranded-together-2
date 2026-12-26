@@ -1,0 +1,142 @@
+#include "mock.hpp"
+
+namespace st2::ui {
+namespace {
+
+constexpr char kSecret[] = "7QK2MX9RT4PB8WZ3HCNA", kFriend[] = "K4M8TW2ZR6XC0VJ5DQ9P";
+
+std::string Player(int id, const char* name, const char* state, const char* phase, int ping, double loss, int behind, const char* types) {
+    std::string s = "{\"id\":" + std::to_string(id) + ",\"name\":\"" + name + "\",\"state\":\"" + state + "\",\"phase\":\"" + phase + "\",\"ping\":" + std::to_string(ping);
+    s += ",\"loss\":" + std::to_string(loss) + ",\"synced\":" + (behind ? "false" : "true") + ",\"behind\":" + std::to_string(behind) + ",\"types\":{" + types + "}}";
+    return s;
+}
+// Through the real reader, so that the pictures show what a real status.json shows.
+void Live(State& s, const std::string& role, const std::string& state, const std::string& players, const std::string& more = "", int uptime = 600, const char* phase = "world") {
+    const std::int64_t now = UnixMs();
+    s.play = Play::running;
+    s.role = role == "guest" ? Role::guest : Role::host;
+    s.live = ReadStatus("{\"v\":1,\"pid\":1,\"t\":" + std::to_string(now) + ",\"uptime\":" + std::to_string(uptime) + ",\"role\":\"" + role + "\",\"state\":\"" + state +
+                        "\",\"game_state\":{\"phase\":\"" + phase + "\"},\"session\":{\"max\":8},\"players\":[" + players + "]" + more + "}", s.steam.account.name, now);
+    s.live_code = s.role == Role::host ? HostCode(s) : "";
+}
+const std::string kThree = Player(1, "Bridget", "here", "world", 43, 0, 0, "\"cargo\":{\"objects\":812,\"behind\":0}") + "," +
+                           Player(2, "Higgs the delivery man from far away", "here", "world", 96, 0.01, 131, "\"cargo\":{\"objects\":812,\"behind\":96},\"vehicles\":{\"objects\":40,\"behind\":3},\"structures\":{\"objects\":300,\"behind\":32}") + "," +
+                           Player(3, "\xE5\xB0\x8F\xE5\xB3\xB6", "joining", "loading", 180, 0, 850, "");
+
+}  // namespace
+
+const std::vector<Mock>& Mocks() {
+    static const std::vector<Mock> all = {
+        {"ready", Page::host}, {"many", Page::host}, {"session-saves", Page::host}, {"session-older", Page::host}, {"session-list", Page::host}, {"session-damaged", Page::host}, {"other-character", Page::host}, {"copying", Page::host}, {"backup-failed", Page::host},
+        {"lan-host", Page::host}, {"new-build", Page::host}, {"steam-off", Page::host}, {"not-placed", Page::host}, {"not-placed-unknown", Page::host},
+        {"dll-missing", Page::host}, {"dll-old", Page::host}, {"dll-foreign", Page::host}, {"dll-unreadable", Page::host}, {"not-writable", Page::host}, {"start-failed", Page::host},
+        {"characters", Page::host},
+        {"join-empty", Page::join}, {"characters-search", Page::join}, {"join-good", Page::join}, {"join-typo", Page::join}, {"join-version", Page::join}, {"join-own", Page::join}, {"join-lan", Page::join},
+        {"starting", Page::live}, {"host-menu", Page::live}, {"alone", Page::live}, {"playing", Page::live}, {"eight", Page::live}, {"problems", Page::live}, {"joining", Page::live}, {"guest-menu", Page::live},
+        {"joined", Page::live}, {"long-names", Page::live}, {"rejected", Page::live}, {"closed", Page::live}, {"crashed", Page::live},
+        {"settings", Page::settings}, {"settings-lan", Page::settings}, {"settings-long", Page::settings}, {"report", Page::settings}, {"playing-settings", Page::settings}, {"playing-host", Page::host},
+        {"debug", Page::debug}, {"debug-folder", Page::debug}, {"debug-running", Page::debug}, {"debug-ended", Page::debug},
+    };
+    return all;
+}
+
+bool ApplyMock(const std::string& name, Launcher& launcher, App& app) {
+    const Mock* mock = nullptr;
+    for (const Mock& m : Mocks()) if (name == m.name) mock = &m;
+    if (!mock) return false;
+    State& s = launcher.s;
+    s = {};
+    s.version = ST2_LAUNCHER_VERSION;
+    s.set.host_secret = kSecret;
+    s.game = {L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\DEATH STRANDING 2 - ON THE BEACH", L"", kKnownBuild, false};
+    s.steam = {L"C:\\Steam", true, true, {76561197960287930ull, "Porter"}};
+    s.lan = {{"192.168.178.24", "Ethernet"}, {"10.147.20.8", "ZeroTier One"}};
+    app.page = mock->page;
+    app.popup = Popup::none;
+    app.error.clear();
+    app.search.clear();
+    launcher.test.games = {};
+    app.note = {};
+    app.typed_code = FormatCode({kFriend, "76561197960291111", ST2_LAUNCHER_VERSION});
+
+    if (name == "many") s.set.max_players = 12;
+    const std::int64_t now_ms = UnixMs();
+    s.backup.made_ms = now_ms - 26 * 3600000ll;
+    s.saves.all = {{"continue", now_ms - 95 * 60000}};
+    if (name.starts_with("session-")) {
+        // A short new game last, the long one before it.
+        s.saves.all = {{"session:3", now_ms - 40 * 60000, 47 * 60}, {"continue", now_ms - 95 * 60000, 149100}, {"session:0", now_ms - 26 * 3600000ll, 148800}, {"session:old1", now_ms - 9 * 86400000ll}};
+        s.saves.longer = 2;
+        if (name == "session-older") s.begin = "session:0";
+        if (name == "session-list") app.popup = Popup::saves;
+        if (name == "session-damaged") s.saves.trouble = "A save of a session is damaged. It stays where it is.";
+    }
+    if (name == "other-character") s.set.character = "fragile";
+    if (name == "backup-failed") {
+        app.popup = Popup::backup_failed;
+        app.backup_error = "\"checkpointsave0.dat\" could not be copied. Windows says: There is not enough space on the disk.";
+    }
+    if (name == "copying") s.copying = true;
+    if (name == "characters" || name == "characters-search") app.PickCharacter(App::Whose::player, mock->page == Page::join ? Role::guest : Role::host);
+    if (name == "characters-search") app.search = "sam";
+    if (name == "lan-host" || name == "settings-lan") s.set.lan = true;
+    if (name == "new-build") s.game.build = "24100000";
+    if (name == "steam-off") s.steam = {L"C:\\Steam", false, false, {}};
+    if (name.starts_with("not-placed")) {
+        s.placed = false;
+        if (name == "not-placed") s.elsewhere = s.game.dir;
+        s.game = {};
+    }
+    if (name == "dll-missing") s.mod = {ModFile::missing, ""};
+    if (name == "dll-old") s.mod = {ModFile::other_version, "0.1.0"};
+    if (name == "dll-foreign") s.mod = {ModFile::foreign, ""};
+    if (name == "dll-unreadable") s.mod = {ModFile::unreadable, ""};
+    if (name == "not-writable") s.writable = false;
+    if (name == "start-failed") app.error = "The settings for the game could not be written. Windows says: The process cannot access the file because it is being used by another process.";
+    if (name == "join-empty") app.typed_code.clear();
+    if (name == "join-typo") app.typed_code[8] = 'Z';
+    if (name == "join-version") app.typed_code = FormatCode({kFriend, "76561197960291111", "9.0.0"});
+    if (name == "join-own") app.typed_code = HostCode(s);
+    if (name == "join-lan") { app.typed_code = FormatCode({kFriend, "192.168.178.31:27020", ST2_LAUNCHER_VERSION}); s.set.character = "sam"; }
+    if (name == "starting") s.play = Play::starting, s.live_code = HostCode(s);
+    if (name == "host-menu") Live(s, "host", "up", Player(1, "Bridget", "here", "title", 43, 0, 0, ""), "", 60, "title");
+    if (name == "guest-menu") Live(s, "guest", "up", Player(0, "Bridget", "here", "title", 43, 0, 0, ""), "", 60, "title");
+    if (name == "alone") Live(s, "host", "up", "");
+    if (name == "playing" || name == "playing-settings" || name == "playing-host") Live(s, "host", "up", kThree);
+    if (name == "eight") {
+        std::string all = kThree;
+        for (int i = 4; i < 8; ++i) all += "," + Player(i, i % 2 ? "Fragile" : "Deadman", "here", i == 6 ? "cutscene" : "world", 20 * i, 0, 0, "");
+        Live(s, "host", "up", all);
+    }
+    if (name == "problems")
+        Live(s, "host", "up", Player(1, "Bridget", "here", "world", 310, 0.08, 0, "") + "," + Player(2, "Higgs", "away", "", 0, 0, 0, ""),
+             ",\"features\":{\"cargo\":{\"state\":\"ok\"},\"vehicles\":{\"state\":\"failed\",\"note\":\"2 of 9 game functions were not found\"}},\"errors\":[{\"t\":" + std::to_string(UnixMs()) + ",\"text\":\"mission: fault c0000005 at DS2.exe+0x70c180 reading 18\"}]");
+    if (name == "joining") Live(s, "guest", "joining", "", "", 400, "title");
+    if (name == "joined") Live(s, "guest", "up", Player(0, "Bridget", "here", "world", 43, 0, 0, "") + ",{\"id\":2,\"name\":\"Higgs\"}");
+    if (name == "long-names" || name == "settings-long") for (int i = 0; i < 32; ++i) s.steam.account.name += "W";
+    if (name == "long-names") {
+        std::string wide, far;
+        for (int i = 0; i < 21; ++i) wide += "\xE5\xB3\xB6";
+        for (int i = 0; i < 64; ++i) far += "M";
+        Live(s, "host", "up", Player(1, wide.c_str(), "here", "world", 1234, 0, 41200, "\"delivery_orders\":{\"objects\":20000,\"behind\":12000},\"world_structures\":{\"objects\":20000,\"behind\":19000},\"lost_cargo\":{\"objects\":20000,\"behind\":10200}") + "," +
+             Player(2, far.c_str(), "away", "", 0, 0, 0, ""));
+    }
+    if (name == "rejected") Live(s, "guest", "rejected", "", ",\"reason\":\"different mod version\"");
+    if (name == "closed") s.play = Play::closed;
+    if (name == "crashed") { s.play = Play::closed; s.after = {{Tone::bad, "The game crashed", "Your saves are still there. Please make a problem report, so that this can be fixed."}}; }
+    if (name == "report") app.note = {Tone::good, "The report is st2-report-20260101-120000.zip. Send this file with a few words about what happened.", 1e9};
+    if (mock->page == Page::debug) {
+        s.set.debug = true;
+        app.log = "14:02:11.480 18244 Stranded Together 2 " ST2_LAUNCHER_VERSION ", pid 21044\n14:02:11.481 18244 role host over udp, start menu, sandboxed\n14:02:19.007 18244 title: the menu is there\n";
+        if (name == "debug-folder") { s.set.test.save_folder = L"D:\\Saves\\Death Stranding 2\\complete"; s.set.test.guest = "fragile"; s.set.test.fps = 30; s.set.test.load = true; }
+        if (name == "debug-running") {
+            s.test_runs = true;
+            const auto live = [&](const char* role, const char* phase, const std::string& other) { return ReadStatus(std::string("{\"role\":\"") + role + "\",\"state\":\"up\",\"game_state\":{\"phase\":\"" + phase + "\"},\"players\":[" + other + "]}", role, now_ms); };
+            launcher.test.games = {{{Play::running, live("host", "world", Player(1, "Guest", "here", "title", 1, 0, 0, "")), ""}, {Play::running, live("guest", "title", Player(0, "Host", "here", "world", 1, 0, 0, "")), ""}}};
+        }
+        if (name == "debug-ended") launcher.test.games = {{{Play::closed, {}, "It ended with the code 3221225477."}, {Play::closed, {}, ""}}};
+    }
+    return true;
+}
+
+} // namespace st2::ui

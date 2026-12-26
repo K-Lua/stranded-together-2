@@ -15,6 +15,13 @@ constexpr int Depth(u8 defeat) { return defeat == kAlive ? 0 : defeat == kFaint 
 // How much news of an enemy is worth to a player so far away from it (world_rules.hpp, Apart: in the other area nothing is near).
 constexpr float Worth(double metres) { return metres < 60 ? 1.0f : metres < 150 ? 0.6f : metres < 400 ? 0.3f : 0.03f; }
 
+// A BT out in the world is at the player of this game, and catches him wherever it is drawn: it stays with him until it is well away again.
+constexpr bool AtPlayer(bool was, double metres) { return metres < (was ? 4 : 2); }
+
+// May an enemy leave its owner, who has had it for so long, for a player who fights it? Not while the owner fights it himself. One that
+// thinks in every game (plain) is with whoever it is at, even if the owner has it in sight.
+constexpr bool Leaves(bool plain, bool owner_fights, bool owner_sees, u64 held) { return !owner_fights && (plain ? held > 500 : !owner_sees && held > 3000); }
+
 // One enemy here against the table's word on it. Every change of the word has a new serial, one higher.
 enum class Word { same, tell, fell, wait, stale };   // tell: this game knows better. stale: down here since before we knew it, alive in the table
 struct Fate {

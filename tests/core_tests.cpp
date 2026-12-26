@@ -474,7 +474,7 @@ static void TestBulk() {  // the host's save to seven guests at once, while pose
 
 // Eight players, and the host's line takes less than they would like to send: 64 poses, things that change all the time, then the save for
 // everybody on top. Things get rarer, but nobody is dropped, messages and states stay fresh, and in the end all is the same.
-static void Narrow(double mbit, double save_mb, double buffer_ms, bool soft, u64 fresh, u64 within) {   // within: seconds for the save
+static void Narrow(double mbit, double save_mb, double buffer_ms, bool soft, u64 fresh, u64 within, unsigned takers = 7) {   // within: seconds for the save, to so many
     World w(8, 20);
     w.net.weather = {0.005, 0, 25, 5};
     w.net.lines[100].rate = mbit * 1e6 / 8;
@@ -518,9 +518,9 @@ static void Narrow(double mbit, double save_mb, double buffer_ms, bool soft, u64
     };
     phase(30000, {});
     const Bytes save(static_cast<std::size_t>(save_mb * 1e6), 7);
-    for (PlayerId i = 1; i < 8; ++i) CHECK(w.games[0].node->Send(i, 100, save, Chan::bulk));
+    for (PlayerId i = 1; i <= takers; ++i) CHECK(w.games[0].node->Send(i, 100, save, Chan::bulk));
     phase(within * 1000, [&] {
-        for (PlayerId i = 1; i < 8; ++i) if (w.games[0].node->BulkLeft(i)) return false;
+        for (PlayerId i = 1; i <= takers; ++i) if (w.games[0].node->BulkLeft(i)) return false;
         return true;
     });
     for (PlayerId i = 1; i < 8; ++i) CHECK_EQ(w.games[0].node->BulkLeft(i), 0u);
@@ -530,6 +530,8 @@ static void Narrow(double mbit, double save_mb, double buffer_ms, bool soft, u64
 static void TestNarrow() {
     Narrow(2, 1, 250, false, 700, 100);
     Narrow(5, 2.7, 250, false, 400, 100);
+    // One guest comes back, the others play on: half of the line is his save's, not a fourteenth.
+    Narrow(2, 2.7, 250, false, 700, 45, 1);
 }
 // A router that keeps little: what is too much is lost at once, and every player's packets must bear the same share of that.
 static void TestShallow() {

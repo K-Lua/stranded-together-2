@@ -84,6 +84,8 @@ public:
     std::vector<Event> TakeEvents();
     // Bytes of bulk data still on the way to a peer (the host's save): for progress and pacing.
     std::size_t BulkLeft(PlayerId to) const;
+    int BulkArriving() const;               // guest: percent of the bulk message that is coming in, -1 = none
+    bool closed() const { return closed_; } // guest: the host said goodbye, the line did not just break
 
     // Guest: the host's session clock now, in ms. Host: its own. Poses and events are stamped with it.
     double SessionMs(u64 now_ms) const;
@@ -153,6 +155,7 @@ private:
     u64 reject_at_ms_ = 0, reject_window_ms_ = 0;
     unsigned reject_count_ = 0;
     u64 generation_ = 0;
+    bool closed_ = false;
     u64 now_ms_ = 0;
 };
 

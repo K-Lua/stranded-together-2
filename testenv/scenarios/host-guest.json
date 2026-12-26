@@ -1,14 +1,19 @@
 {
- "text": "A host and one guest meet in the host's world",
+ "text": "A host and one guest start in the main menu; the host chooses Continue, and they meet in his world",
  "user_settings": true,
  "timeout": 400,
  "hang": 60,
  "leave_cpus": 4,
  "games": [
-  {"name": "host", "save": "complete-100", "set": {"game": {"start": "continue"}}},
+  {"name": "host", "save": "complete-100", "set": {"game": {"start": "menu"}}},
   {"name": "g1", "set": {"session": {"model": "tomorrow"}, "game": {"start": "join"}}}
  ],
  "steps": [
+  {"wait": ["state == up", "title.ready == true"], "timeout": 120, "text": "both in the menu"},
+  {"wait": ["title.line has to choose a save", "title.hidden > 0"], "game": "g1", "timeout": 10, "text": "the guest's menu says what he waits for"},
+  {"sleep": 2},
+  {"shot": "menu"},
+  {"send": "pad a 80", "game": "host", "text": "the host chooses Continue"},
   {"wait": ["state == up", "game_state.phase == world"], "game": "host", "timeout": 100, "text": "host in the world"},
   {"wait": ["state == up", "game_state.phase == world"], "game": "g1", "timeout": 100, "text": "guest in the world"},
   {"wait": ["session.players == 2", "players.*.state == here"], "timeout": 60, "text": "they see each other"},

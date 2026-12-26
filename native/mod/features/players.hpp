@@ -18,5 +18,9 @@ struct Drawn {
 const std::vector<Drawn>& Bodies();
 // Metres above the head joint, where the hat or the load of that player ends (0: nothing reaches above the head). After feature gear.
 float Top(PlayerId id);
+// For the body the local player sees as himself: what his Sam wears of this kind would stick out of a character with these `covers`
+// (bodies::kHat, kFace), and that character's hood as his is now.
+bool Covered(const Guid& resource, u8 covers);
+void LikeSam(u8* body);
 
 } // namespace st2::players

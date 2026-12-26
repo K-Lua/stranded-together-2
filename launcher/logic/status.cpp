@@ -99,7 +99,25 @@ LiveView ReadStatus(std::string_view text, const std::string& own_name, std::int
     for (const Json& p : j["players"].items) v.players.push_back(ReadPlayer(p));
     const int others = static_cast<int>(v.players.size()) - 1;
 
-    if (v.state == "up") {
+    const std::string phase = j["game_state"]["phase"].Str();
+    if (v.state == "up" && (phase == "title" || phase == "boot")) {
+        v.tone = Tone::busy;
+        std::string hosts;                                  // the host is player 0
+        for (const Json& p : j["players"].items) if (p["id"].Num(-1) == 0) hosts = p["phase"].Str();
+        if (!guest) {
+            v.title = "Choose a save in the game";
+            v.text = std::string("The game is in its main menu: go on from a save or begin a new game. ") +
+                     (others ? "Your friends are here already and wait in their menu." : "Friends can join already. They wait in their menu until your world is there.");
+        } else {
+            v.title = "Waiting for the host";
+            v.text = hosts.empty() || hosts == "title" || hosts == "boot" ? "The host is still in the main menu. Your game loads the host's world by itself as soon as it is there."
+                                                                        : "You are connected. Your game loads the host's world by itself.";
+        }
+    } else if (v.state == "up" && phase == "loading" && (guest || !others)) {
+        v.tone = Tone::busy;
+        v.title = "Loading";
+        v.text = "The game is loading. It goes on by itself.";
+    } else if (v.state == "up") {
         v.tone = Tone::good;
         if (guest) {
             v.title = "You are in";
@@ -113,10 +131,10 @@ LiveView ReadStatus(std::string_view text, const std::string& own_name, std::int
             v.text = Count(others + 1, "player", "players") + (v.max_players ? " of up to " + std::to_string(v.max_players) : "") + (others + 1 == v.max_players ? ". The session is full." : ". Others can still join.");
         }
     } else if (v.state == "joining") {
-        v.title = "Joining the host";
-        v.text = "This works as soon as the host is in the game too.";
-        if (uptime > 90) v.problems.push_back({Tone::warn, "The host does not answer",
-            "Is the host playing right now? Is the join code the current one? In LAN mode, the host's Windows firewall has to allow the game."});
+        v.title = "Waiting for the host";
+        v.text = "Your game is ready and waits in its main menu. It goes on by itself as soon as the host has started his game.";
+        if (uptime > 300) v.problems.push_back({Tone::warn, "The host does not answer",
+            "Has the host started the game? Is the join code the current one? In LAN mode, the host's Windows firewall has to allow the game."});
     } else if (v.state == "waiting") {
         v.title = "Waiting for Steam";
         v.text = "The game is still signing in to Steam.";

@@ -30,7 +30,7 @@ inline ImVec2 Px(float x, float y) { return {x * Scale(), y * Scale()}; }
 // Texts that did not fit where they were drawn, since the last call: the page check fails on any.
 std::vector<std::string> TakeCutTexts();
 
-enum class Icon { none, host, join, live, settings, play, check, cross, copy, paste, folder, warning, info, person, clock, refresh, zip, trash, minus, plus, steam, network };
+enum class Icon { none, host, join, live, settings, play, check, cross, copy, paste, folder, warning, info, person, clock, refresh, zip, trash, minus, plus, steam, network, debug };
 void DrawIcon(ImDrawList* d, Icon icon, ImVec2 center, float size, ImU32 color);
 
 float TextWidth(ImFont* font, float size, const std::string& text);

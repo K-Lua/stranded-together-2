@@ -84,8 +84,7 @@ private:
         for (const auto& st : s_.steps) steps.push(st.text);
         j.set("id", id_).set("scenario", s_.name).set("text", s_.text).set("started", started_).set("pid", GetCurrentProcessId()).set("games", games)
             .set("players", s_.games.size()).set("steps_total", s_.steps.size()).set("steps", steps).set("timeout", s_.timeout)
-            .set("game_exe", Utf8(p_.game_dir / p_.exe)).set("st2.dll", Utf8(p_.dll)).set("winhttp.dll", Utf8(p_.proxy))
-            .set("st2.dll_sha256", FileHash(p_.dll)).set("winhttp.dll_sha256", FileHash(p_.proxy));
+            .set("game_exe", Utf8(p_.game_dir / p_.exe)).set("winhttp.dll", Utf8(p_.dll)).set("winhttp.dll_sha256", FileHash(p_.dll));
         WriteAtomic(dir_ / "run.json", j.dump(1));
     }
 
@@ -118,7 +117,7 @@ private:
         Launch l;
         l.exe = p_.game_dir / p_.exe;
         l.args = L"-nolauncher -noStreamline" + (def.args.empty() ? L"" : L" " + Wide(def.args));
-        l.env = {{L"ST2_DIR", g.dir.native()}, {L"ST2_DLL", (dir_ / "bin/st2.dll").native()}, {L"SteamAppId", L"3280350"}, {L"SteamGameId", L"3280350"}};
+        l.env = {{L"ST2_DIR", g.dir.native()}, {L"SteamAppId", L"3280350"}, {L"SteamGameId", L"3280350"}};
         l.desktop = desktop_->path();
         l.leave_cpus = s_.leave_cpus;
         if (def.launcher) {      // the launcher's code starts the game itself; it finds the game, the settings and our winhttp.dll in place
@@ -137,16 +136,15 @@ private:
         quick_ = QuickSnapshot(p_);
         snapshot_ = true;
         BackupSaves(p_, before_);
-        // A copy, so that the mod can be built again during a run.
+        // A copy, to name the addresses of a crash later.
         fs::create_directories(dir_ / "bin");
-        fs::copy_file(p_.dll, dir_ / "bin/st2.dll");
-        fs::copy_file(p_.proxy, dir_ / "bin/winhttp.dll");
+        fs::copy_file(p_.dll, dir_ / "bin/winhttp.dll");
         const std::string own = "st2-" + std::to_string(GetCurrentProcessId()) + "-";
         const IniFacts facts{own, RandomText(20), dir_ / "shots"};
         const std::string steam_id = SteamId(p_);
         for (std::size_t i = 0; i < s_.games.size(); ++i) PrepareGame(i, facts, steam_id);
         desktop_ = std::make_unique<Desktop>(own + "desktop");
-        journal_.Install(p_.proxy, p_.game_dir, id_);
+        journal_.Install(p_.dll, p_.game_dir, id_);
         deadline_ = GetTickCount64() + static_cast<ULONGLONG>(s_.timeout * 1000);
 
         bool first = true;

@@ -85,7 +85,7 @@ bool Link::WantsToSend() const {
     return false;
 }
 
-void Link::SendPacket(u64 now_ms, bool with_data) {
+void Link::SendPacket(u64 now_ms, bool with_data, bool bulk_first) {
     Bytes body;
     body.reserve(kMaxDatagram);
     Writer w(body);
@@ -98,9 +98,6 @@ void Link::SendPacket(u64 now_ms, bool with_data) {
     if (with_data) {
         PutFragments(Chan::control, body, rec);
         PutFragments(Chan::events, body, rec);
-        // Bulk (a save) and state share the packets half and half while both have something to send. (Not by the packet's number: bare acks
-        // have one too, and in step with them all packets with data would be the save's.)
-        const bool bulk_first = bulk_turn_ = !bulk_turn_;
         if (bulk_first) PutFragments(Chan::bulk, body, rec);
         while (hooks_.fill) {
             const std::size_t used = body.size() + kHead + kTagSize + 4;
@@ -226,6 +223,11 @@ bool Link::OnDatagram(const u8* data, std::size_t size, u64 now_ms) {
     }
     if (eliciting && ack_owed_++ == 0) ack_since_ms_ = now_ms;
     return true;
+}
+
+int Link::arriving(Chan c) const {
+    const auto& open = in_[static_cast<unsigned>(c)].open;
+    return open.empty() ? -1 : static_cast<int>(open.begin()->second.have * 100 / open.begin()->second.parts.size());
 }
 
 void Link::OnFragment(Reader& r) {
@@ -433,9 +435,18 @@ void Line::Tick(u64 now_ms) {
         l->Adapt(now_ms);
     }
 
-    // One packet each in turn, so a narrow line is shared evenly among all who have something to send.
+    // One packet each in turn, so a narrow line is shared evenly among all who have something to send. While a save is on its way to somebody,
+    // every other packet of the whole line begins with it, of several saves in turn: whoever waits for one cannot play, and one packet in two
+    // of his own share alone took minutes with seven others on the line.
     tokens_ = std::min(tokens_ + pace_.rate * dt, std::max(pace_.rate * 0.05, 4.0 * kMaxDatagram));
-    for (std::size_t idle = 0; tokens_ > 0 && idle < links_.size();) idle = links_[turn_++ % links_.size()]->SendNext(now_ms) ? 0 : idle + 1;
+    const auto bulk = [&] {
+        for (std::size_t i = 0; i < links_.size(); ++i) if (Link* l = links_[bulk_turn_++ % links_.size()]; l->queued_bytes(Chan::bulk) && l->SendNext(now_ms, true)) return true;
+        return false;
+    };
+    for (std::size_t idle = 0; tokens_ > 0 && idle < links_.size();) {
+        if ((bulk_next_ = !bulk_next_) && bulk()) continue;
+        idle = tokens_ > 0 && links_[turn_++ % links_.size()]->SendNext(now_ms, false) ? 0 : idle + 1;
+    }
     for (Link* l : links_) l->Answer(now_ms);
 }
 
@@ -476,7 +487,7 @@ void Link::Adapt(u64 now_ms) {
     stats_.rate = std::min(pace_.rate, line_.pace_.rate);
 }
 
-bool Link::SendNext(u64 now_ms) {
+bool Link::SendNext(u64 now_ms, bool bulk_first) {
     if (failed_ || tokens_ <= 0 || sent_.size() >= kMaxInFlight) return false;
     // Is there anything at all? A packet is only built when a stream has work or the state layer says so.
     if (!WantsToSend()) {
@@ -486,14 +497,14 @@ bool Link::SendNext(u64 now_ms) {
         // The state layer writes straight into the packet below; asking with no room only tells whether it has work.
         if (!hooks_.fill(probe, 0, cookie)) return false;
     }
-    SendPacket(now_ms, true);
+    SendPacket(now_ms, true, bulk_first);
     return true;
 }
 
 void Link::Answer(u64 now_ms) {
     if (failed_) return;
     const bool ack_due = ack_owed_ && (ack_owed_ >= 16 || now_ms >= ack_since_ms_ + 10);
-    if (ack_due || now_ms >= last_tx_ms_ + config_.keepalive_ms) SendPacket(now_ms, false);
+    if (ack_due || now_ms >= last_tx_ms_ + config_.keepalive_ms) SendPacket(now_ms, false, false);
 }
 
 } // namespace st2

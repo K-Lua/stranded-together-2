@@ -127,6 +127,7 @@ void LoadSettings() {
     s.hidden = s.on("test.hidden", false); s.mute = s.on("test.mute", false); s.low = s.on("test.low", false); s.pad = s.on("test.pad", false);
     num("test.width", s.width); num("test.height", s.height); num("test.fps", s.fps);
     text("test.pipe", s.pipe); text("test.shots", s.shots);
+    text("local.window", s.window); text("local.input", s.input);
 }
 
 // ------------------------------------------------------------------ faults

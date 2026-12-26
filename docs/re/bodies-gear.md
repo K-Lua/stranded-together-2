@@ -259,7 +259,9 @@ If probe 1 fails, these cutscene actors have the same parts and no player compon
 
 Fragile: no mounts found. So the fallback (joint index + F from the sender) is needed for all bodies but Sam's. Offsets differ a little by body: the backpack on
 joint C_B_004_Spine is at (0, .022, -.141) on Sam and (0, -.004, -.125) on Tomorrow. Prefer the body's own name when it exists.
-**Hats on other heads**: Head is the joint C_B_008_Head with a half turn (-1 0 0)(0 0 1)(0 1 0) and no offset; the hat was made for Sam's head. How it looks on Tomorrow: probe 8.
+**Hats on other heads**: Head is the joint C_B_008_Head with a half turn (-1 0 0)(0 0 1)(0 1 0) and no offset; the hat was made for Sam's head. It fits
+the others well enough. Characters who wear something on the head themselves (`covers` in `kSources`) do not get Sam's hats, and with a mask of their own not his masks and glasses either. Looked at on all
+characters of the list, from the front and from behind, with the araneae and the mask. LIVE
 
 ## 7. Parts of the body: exoskeleton, hood, boots, gloves
 
@@ -280,6 +282,11 @@ this way. Drawing Sam's exoskeleton as a separate model on another body is possi
 
 **Hoods on Sam's body**: oxygen hood on 0x57D3A347, off 0x4F151DC6; plain hood down 0x506236FC (default); hood on 0x0FE66545, 0x353A946A, 0x6ACECBDF; otter 0x77BF415E,
 0x27596D87, 0x4B51236D, 0x1A7A61E0; camel 0x6EBDA870, 0x2B855E97, 0x3CC45148. Other bodies: ignore unknown hashes.
+**Tomorrow has one hood**: down 0x506236FC (default), up 0x353A946A. When Sam has any of his hoods up, hers is up, else down (`ShowBody`). Seen for the three plain ones. LIVE
+
+**Tomorrow's gloves** are the part 0x37D113D0, hidden by default; her bare hands are 0x01DD9D3E. The mod swaps the two when her body is made, whatever Sam wears. LIVE
+Her other parts: hair 0x14E3A140, body and face 0x6D95B8DD, chest straps 0x1C7790F8, belt pouch 0x5F9B021C, boots 0x4ECB5641 and 0x72ED2E09, canteen 0x618906A6 (stays hidden: Sam's
+own one hangs there as a piece), leg pouches 0x464ED570 and 0x34255673 (hidden by default).
 
 **Boots and gloves**: the bodies already wear some: Sam's porter actor boots 0x4ECB5641, 0x72ED2E09 and gloves 0x5F5CE2D4, 0x637A9A9C. **First version: leave it at that.** To show the real ones:
 spawn passive copies of the Boots / glove entity, parent to the body without a mover, hide the built-in parts, and in the Animate detour of the *piece* write each joint's
@@ -401,7 +408,6 @@ Saves: entities made this way have no save component, so they are not written (L
 - entity vt+0x80 is the **collision** switch (flag bit 14, sends MsgCreate/DestroyCollisionVolume), not visibility. Visibility is 0x14013A5C0(rcx entity, dl on). PROVEN
 - A piece without an answer for its pose stays in the model's rest pose, which for the backpack and the Odradek is not how they are worn (section 10, joints of a piece).
 - Our Animate detour also runs for the pieces. Look the entity up in the mod's table before touching a pose.
-- `tools/re/ds2_archive.py` stops early in the big player group: `RAW["MotionMatchingVecN"]` is 4 and must be 288. Not changed here.
 - Which pieces Sam shows depends on his model type (private room, body bag, jacket). The visible flag covers that; do not copy the tables.
 - A passive backpack does not know about its cargo straps or covers: those are parts, so they come with the visible-part list.
 
@@ -413,7 +419,7 @@ error of every piece on the bodies), `gear components 254 <field>` (254 = the te
 Seen on 2026-12-25 with Sam and Tomorrow, pictures of both games at the same moment: 1, 5 (16 pieces on the back; put down, picked up, handed over and delivered shown within 0.3 s), 6, 7 (held, a punch, on the back, aimed, reloaded), 9 (below),
 10 (left three times, once killed, and a load of both; no fast travel and no quit to the title). On 2026-12-26: 8 and 11 with ten outfits on Sam and ten on Tomorrow (caps 57 to 59, 77 to 81, 95, 96;
 glasses 60 to 64, 84 to 88; the exoskeleton on and off, look 7): `gear bodies` told the same as the owner's game in all twenty, pictures show the ten on Tomorrow and two on Sam. The same for who joined after
-a change. Open: hats on Fragile and the porter; the other looks of the exoskeleton.
+a change. The same gear on all 43 characters: `bodies-anim.md`. Open: the other looks of the exoskeleton.
 Cost with seven bodies, 150 pieces of gear and 78 of cargo, two games on one PC at 58 frames per second: the mod takes 1.7 ms of a frame (1.3 with one friend), the longest frame while 78 pieces came at once was
 25.5 ms, while six players joined 28.5 ms, against 19 to 21 ms before.
 
@@ -426,7 +432,7 @@ Cost with seven bodies, 150 pieces of gear and 78 of cargo, two games on one PC 
    under `from_table`, what was drawn without one, with its place seen from its parent. A player without a game that takes a piece shows the second way.
 6. Rest poses: Odradek arm + head, pod with BB, boots. Which need a pose stream?
 7. **Weapon**: equip, aim, reload, put away; log Link and Own each time. Shown on Tomorrow by the fallback joint: right place in the hand?
-8. Hats and glasses on Tomorrow, Fragile and the porter. Decide which slots to skip per body.
+8. Settled: section 6, hats on other heads.
 9. **Cost**: 7 bodies with 40 pieces. Frame time and entity count; then set the limits of section 10.
 10. Remove the body: all pieces gone in the next frames, none left at the last place. Then save, load, fast travel and quit to title ten times with bodies loaded.
 11. Exoskeleton: show the three types on Sam's body, apply variations 0..11, remove them again.

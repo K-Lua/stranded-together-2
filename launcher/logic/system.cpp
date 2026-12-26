@@ -40,7 +40,7 @@ bool ProcessRuns(std::uint32_t pid, const fs::path& exe) {
     return runs;
 }
 
-std::uint32_t StartProgram(const fs::path& exe, const std::wstring& arguments, const std::vector<std::pair<std::wstring, std::wstring>>& env) {
+std::uint32_t StartProgram(const fs::path& exe, const std::wstring& arguments, const std::vector<std::pair<std::wstring, std::wstring>>& env, void** keep) {
     struct NoCase { bool operator()(const std::wstring& a, const std::wstring& b) const { return _wcsicmp(a.c_str(), b.c_str()) < 0; } };
     std::map<std::wstring, std::wstring, NoCase> vars;
     if (wchar_t* all = GetEnvironmentStringsW()) {
@@ -63,8 +63,14 @@ std::uint32_t StartProgram(const fs::path& exe, const std::wstring& arguments, c
     const std::wstring dir = exe.parent_path().native();
     if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT, block.data(), dir.c_str(), &si, &pi)) return 0;
     CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
+    if (keep) *keep = pi.hProcess;
+    else CloseHandle(pi.hProcess);
     return pi.dwProcessId;
+}
+
+std::uint64_t FreeCommit() {
+    MEMORYSTATUSEX m{sizeof m};
+    return GlobalMemoryStatusEx(&m) ? m.ullAvailPageFile : ~0ull;
 }
 
 std::vector<LanAddress> LanAddresses() {

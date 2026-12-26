@@ -454,5 +454,21 @@
   "proto": "Mat44* (ProceduralHelpersComponent*, Mat44* out, const Mat44* link, i32 joint, i32 entry, u32 which)",
   "confidence": "proven",
   "note": "out = joint * helper * link, seen from the entity. which 0 = the pose of now. Call site 0x1403332a3"
+ },
+ {
+  "name": "Entity_SetHidden",
+  "kind": "func",
+  "va": "0x140134570",
+  "proto": "void (Entity*, bool)",
+  "confidence": "proven",
+  "note": "Flag bit 2, apart from the visible flag (bit 1): seen = bit 1 and not bit 2. Scenes use it, the player's equipment does not. Reaches the cover models of the entity"
+ },
+ {
+  "name": "DSMeshAlphaComponent_rtti",
+  "kind": "rtti",
+  "va": "0x1444876a0",
+  "proto": "RTTI*",
+  "confidence": "proven",
+  "note": "Fades what the camera is close to. +0x50 the component of the parent entity, whose alpha it takes; +0x78 the alpha"
  }
 ]

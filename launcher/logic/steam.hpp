@@ -32,8 +32,10 @@ struct Game {
 // Every library is asked for the game's manifest. The list of apps inside libraryfolders.vdf is not used: it can be out of date.
 std::vector<fs::path> SteamLibraries(const fs::path& steam);
 Game FindGame(const fs::path& steam);
-// A folder the player picked: the game's folder, or its exe, or a folder above it that holds it. Empty dir: no game there.
-Game GameAt(const fs::path& picked);
+Game GameAt(const fs::path& dir);                         // the game in this very folder; empty dir: none
+
+// Starts the game with the mod: only a game that is given `instance` as ST2_DIR has it. As StartProgram.
+std::uint32_t StartGame(const fs::path& exe, const fs::path& instance, void** keep = nullptr);
 
 struct Account { std::uint64_t id = 0; std::string name; };
 // The account that is logged in: `active` (the low half of a SteamID64, from the registry) if Steam knows it, else the latest login.

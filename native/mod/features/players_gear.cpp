@@ -17,6 +17,7 @@
 
 namespace st2 {
 namespace {
+using bodies::SkeletonOf;
 using bodies::Transform;
 using bodies::Usable;
 using players::Drawn;
@@ -25,8 +26,6 @@ struct alignas(16) Link { Guid name; float m[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1
 static_assert(sizeof(Link) == 0x50);
 
 bind::Fn<u8*(void* unused, const Guid* id)> FindObject{"gear", "FindObjectByUUID"};
-bind::Fn<u8*(u64 size)> EngineAlloc{"gear", "EngineAlloc"};
-bind::Fn<void(u8* resource)> InitResource{"gear", "EntityResource_Init"};
 bind::Fn<u8*(u8* resource, const Transform* t, const Guid* id)> CreateEntity{"gear", "Entity_CreateFromResource"};
 bind::Fn<void(u8* e, void* resource, i32 a, u8 b, u8 c)> InitEntity{"gear", "Entity_Initialize"};
 bind::Fn<void*(void* unused, u8* e, i32 a)> AddEntity{"gear", "EntityManager_Add"};
@@ -138,6 +137,14 @@ float HatTop(const Guid& resource) {
     const auto it = name == Names().end() ? tops.end() : tops.find(name->second);
     return it == tops.end() ? 0 : it->second;
 }
+// What a piece hides of a head: bodies::kHat, kFace.
+u8 HeadUse(const Guid& resource) {
+    static const std::set<std::string> hats = {"cap", "santa_hat", "araneae", "rat", "knitted_hat", "rabbit", "ludens_mask"},
+        faces = {"ludens_mask", "amelie_mask", "gold_mask", "yotei_mask", "sunglasses", "goggles", "heartman_glasses", "heart_glasses", "star_glasses", "blind_glasses",
+                 "deadman_glasses", "glasses_a", "glasses_b"};
+    const auto it = Names().find(resource);
+    return it == Names().end() ? 0 : static_cast<u8>((hats.contains(it->second) ? bodies::kHat : 0) | (faces.contains(it->second) ? bodies::kFace : 0));
+}
 std::string NameOf(const Guid& resource, unsigned field) {
     const auto it = Names().find(resource);
     return it != Names().end() ? it->second : field >= kFirstCargo ? "cargo" : "item";
@@ -146,6 +153,8 @@ std::string NameOf(const Guid& resource, unsigned field) {
 constexpr u32 kBodyParts[] = {0x7B7E6305, 0x11783C3E, 0x3B9973B8, 0x4225024C, 0x32BAF632, 0x68D93105, 0x57D3A347, 0x4F151DC6, 0x506236FC, 0x0FE66545,
                               0x353A946A, 0x6ACECBDF, 0x77BF415E, 0x27596D87, 0x4B51236D, 0x1A7A61E0, 0x6EBDA870, 0x2B855E97, 0x3CC45148};
 constexpr u32 kExoskeletonParts = 0x3F;   // the first six
+constexpr u32 kHoodDown = 1 << 8, kHoodUp = 1 << 10, kSamsHood = 1 << 9;
+constexpr u32 kAnyHoodUp = 0x7FFFF & ~(kExoskeletonParts | 1 << 7 | kHoodDown);   // plain, oxygen, otter and camel
 // Colours and levels of the exoskeleton.
 const std::vector<Guid>& SkeletonLooks() {
     static const std::vector<Guid> v = {
@@ -327,11 +336,6 @@ u8* ResourceOf(u8* e) {
 }
 bool Shown(u8* e) { const u64 f = At<u64>(e, 0x98); return Usable(e) && (f >> 1 & 1) && !(f >> 8 & 1); }
 u8* ModelOf(u8* e) { u8* m = At<u8*>(e, 0xC8); return m && At<u8*>(m, 0) == ModelTable.at ? m : nullptr; }
-u8* SkeletonOf(u8* model) {
-    if (u8* whole = At<u8*>(model, 0x2F8)) return whole;     // with the joints its parts bring along
-    u8* resource = At<u8*>(model, 0x30);
-    return resource ? reinterpret_cast<u8* (*)(u8*)>((*reinterpret_cast<void***>(resource))[0x38 / 8])(resource) : nullptr;
-}
 Mat JointPlace(u8* e, i32 joint) {
     Mat o;
     u8* model = ModelOf(e);
@@ -343,15 +347,7 @@ Mat JointPlace(u8* e, i32 joint) {
     for (int i = 0; i < 3; ++i) { std::copy(m + i * 4, m + i * 4 + 3, o.r + i * 3); o.t[i] = m[i * 4 + 3]; }
     return o;
 }
-Guid JointName(u8* e, i32 joint) {
-    u8* model = ModelOf(e);
-    u8* skeleton = model ? SkeletonOf(model) : nullptr;
-    const u8* entry = skeleton ? At<const u8*>(skeleton, 0x40) : nullptr;
-    const u32 n = entry ? At<u32>(skeleton, 0x4C) : 0;
-    for (u32 i = 0; i < n && i < 65536; ++i, entry += 0x18)
-        if (At<u32>(entry, 0x14) && At<i32>(entry, 0x10) == joint) return At<Guid>(entry, 0);
-    return {};
-}
+Guid JointName(u8* e, i32 joint) { return bodies::JointName(ModelOf(e), joint); }
 i32 JointOf(u8* e, const Guid& name) {
     u8* model = ModelOf(e);
     u8* skeleton = model ? SkeletonOf(model) : nullptr;
@@ -531,6 +527,11 @@ public:
         counters["hung"] = hung;
         counters["missing"] = missing;
         counters["from_table"] = load;
+    }
+    static void LikeSam(u8* body) {
+        BodyParts b = BodyOf(g_world.entity);
+        b.known &= ~kExoskeletonParts;                   // that is his own, and stays in sight
+        ShowBody(body, b);
     }
     float TopOf(PlayerId id) const { const auto it = dressed_.find(id); return it == dressed_.end() ? 0 : it->second.top; }
 
@@ -782,7 +783,7 @@ private:
         s.sent = p;
         Publish(f, Encode(p));
     }
-    void ScanBody(u8* sam) {
+    static BodyParts BodyOf(u8* sam) {
         BodyParts b;
         const Parts p = PartsOf(sam);
         for (i32 i = 0; i < p.count; ++i)
@@ -795,6 +796,10 @@ private:
             const auto it = std::find(SkeletonLooks().begin(), SkeletonLooks().end(), look);
             if (it != SkeletonLooks().end()) b.look = static_cast<u8>(it - SkeletonLooks().begin());
         }
+        return b;
+    }
+    void ScanBody(u8* sam) {
+        const BodyParts b = BodyOf(sam);
         Bytes out;
         Writer w(out);
         w.U32(b.known); w.U32(b.shown); w.U8(b.look);
@@ -818,12 +823,14 @@ private:
             if (ShowBody(d.entity, o.body)) b.body_rev = o.rev[0];
             else b.body_next = now + 5000;
         }
+        const bodies::Kind* kind = bodies::FindKind(d.model);
+        const u8 covers = kind ? kind->covers : 0;
         for (unsigned f = 1; f < kFields; ++f) {
             Hung& h = b.hung[f];
             const Piece* p = o.piece[f] ? &*o.piece[f] : nullptr;
             // The table is quicker than the fields and has the last word: put down, given away, delivered or lost is gone from the back at once.
             if (p && table_ && p->net && !Holds(held, p->net)) p = nullptr;
-            if (p && !Wanted(*p, f, away, h.entity != nullptr)) p = nullptr;
+            if (p && (!Wanted(*p, f, away, h.entity != nullptr) || HeadUse(p->resource) & covers)) p = nullptr;
             if (h.rev != o.rev[f] && !h.entity) {
                 if (!p || !p->SameButPlace(h.as)) { h.fails = 0; h.next = 0; h.why = ""; }   // a piece that only moved is no new chance
                 h.rev = o.rev[f];
@@ -1102,21 +1109,8 @@ private:
         if (!plain || TypeOf(plain) != TEntityResource.at) return nullptr;
         // Anew also when the original was unloaded and came back elsewhere. Never freed: the engine may still name the old one.
         why = "no memory";
-        u8* r = EngineAlloc(0xB8);
-        u8** components = reinterpret_cast<u8**>(EngineAlloc(keep.size() * 8));
-        if (!r || !components) return nullptr;
-        std::copy(keep.begin(), keep.end(), components);
-        // As its constructor does, except that it keeps its components while it sleeps and does not fall asleep with its parent.
-        std::memset(r, 0, 0xB8);                         // +0x0C 0: did not come from a file
-        At<u8*>(r, 0) = At<u8*>(plain, 0);
-        At<i32>(r, 0x08) = bodies::kForever;
-        At<Guid>(r, 0x10) = NewId(0x47434F50);
-        At<u8>(r, 0x20) = 6;                             // update rate
-        At<float>(r, 0x24) = 3.402823466e38f;            // updated at any distance
-        At<u8>(r, 0x39) = At<u8>(r, 0x3B) = 1;           // asleep it can be seen; its collision group counts
-        At<i32>(r, 0x48) = At<i32>(r, 0x4C) = static_cast<i32>(keep.size());
-        At<u8**>(r, 0x50) = components;
-        InitResource(r);
+        u8* r = bodies::Describe(plain, NewId(0x47434F50), keep);
+        if (!r) return nullptr;
         c = {std::move(keep), r};
         ++counters["copies"];
         return r;
@@ -1179,12 +1173,15 @@ private:
         }
     }
     // By name: bodies differ. False: the look is not loaded yet.
-    static bool ShowBody(u8* e, const BodyParts& b) {
+    static bool ShowBody(u8* e, BodyParts b) {
         const Parts parts = PartsOf(e);
         u32 has = 0;
         for (i32 i = 0; i < parts.count; ++i)
             for (unsigned k = 0; k < std::size(kBodyParts); ++k)
                 if (parts.names[i] == kBodyParts[k]) has |= 1u << k;
+        // Tomorrow has one hood, up or down. Whatever Sam has on his head, hers is one of the two.
+        if ((has & kHoodUp) && (has & kHoodDown) && !(has & kSamsHood) && (b.known & kHoodDown))
+            b.shown = (b.shown & ~(kHoodUp | kHoodDown)) | (b.shown & kAnyHoodUp ? kHoodUp : kHoodDown);
         bool done = true;
         if ((has & kExoskeletonParts) && b.look < SkeletonLooks().size()) {
             const Guid& look = SkeletonLooks()[b.look];
@@ -1313,4 +1310,6 @@ private:
 }  // namespace
 
 float players::Top(PlayerId id) { return g_gear.TopOf(id); }
+bool players::Covered(const Guid& resource, u8 covers) { return HeadUse(resource) & covers; }
+void players::LikeSam(u8* body) { Gear::LikeSam(body); }
 } // namespace st2

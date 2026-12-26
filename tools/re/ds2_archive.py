@@ -1,6 +1,6 @@
 """Read-only reader for DEATH STRANDING 2's streamed resources (streaming_graph.core + package/*.core).
 
-  python tools/re/ds2_archive.py bodies                 check the bodies the mod uses (UUIDs, skeleton, path); run after a game update
+  python tools/re/ds2_archive.py bodies                 check the characters the mod offers (UUIDs, skeleton, root); run after a game update
   python tools/re/ds2_archive.py group  ID              objects, roots, parents, subgroups, files
   python tools/re/ds2_archive.py root   UUID            which group a root UUID belongs to
   python tools/re/ds2_archive.py types  REGEX           resource types: how many objects, in which groups
@@ -27,12 +27,16 @@ except ImportError:
 
 HUMAN_LAYOUT = 0x449C2F83
 # name: (root group, root UUID, (group, index) of the EntityResource, its UUID)
-BODIES = {
-    "tomorrow_porter": (1132, "30527b0a-d974-1a45-b4ca-85785823abbe", (1132, 1071), "aeec4a27-6e4c-7e48-96f3-f1a4275da35b"),
-    "sam_porter": (2532, "130f2b85-09d9-dc4a-9696-83e765cf4689", (10821, 9), "da8898ed-bc1c-1848-a2f7-d78d16ebc156"),
-    "sam_casual": (699, "09d714b0-7e03-9948-b3fe-6c8e02d19df4", (1046, 13), "8cdbcb45-2985-fe42-86d6-5998c0554d6a"),
-    "fragile": (9721, "b31b142c-c428-4a4e-87f7-a46cd6e6147f", (10832, 7), "63f4eaf1-2704-8244-a625-6861e63f1359"),
-    "porter": (23599, "fa24f251-524e-bf43-bf0d-bebe8245f3b9", (53283, 104), "b2369a61-1dc8-5d47-903c-370b0c4599c2"),
+BODIES = {      # native/mod/features/players_bodies.cpp has the UUIDs; here is where the character lies in this build's archive
+    "sam": (10821, 9), "tomorrow": (1132, 1071), "fragile": (10832, 7), "sam_casual": (2532, 880), "porter": (53283, 104),
+    "sam_home": (8453, 360), "sam_jacket": (3747, 6), "sam_coat": (6745, 619), "sam_bridges": (15951, 0), "tomorrow_dress": (2764, 6),
+    "tomorrow_jacket": (10104, 7), "fragile_suit": (2488, 7), "fragile_coat": (1502, 1320), "fragile_jacket": (11837, 48),
+    "rainy": (10822, 159), "rainy_raincoat": (4585, 6), "rainy_jacket": (10841, 6), "tarman": (5769, 6), "tarman_jacket": (2759, 348),
+    "die_hardman": (1297, 873), "die_hardman_jacket": (2756, 67), "deadman": (898, 6), "deadman_coat": (2404, 256), "heartman": (3741, 8),
+    "heartman_jacket": (2757, 322), "doctor": (9269, 209), "lockne": (2782, 8), "charlie": (9777, 226), "president": (6890, 59),
+    "neil": (5278, 7), "neil_suit": (12466, 151), "lucy": (12465, 119), "amelie": (14558, 637), "higgs": (45, 799),
+    "higgs_armor": (829, 23344), "adventurer": (17211, 8), "pizza_chef": (1050, 5407), "official": (2090, 609),
+    "bridges_guard": (1786, 314), "bandit": (1468, 634), "skeleton": (14033, 6), "ghost_mech": (5432, 7), "ghost_mech_robe": (30, 6),
 }
 
 
@@ -309,7 +313,7 @@ NUM_FMT = {"bool": "<?", "int8": "<b", "uint8": "<B", "int16": "<h", "uint16": "
 RAW = {"HalfFloat": 2, "ucs4": 4, "wchar": 2, "tchar": 2, "uint128": 16, "MaterialType": 2, "AnimationNodeID": 2, "AnimationTagID": 4,
        "AnimationSet": 4, "AnimationStateID": 4, "AnimationEventID": 4, "PhysicsCollisionFilterInfo": 4, "RenderDataPriority": 2, "EntityActionID": 8,
        "LinearGainFloat": 4, "RelativeGainInt": 4, "MusicTime": 8, "ClientID": 4, "RenderEffectFeatureSet": 4, "ProgramSet": 4,
-       "SoundVoicePluginId": 4, "ProgramParameterHandle": 4, "MotionMatchingVecN": 4, "uintptr": 8}
+       "SoundVoicePluginId": 4, "ProgramParameterHandle": 4, "MotionMatchingVecN": 288, "uintptr": 8}
 
 
 class Parser:
@@ -521,19 +525,21 @@ def actor(g, ref):
 
 def bodies(g):
     bad = 0
-    for n, (gid, u, ref, eu) in BODIES.items():
-        err = []; at = g.group_of_root(u)
-        if at != (gid, 0): err.append("root %s is %s" % (u, at))
-        d = actor(g, ref) if g.type_of(ref) == "EntityResource" else {}
-        if d.get("uuid") != eu: err.append("EntityResource UUID is %s" % d.get("uuid"))
-        sk = d.get("skeleton") or (0, 0, "", None)
-        if sk[:2] != (80, HUMAN_LAYOUT): err.append("skeleton %d joints 0x%08x" % sk[:2])
-        p = field_path(g, gid, ref) if not err else []
-        if not err and not p: err.append("no field path")
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../native/mod/features/players_bodies.cpp"), encoding="utf-8") as f:
+        table = re.findall(r'\{"(\w+)", "([0-9a-f-]{36})", "([0-9a-f-]{36})"', f.read())
+    for n, u, eu in table:
+        err = []; ref = BODIES.get(n); near = []
+        if not ref: err.append("not in BODIES")
+        else:
+            near = [x for x in g.near(ref[0]) if x[4] == u]
+            if not near: err.append("root %s does not load group %d" % (u, ref[0]))
+            d = actor(g, ref) if g.type_of(ref) == "EntityResource" else {}
+            if d.get("uuid") != eu: err.append("EntityResource UUID is %s" % d.get("uuid"))
+            sk = d.get("skeleton") or (0, 0, "", None)
+            if sk[:2] != (80, HUMAN_LAYOUT): err.append("skeleton %d joints 0x%08x" % sk[:2])
         bad += bool(err)
-        print("%-16s %s  group %d -> %s  %s parts (%s hidden), %d joints 0x%08x" % (n, "BAD " + "; ".join(err) if err else "ok", gid, ref, d.get("parts"), d.get("hidden"), sk[0], sk[1]))
-        print("    " + " ".join(x[2] for x in p[1:]))
-    return bad
+        print("%-20s %s" % (n, "BAD " + "; ".join(err) if err else "ok  %d/%d, %s parts (%s hidden), %.0f MB with all it pulls in" % (*ref, d.get("parts"), d.get("hidden"), near[0][0])))
+    return bad if table else 1
 
 
 def _actors(gid, _g=[]):

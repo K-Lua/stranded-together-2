@@ -79,7 +79,7 @@ class Phantoms:
 
     def __init__(self, n):
         self.n = n
-        exe = os.path.join(ROOT, "build", "tests", "Release", "st2_phantoms.exe")
+        exe = os.path.join(ROOT, os.environ.get("BUILD", "build"), "tests", "Release", "st2_phantoms.exe")   # as old as the mod in the games: another version is turned away
         self.p = subprocess.Popen([exe, os.path.join(run_dir(), "g1", "st2.ini"), str(n)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) if n else None
 
     def ask(self, line):
@@ -671,6 +671,12 @@ def step_fight():
     def standing():
         n = {g: enemies_near(g) for g in G}
         return [i for i in n[G[0]] if all(i in n[g] and n[g][i]["defeat"] == -1 for g in G)]
+    # The game itself never brings the dead of a camp back while one plays on, so an earlier fight leaves an empty camp: a mission's revival fills it.
+    camps = {x["camp"] for x in enemies_near("host").values() if x["defeat"] != -1 and "camp" in x}
+    if len(standing()) < 2 * len(G) and camps:
+        for c in camps:
+            expect(ask("host", "enemies revive %s" % c)["ok"], "the camp %s was not revived" % c)
+        say("the camp was empty and is revived")
     ids = until(lambda: len(standing()) >= 2 * len(G) and standing(), 40)
     if not expect(ids, "too few enemies stand at the camp: %d" % len(standing())):
         return
@@ -781,11 +787,22 @@ STEPS = collections.OrderedDict((n[5:], f) for n, f in list(globals().items()) i
 ORDER = ["walk", "cargo", "phantoms", "orders", "buildings", "vehicles", "fight", "deaths", "reload", "leave", "cargo", "crash", "fight", "buildings", "vehicles", "phantoms", "leave", "walk"]
 
 
-def start(players):
-    """A run of its own, up to the point where all stand in the world."""
+def start(players, slow=None):
+    """A run of its own, up to the point where all stand in the world. slow: Mbit/s, ping in ms and loss in percent between the host and the others."""
     global T0
+    scenario = "explore%d" % players
+    if slow:
+        from slowline import SlowLine
+        with open(os.path.join(ROOT, "testenv", "scenarios", scenario + ".json"), encoding="utf-8") as f:
+            s = json.load(f)
+        for g in s["games"][1:]:
+            g["set"].setdefault("session", {})["host"] = "127.0.0.1:27021"
+        scenario = os.path.join(ROOT, "build", "slowline.json").replace("\\", "/")
+        with open(scenario, "w", encoding="utf-8") as f:
+            json.dump(s, f, indent=1)
+        SlowLine(27021, 27020, *slow, out=open(os.path.join(ROOT, "build", "slowline.txt"), "w", encoding="utf-8")).start()
     sh = os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Git", "bin", "bash.exe")
-    if subprocess.run([sh, os.path.join(ROOT, "tools", "live2.sh"), "explore%d" % players]).returncode:
+    if subprocess.run([sh, os.path.join(ROOT, "tools", "live2.sh"), scenario]).returncode:
         sys.exit("the run did not start")
     T0 = time.time()
 
@@ -798,9 +815,10 @@ def main():
     a.add_argument("--only")
     a.add_argument("--minutes", type=float, default=0)
     a.add_argument("--phantoms", type=int, default=0)
+    a.add_argument("--slow", type=lambda v: [float(x) for x in v.split(",")], help="Mbit/s,ping in ms,loss in percent: a slow line (tools/slowline.py; its numbers: build/slowline.txt)")
     o = a.parse_args()
     if not o.attach:
-        start(o.players)
+        start(o.players, o.slow)
     G.extend(["host"] + ["g%d" % i for i in range(1, o.players)])
     expect(everywhere(in_world, 120), "not everybody is in the world")
     ghosts = Phantoms(o.phantoms)

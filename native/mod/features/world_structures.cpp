@@ -66,10 +66,12 @@ struct Thing {                       // one row of the table, as known here
     bool has_state = false;
     StateWire st;
     Bytes record, rope;
+    Bytes told_rope;                 // host: the course its builder named when he said that he built it
     u64 next_ms = 0;                 // not before: the next attempt to create or remove it
     u8 tries = 0;
     u64 wear_ms = 0;
     bool laid = false;               // a rope whose course in the table may be another than here
+    u64 lay_ms = 0;                  // not before: he laid it himself, and the table is about to say so
     bool comes_back = false;         // taken away here only to be made again
 };
 struct Seen { StateWire st; u64 first_ms = 0, asked_ms = 0, paid_ms = 0, repaired_ms = 0, moved_ms = 0; u8 place[60]{}; bool held = false; };
@@ -390,7 +392,7 @@ private:
         StateWire s;
         if (Load(u.data[kStateField], s) && std::isfinite(s.durability)) { if (s.gone != t.st.gone) t.next_ms = 0; t.st = s; t.has_state = true; }
         if (!u.data[kRecordField].empty() && SaneRecord(u.data[kRecordField], u.data[kRopeField], id)) {
-            if (t.rope != u.data[kRopeField]) t.laid = true;
+            if (t.rope != u.data[kRopeField]) t.laid = true, t.lay_ms = 0;
             t.record = u.data[kRecordField];
             t.rope = u.data[kRopeField];
         }
@@ -477,7 +479,7 @@ private:
                 Make(m, id, t);
             } else {
                 if (t.tries && now > t.next_ms + 600000) t.tries = 0;      // it stood for a long time: should it get lost, it is made again
-                if (t.laid && LayAgain(o, id, t)) continue;
+                if (t.laid && now >= t.lay_ms && LayAgain(o, id, t)) continue;
                 if (session::Guest()) Apply(o, id, t, now);
             }
         }
@@ -486,7 +488,8 @@ private:
     bool LayAgain(u8* o, u32 id, Thing& t) {
         if (Waits(id) || t.record.empty()) return false;
         const Bytes here = ReadRope(o);
-        if (Held(here)) return false;                      // he has it in his hand: what counts is where he lets go
+        const auto s = seen_.find(id);
+        if (Held(here) || (s != seen_.end() && s->second.held)) return false;      // he has it in his hand, or let go just now: what counts is where he lets go
         t.laid = false;
         if (SameCourse(here, t.rope)) return false;
         t.comes_back = true;                               // one with an entity goes by a message, after this call
@@ -560,7 +563,7 @@ private:
             const Open& o = open_.front();
             if (o.what == kPaid) seen_[o.id].paid_ms = now;
             else if (o.what == kRepaired) seen_[o.id].repaired_ms = now;
-            else if (const auto row = table_.find(o.id); row != table_.end()) row->second.next_ms = now + 10000;
+            else if (const auto row = table_.find(o.id); row != table_.end()) (o.what == kLaid ? row->second.lay_ms : row->second.next_ms) = now + 10000;
         }
     }
     void Local(const Note1& n, u64 now) {
@@ -624,12 +627,18 @@ private:
         if (what == kBuilt) {
             const Bytes rec = r.Blob(kRecord), rope = r.Blob(kRope);
             if (!r.done() || !SaneRecord(rec, rope, id) || RangeOf(id) == 0) { ++counters["bad_request"]; return; }
-            if (table_.contains(id)) { Write(id, table_[id]); return; }
+            if (const auto row = table_.find(id); row != table_.end()) {
+                // Said again, for he has not seen the row yet. Meanwhile he may have laid his rope elsewhere.
+                Thing& t = row->second;
+                if (rec[0] == kRopeCat && t.st.category == kRopeCat && t.st.creator == from && !t.st.gone && t.told_rope != rope) { t.told_rope = t.rope = rope; t.laid = true; ++counters["laid_by_guests"]; }
+                Write(id, t);
+                return;
+            }
             u8* here = FindById(m, id);                        // it came with the save: a row all the same, or the guest asks forever
             if (here && CatOf(here) != rec[0]) { ++counters["bad_request"]; return; }
             Thing& t = Row(id);
             t.record = rec;
-            t.rope = rope;
+            t.rope = t.told_rope = rope;
             t.st.level = rec[1];
             t.st.category = rec[0];
             t.st.creator = from;
@@ -650,8 +659,13 @@ private:
         }
         if (what == kLaid) {
             const Bytes rope = r.Blob(kRope);
+            // It may be away here for a moment, to be made again with the course before this one: the row knows it then.
             u8* here = FindById(m, id);
-            if (!r.done() || !SaneRope(rope) || Held(rope) || !here || CatOf(here) != kRopeCat) { ++counters["bad_request"]; return; }
+            const auto row = table_.find(id);
+            if (!r.done() || !SaneRope(rope) || Held(rope) || (here ? CatOf(here) != kRopeCat : row == table_.end() || row->second.record.empty() || row->second.st.category != kRopeCat)) {
+                ++counters["bad_request"];
+                return;
+            }
             if (Lay(here, id, rope)) { table_[id].laid = true; ++counters["laid_by_guests"]; }
             return;
         }
@@ -687,14 +701,17 @@ private:
         for (u8* o : Objects(m, cursor_, chunk)) if (!At<u8>(o, 0x3CC) && CatOf(o) != kShell) session::Host() ? LookHost(o, now) : LookGuest(o, now);
         cursor_ += chunk;
     }
-    // Host: another course for a rope that is known, or that came with the save and has no row or record yet.
+    // Host: another course for a rope that is known, or that came with the save and has no row or record yet. o: nullptr while it is away here.
     bool Lay(u8* o, u32 id, const Bytes& rope) {
         const auto row = table_.find(id);
         if (row != table_.end() && row->second.st.gone) return false;
         Bytes rec, old;
-        if ((row == table_.end() || row->second.record.empty()) && (!ReadRecord(o, rec, old) || !SaneRecord(rec, rope, id))) return false;
+        if ((row == table_.end() || row->second.record.empty()) && (!o || !ReadRecord(o, rec, old) || !SaneRecord(rec, rope, id))) return false;
         Thing& t = Row(id);
-        if (!rec.empty()) { const u8 creator = t.has_state ? t.st.creator : StateWire{}.creator; t.record = rec; t.st = ReadState(o); t.st.creator = creator; }
+        // The table does not say whose the save's ropes are, but the object here does: this player's own is made again as his own.
+        const u8 creator = CreatorOf(t.has_state ? t.st.creator : kNobody, o && NetOf(o) == 1, session::Self());
+        if (!rec.empty()) { t.record = rec; t.st = ReadState(o); }
+        t.st.creator = creator;
         t.rope = rope;
         Write(id, t);
         return true;
@@ -713,7 +730,7 @@ private:
     // Built, and at rest: a ladder put down by hand stands upright first and falls over. A copy taken on the way would keep that slant.
     // A rope has its course and length only once its builder lets go of the end; he may walk and climb with it as long as he likes.
     static bool Finished(u8* o, Seen& s, u64 now) {
-        if (CatOf(o) == kRopeCat && Held(ReadRope(o))) { s.first_ms = s.moved_ms = now; return false; }
+        if (CatOf(o) == kRopeCat && Held(ReadRope(o))) { s.first_ms = s.moved_ms = now; s.held = true; return false; }
         if (!s.moved_ms || std::memcmp(s.place, o + 0xF0, sizeof s.place)) { std::memcpy(s.place, o + 0xF0, sizeof s.place); s.moved_ms = now; }
         return (!At<u8>(o, 0x3B7) && now - s.moved_ms >= 1000) || now - s.first_ms > 15000;
     }
@@ -745,6 +762,7 @@ private:
             if (!ReadRecord(o, t.record, t.rope) || !SaneRecord(t.record, t.rope, id)) { if (!s.asked_ms) { s.asked_ms = now; ++counters["cannot_copy"]; } return; }
             t.st = cur;
             t.st.creator = kHost;
+            s.held = false;
             Write(id, Row(id) = std::move(t));
             ++counters["built_here"];
             return;
@@ -768,6 +786,7 @@ private:
             s.asked_ms = now;
             Bytes rec, rope;
             if (!ReadRecord(o, rec, rope) || !SaneRecord(rec, rope, id)) { ++counters["cannot_copy"]; return; }
+            s.held = false;                                               // taken up again before the row is here: told as a new course then
             Say(kBuilt, id, [&](Writer& w) { w.Blob(rec); w.Blob(rope); });
             ++counters["built_told"];
         } else {

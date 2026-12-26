@@ -2,7 +2,7 @@
 # Two games, up to the point where all stand in the world:  FEATURES="presence;..." tools/live2.sh [explore3: three games]     then tools/ask.py -g host|g1|g2
 cd "$(dirname "$0")/.." || exit 1
 out=$(tools/build.sh st2 st2_phantoms) || { echo "$out" | tail -20; exit 1; }     # never test the old build by mistake
-(build/tools/st2-testenv.exe run "${1:-explore2}" > build/live2.txt 2>&1 &)
+(build/tools/st2-testenv.exe run "${1:-explore2}" --bin "${BUILD:-build}/Release" > build/live2.txt 2>&1 &)
 last=g1; [ "$1" = explore3 ] && last=g2
 for i in $(seq 80); do
   python tools/ask.py -g "$last" status 2>/dev/null | grep -q '"take": "done"' && break

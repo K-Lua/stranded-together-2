@@ -6,6 +6,8 @@
 // Commands on stdin, one JSON line each back, <n> is the phantom, ids in hex:
 //   status | stand <0|1> (all stay where they are: their bodies are solid) | leave <n> | crash <n> | join <n> | take <n> <piece> | drop <n> <piece>
 //   start <n> <order> | cancel <n> <order> | pay <n> <building> <its category> <crystals> | seat <n> <vehicle> (drives in a circle) | left <n> <vehicle>
+//   watch <n> <status> (of the scene that is on now: 10 waits, 20 watches, 21 watches and wants to skip, 30 is through, 40 cannot see it)
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -92,6 +94,14 @@ public:
         a.category = category;
         a.amount[1] = crystals;
         return Tell(kEvStructure, a);
+    }
+    bool Watch(u8 status, u8 skip) {      // laid out as WatchWire and SceneWire in campaign_scenes.hpp: the scene's number comes first in both
+        const Object* o = node_ ? node_->replica().Find(MakeKey(kScene, 0)) : nullptr;
+        if (!o || o->at(0).size() < 4) return false;
+        u8 w[6] = {0, 0, 0, 0, status, skip};
+        std::memcpy(w, o->at(0).data(), 4);
+        const ObjKey mine = MakeKey(kScene, MadeId(node_->self(), 0));
+        return node_->replica().Create(mine) && node_->replica().Set(mine, 0, w, sizeof w);
     }
     bool Seat(u64 key, bool on) {
         ride_ = on ? key : 0;
@@ -192,7 +202,7 @@ private:
             std::vector<Bytes> data;
             for (const Field& f : o->fields) data.push_back(f.data);
             if (type == kPresence) std::memcpy(data[0].data(), &at_, sizeof at_);
-            if (type == kLook) { const std::string_view model = n_ % 2 ? "tomorrow" : "sam"; data[0].assign(model.begin(), model.end()); }
+            if (type == kLook) { const std::string_view model = std::array{"sam", "tomorrow", "fragile_coat", "higgs"}[static_cast<std::size_t>(n_) % 4]; data[0].assign(model.begin(), model.end()); }
             if (type == kBody && data[0].size() > 19) {      // time, area, flags, then the place in millimetres
                 for (int i = 0; i < 2; ++i) {
                     i32 mm;
@@ -224,7 +234,7 @@ int main(int argc, char** argv) {
     for (std::string l; std::getline(f, l);) if (const auto at = l.find('='); at != l.npos) ini[l.substr(0, at)] = l.substr(at + 1, l.find('\r') - at - 1);
     NodeConfig c;
     c.secret = ini["secret"];
-    c.build = "0.1.0";
+    c.build = ST2_VERSION;
     c.host_addr = UdpTransport::Parse(ini["host"]);
     if (c.secret.empty() || !c.host_addr) return std::printf("no session in %s\n", argv[1]), 2;
     std::vector<std::unique_ptr<Phantom>> all;
@@ -264,6 +274,7 @@ int main(int argc, char** argv) {
                 else if (what == "take" || what == "drop") ok = p.Cargo(key, what == "take");
                 else if (what == "start" || what == "cancel") ok = p.Order(key, what == "start" ? 1 : 3);
                 else if (what == "pay") ok = p.Pay(static_cast<u32>(key), static_cast<u8>(category), crystals);
+                else if (what == "watch") ok = p.Watch(static_cast<u8>(key >> 4), key & 1);
                 else if (what == "seat" || what == "left") ok = p.Seat(key, what == "seat");
                 else ok = false;
             }

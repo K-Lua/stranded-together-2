@@ -1,0 +1,2 @@
+#include "../resources/resource.h"
+IDR_LOGO RCDATA "../resources/logo.png"

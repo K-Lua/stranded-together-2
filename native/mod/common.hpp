@@ -12,8 +12,6 @@
 
 #include "../core/bytes.hpp"
 
-#define ST2_VERSION "0.1.0"
-
 namespace st2 {
 
 // ---- text and log
@@ -48,6 +46,8 @@ struct Settings {
     bool hidden = false, mute = false, low = false, pad = false;
     int width = 1280, height = 720, fps = 0;
     std::string pipe, shots;
+    // [local]
+    std::string window, input = "host";   // window: left, right; empty = no local test
     std::map<std::string, std::string> all;  // "section.key", for features and experiments
     bool on(const char* key, bool def) const;
 };

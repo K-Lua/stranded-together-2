@@ -49,7 +49,7 @@ Json Surroundings() {
     QueryInformationJobObject(nullptr, JobObjectBasicUIRestrictions, &ui, sizeof(ui), nullptr);
     Json j = Json::Object();
     j.set("desktop", Utf8(desktop)).set("args", Utf8(GetCommandLineW())).set("cwd_is_game_folder", fs::path(cwd) == fs::path(exe).parent_path())
-        .set("winhttp", ReadText(fs::path(exe).parent_path() / "winhttp.dll").value_or("")).set("dll", ReadText(Wide(Env(L"ST2_DLL"))).value_or(""))
+        .set("winhttp", ReadText(fs::path(exe).parent_path() / "winhttp.dll").value_or(""))
         .set("app", Env(L"SteamAppId") + "/" + Env(L"SteamGameId")).set("below_normal", GetPriorityClass(GetCurrentProcess()) == BELOW_NORMAL_PRIORITY_CLASS)
         .set("cpus_left_free", __popcnt64(all) - __popcnt64(mine)).set("ui_limits", ui.UIRestrictionsClass);
     return j;

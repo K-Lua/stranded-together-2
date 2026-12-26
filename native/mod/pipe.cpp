@@ -113,7 +113,8 @@ std::string Run(const std::string& line) {
     if (c == "start") {
         if (a.size() >= 2 && a[1] == "continue") title::Start("continue");
         else if (a.size() >= 4 && a[1] == "slot") title::Start("slot:" + a[2] + ":" + a[3]);
-        else return Feature::Fail("start continue | start slot <type> <n>");
+        else if (a.size() >= 2 && a[1] == "title") return title::Return() ? Feature::Ok() : Feature::Fail("not possible in this game version");
+        else return Feature::Fail("start continue | start slot <type> <n> | start title");
         return Feature::Ok();
     }
     if (c == "save") {

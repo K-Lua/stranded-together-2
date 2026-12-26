@@ -22,6 +22,9 @@ bind::Fn<int(u8* mgr, const double* pos)> RegionAt{"weather", "Weather_RegionAt"
 bind::Fn<float(u8* mgr, const double* pos)> ValueAt{"weather", "Weather_ValueAt"};
 bind::Fn<void(u8* time, float seconds)> TimeAdvance{"weather", "Time_Advance"};
 bind::Fn<void(u8* time, float hour, float seconds)> TimeSet{"weather", "Time_Set"};
+bind::Fn<void(u8* event, float dt)> SceneTimeStart{"weather", "TimeEvent_Start"};
+bind::Fn<void(u8* event, u32 how, float dt)> SceneTimeEnd{"weather", "TimeEvent_End"};
+bind::Fn<void(u8* event)> SceneTimeLapse{"weather", "TimeEvent_Lapse"};
 bind::Fn<u64(u8* quake, const Guid* resource, u8 flag)> QuakeStart{"weather", "Earthquake_Start"};
 bind::Fn<void(const Guid* resource, u8 flag)> QuakeScript{"weather", "Earthquake_ScriptStart"};
 
@@ -79,6 +82,8 @@ bool Sane(const HeadWire& h) { return std::isfinite(h.clock.v) && std::isfinite(
 
 // ---- the detours
 std::atomic<bool> g_follow_time{false};    // a guest's own game no longer moves its clock
+std::atomic<bool> g_scene_hour{false};     // a scene has set the clock, and plays: its hour is this game's own, also what the story's scripts make of it meanwhile
+std::atomic<u64> g_scene_ms{0};            // when one last did
 std::atomic<int> g_quake_mode{0};          // 0 leave alone, 1 tell the others, 2 only the one who decides for this area may start one
 thread_local bool g_replay = false;
 std::mutex g_quake_mutex;
@@ -86,7 +91,16 @@ std::vector<QuakeWire> g_quakes;
 void (*o_advance)(u8*, float) = nullptr;
 u64 (*o_quake)(u8*, const Guid*, u8) = nullptr;
 
-void OnAdvance(u8* t, float seconds) { if (!g_follow_time) o_advance(t, seconds); }
+void (*o_scene_start)(u8*, float) = nullptr;
+void (*o_scene_end)(u8*, u32, float) = nullptr;
+void (*o_scene_lapse)(u8*) = nullptr;
+
+// The game's callers know that its function leaves most registers alone, and use rcx, r10 and r11 after the call: nothing but these two looks here.
+void OnAdvance(u8* t, float seconds) { if (!g_follow_time || g_scene_hour) o_advance(t, seconds); }
+void ByScene() { g_scene_ms = NowMs(); g_scene_hour = true; }
+void OnSceneStart(u8* e, float dt) { ByScene(); o_scene_start(e, dt); }
+void OnSceneEnd(u8* e, u32 how, float dt) { ByScene(); o_scene_end(e, how, dt); }
+void OnSceneLapse(u8* e) { ByScene(); o_scene_lapse(e); }
 u64 OnQuake(u8* q, const Guid* id, u8 flag) {
     const int mode = g_quake_mode;
     const Guid g = *id;
@@ -113,8 +127,10 @@ public:
     void Setup() override {
         hook::Install(TimeAdvance, &OnAdvance, &o_advance);
         hook::Install(QuakeStart, &OnQuake, &o_quake);
+        const bool scenes = hook::Install(SceneTimeStart, &OnSceneStart, &o_scene_start) & hook::Install(SceneTimeEnd, &OnSceneEnd, &o_scene_end) &
+                            hook::Install(SceneTimeLapse, &OnSceneLapse, &o_scene_lapse);
         if (!o_advance) o_advance = TimeAdvance.ptr();
-        if (!o_quake) state = FeatureState::degraded;
+        if (!o_quake || !scenes) state = FeatureState::degraded;
     }
     void SessionStart() override {
         session::Create(MakeKey(kWeather, MadeId(session::Self(), 0)));
@@ -139,7 +155,7 @@ public:
             g_quake_mode = Decider() == session::Self() ? 1 : 2;
         }
         if (!acting) { following_ = false; return; }
-        if (g_follow_time) FollowTime();
+        if (g_follow_time && !SceneHour()) FollowTime();
         FollowWeather();
         serial_ = g_world.serial;
     }
@@ -167,7 +183,9 @@ public:
         if (session::Host()) {
             const ObjKey key = MakeKey(kWeather, kTimeId);
             session::Create(key);
-            if (u8* tm = Time(); tm && hours_.Sample(Hours(tm), t, 0.01, 1)) { session::Put(key, 0, hours_.wire); ++counters["time_sent"]; }
+            // The hour of a scene is only for who watches it, and their games set it themselves. For the others the sun stands meanwhile.
+            if (SceneHour()) { if (hours_.Stop(t)) session::Put(key, 0, hours_.wire); }
+            else if (u8* tm = Time(); tm && hours_.Sample(Hours(tm), t, 0.01, 1)) { session::Put(key, 0, hours_.wire); ++counters["time_sent"]; }
         }
         // A layer that changed hands with the load that brought us here is ours only after that player's last word was applied.
         if (layer < 0 || !session::Mine(MakeKey(kWeather, static_cast<u64>(layer)))) { clock_.Reset(); return; }
@@ -226,6 +244,11 @@ public:
 
 private:
     static u8* Time() { return GameModule && *GameModule ? At<u8*>(*GameModule, 0x58) : nullptr; }
+    // A scene has set the clock, and plays. The scene bit can come a moment after its first event.
+    static bool SceneHour() {
+        if (g_scene_hour && !g_world.bit(6) && NowMs() - g_scene_ms > 1000) g_scene_hour = false;
+        return g_scene_hour;
+    }
     static double Hours(u8* t) { return At<i32>(t, 0x28) * 24.0 + At<float>(t, 0x20); }
     // Whose earthquakes count in this player's area: the lowest number there, so the host wherever he is.
     static PlayerId Decider() {
@@ -399,7 +422,7 @@ private:
         j.Int("layer", layer).Int("rolled_by", has && u.owner != kNobody ? u.owner : -1).Bool("mine", mine).Bool("following", following_);
         j.Num("clock", static_cast<double>(At<float>(m, 0x68C8)), 1).Num("clock_error", clock_error_, 2).Num("slot_start", At<float>(m, 0x68CC), 0).Num("next_roll", At<float>(m, 0x68D0), 0);
         j.Int("region", RegionAt(m, g_world.pos)).Num("value_here", ValueAt(m, g_world.pos), 3).Raw("hash", Hex(LocalHash(m, layer)));
-        j.Int("day", At<i32>(t, 0x28)).Num("hour", At<float>(t, 0x20), 3).Num("time_error_h", time_error_, 4).Bool("time_held", At<u8>(t, 0x7C) || At<u8>(t, 0x39)).Bool("time_follows", g_follow_time);
+        j.Int("day", At<i32>(t, 0x28)).Num("hour", At<float>(t, 0x20), 3).Num("time_error_h", time_error_, 4).Bool("time_held", At<u8>(t, 0x7C) || At<u8>(t, 0x39)).Bool("time_follows", g_follow_time).Bool("scene_hour", SceneHour());
         j.Num("time_rate_h_per_s", session::Host() ? hours_.wire.rate : time_.rate, 5);
         return j.Fields();
     }

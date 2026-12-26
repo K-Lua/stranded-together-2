@@ -107,4 +107,14 @@ static void OnAVehicle() {
     CHECK(within(0, 0) && within(3, 1) && within(-3, -1) && !within(0, 2.5) && !within(5, 0));
 }
 
-int main() { Areas(); ComingBack(); TwoAtOnce(); Structures(); OnAVehicle(); std::printf("ok\n"); }
+static void Hits() {
+    CHECK(Counts(true, 0) && !Counts(true, 100));              // an enemy's vehicle hits, and does not push
+    CHECK(!Counts(false, 0) && !Counts(false, 100));           // a friend's does neither
+}
+static void Creators() {
+    CHECK_EQ(CreatorOf(kNobody, true, 0), 0);                  // the host's own, from his save
+    CHECK_EQ(CreatorOf(kNobody, false, 0), kNobody);           // somebody else's, from his save
+    CHECK_EQ(CreatorOf(3, true, 0), 3);
+    CHECK_EQ(CreatorOf(0, false, 0), 0);                       // the host's, while his copy is away
+}
+int main() { Creators(); Hits(); Areas(); ComingBack(); TwoAtOnce(); Structures(); OnAVehicle(); std::printf("ok\n"); }

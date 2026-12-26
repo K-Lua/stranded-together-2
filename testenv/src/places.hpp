@@ -10,7 +10,7 @@ inline constexpr wchar_t kGameFolder[] = L"DEATH STRANDING 2 - ON THE BEACH";
 
 struct Places {
     fs::path root;                     // the repository
-    fs::path dll, proxy;               // st2.dll and winhttp.dll to test
+    fs::path dll;                      // winhttp.dll to test: the whole mod
     fs::path game_dir;
     std::wstring exe = L"DS2.exe";
     fs::path documents;                // the user's Documents

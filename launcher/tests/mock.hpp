@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-#include "app.hpp"
+#include "../ui/app.hpp"
 
 namespace st2::ui {
 

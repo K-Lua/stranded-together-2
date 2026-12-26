@@ -355,6 +355,10 @@ std::size_t Node::BulkLeft(PlayerId to) const {
     auto it = peers_.find(to);
     return it == peers_.end() || !it->second.link ? 0 : it->second.link->queued_bytes(Chan::bulk);
 }
+int Node::BulkArriving() const {
+    auto it = peers_.find(kHost);
+    return it == peers_.end() || !it->second.link ? -1 : it->second.link->arriving(Chan::bulk);
+}
 double Node::SessionMs(u64 now_ms) const {
     if (config_.host) return static_cast<double>(now_ms);
     auto it = peers_.find(kHost);
@@ -408,6 +412,7 @@ void Node::Tick(u64 now_ms) {
             const char* why = l.failed() ? "too much was waiting to be sent" : l.peer_closed() ? "the host closed it"
                               : l.TimedOut(now_ms) ? "nothing heard for 10 s" : gone ? "the host started another session" : nullptr;
             if (why) {
+                closed_ = l.peer_closed();
                 Lose(it->second, why, now_ms);
                 state_ = State::joining;
                 joining_since_ms_ = now_ms;

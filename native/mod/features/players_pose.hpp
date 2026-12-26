@@ -62,6 +62,22 @@ struct Pose {
     u8 hands = 0;                            // which of them are not at rest: only those are sent
 };
 
+// Sam's pose on another body. Copied as it is, it leaves shorter legs in the ground and longer arms beside what they hold: the feet go
+// where Sam's feet are and the hands to what Sam has in his hands, whatever the length of the limbs in between.
+class Fit {
+public:
+    Fit(const Joint* sam, const Joint* body);              // the rest poses of both
+    void Apply(const Pose& p, Joint* out) const;           // all joints but the root
+    bool Same() const { return same_; }                    // nothing to fit
+private:
+    struct Limb { int upper; Vec hinge; float a, b, sam; Vec up; };   // its first joint, the axis it bends about, its lengths, Sam's length, foot: which way is up
+    static void Bend(const Limb& l, const Vec& to, float weight, const Quat& hand, std::array<Joint, kJoints>& at, Joint* out);
+    std::array<Joint, kJoints> sam_, body_;
+    std::array<Limb, 4> limbs_;                            // arms, legs
+    float sole_ = 0;                                       // how much higher than Sam's this ankle is
+    bool same_ = true;
+};
+
 // 48 bits per rotation: the largest part is left out and found again from the length.
 void Pack(const Quat& q, u8 out[6]);
 Quat Unpack(const u8 in[6]);

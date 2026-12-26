@@ -1,5 +1,5 @@
 #include "transfer.hpp"
-#include "session_save.hpp"
+#include "session_file.hpp"
 #include "title.hpp"
 #include "transfer_rules.hpp"
 
@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <thread>
 
 #include "hook.hpp"
@@ -20,9 +21,10 @@ namespace st2::transfer {
 namespace {
 
 using i8 = signed char;
+namespace fs = std::filesystem;
 constexpr std::size_t kSgs = 0x298, kBuffer = 0x1000000, kHead = 0x200;
 constexpr i8 kMemory = -2;
-constexpr u8 kCheckpoint = 8, kContinue = 2;
+constexpr u8 kCheckpoint = 8, kRetry = 16, kContinue = 2, kBlank = 5, kForTitle = 4;     // types, reasons, a sub reason
 
 #pragma pack(push, 1)
 struct BlobHead { u32 magic = 0x32545357, serial = 0, raw = 0; u64 world = 0; u8 md5[16]{}; u8 difficulty = 0xFF; };
@@ -43,6 +45,9 @@ bind::Var<char> EmptyString{"transfer", "EmptyStringText"};
 struct SaveOptions { u64 passed[4]{}; u8 more[8]{}; };
 bind::Fn<void(void* unused, u64* reasons, const SaveOptions* o)> SaveRefusal{"transfer", "SaveCoordinator_RefusalMask"};   // one bit per EDSUnsaveReason; only looks
 
+bind::Var<u32> SaveCount{"transfer", "g_SlotListCount"};
+bind::Var<u8*> SaveList{"transfer", "g_SlotListEntries"};
+
 decltype(StartSave)::Ptr o_save;
 decltype(RequestLoad)::Ptr o_load;
 decltype(SaveGameExists)::Ptr o_exists;
@@ -50,8 +55,8 @@ bool g_ours = false;                       // the save being started is the mod'
 bool g_hooks = false;
 
 struct Blob { BlobHead head; Bytes packed, raw; };
-struct Keep { int place = -1; u64 session = 0; };          // host: which of the mod's files this session writes, and its number; -1: none yet
-std::shared_ptr<Blob> g_blob;              // host: the newest snapshot; guest: the newest world received
+std::shared_ptr<Blob> g_blob;              // host: the newest copy for guests; guest: the newest world received
+std::shared_ptr<const Bytes> g_pour;       // what goes into the game's buffer as soon as the load that wants it is the next one
 std::mutex g_work_mutex;
 std::shared_ptr<Blob> g_worked;            // what a worker finished
 std::string g_work_error;
@@ -59,7 +64,9 @@ std::atomic<bool> g_working{false};
 
 // host
 enum class Make { idle, wanted, running, packing } g_make = Make::idle;
-u64 g_make_ms = 0, g_blob_ms = 0;
+u64 g_make_ms = 0, g_blob_ms = 0, g_wanted_ms = 0;
+bool g_make_own = false;                   // the snapshot wanted is to be the host's own save as well
+kept::Id g_make_id{};                      // the number the game gave it
 u8 g_last_type = 0, g_last_slot = 0;
 u32 g_serial = 0;
 std::vector<PlayerId> g_waiting;
@@ -74,13 +81,24 @@ struct : Disk {                            // host: what is on the disk
     bool ours = false;                     // the save under way is the mod's own
     u64 world = 0;                         // the world played
     u64 look_ms = 0, held = 0;
-    Keep file;
-    std::shared_ptr<Keep> writing;         // the same for the save under way: the worker chooses the file
-    u64 kept_ms = 0;                       // when it was written last
-    Line line;
-    int type = 0, slot = 0;                // of the save the game began
-    void NewLine() { file = {}; writing.reset(); line = {}; kept_ms = 0; }      // what is played now does not go on from that file
 } g_auto;
+struct Stored { int n = -1; kept::Head head; };            // a state in a file of the mod's
+struct Found { std::atomic<bool> done{false}; Stored in; std::shared_ptr<Blob> blob; };    // written by a worker until `done`
+struct {                                   // host: which state is played, and the mod's own files
+    Played now;
+    kept::Journal game;                    // the saves the game made
+    u64 owner = 0;                         // the account's mark, 0: Steam has not said yet
+    std::shared_ptr<const Bytes> own;      // the mod's last save of what is played: "load the last save" leads there
+    u8 difficulty = 0xFF;                  // with it
+    bool look = false;                     // a load began: which save it is stands in the buffer soon
+    bool hold = false;                     // and it is the last save, which nothing but the buffer holds
+    bool title_save = false;               // there is a save of the game's behind the title menu
+    std::shared_ptr<Stored> writing;       // the worker's answer for the save under way
+    int file = -1;                         // where the last one went
+    u64 file_ms = 0;
+    std::shared_ptr<Found> found;          // in the title: the state of the mod's that is worth more than the game's newest save
+} g_host;
+std::atomic<u64> g_order{0};               // the highest number of a state so far
 // guest
 enum class Take { none, asked, unpacking, have, queued, loading, done } g_take = Take::none;
 const char* const kTake[] = {"none", "asked", "unpacking", "have", "queued", "loading", "done"};
@@ -88,6 +106,8 @@ u64 g_take_ms = 0;
 unsigned g_tries = 0;
 u32 g_epoch = 0;
 u64 g_host_world = 0, g_loaded_world = 0;  // the one the host plays, the one loaded here
+bool g_left = false;                       // back to the menu by this player's own choice
+bool g_sent_back = false;                  // it is the mod that goes there just now
 
 u8* Sgs() { return *game::GameModule + kSgs; }
 u8* Buffer() { return At<u8*>(Sgs(), 0xD8); }
@@ -96,34 +116,59 @@ void Go(Take t) { if (t != g_take) Log("transfer: %s -> %s", kTake[static_cast<i
 u64 NewWorld() { u64 v = 0; BCryptGenRandom(nullptr, reinterpret_cast<u8*>(&v), sizeof v, BCRYPT_USE_SYSTEM_PREFERRED_RNG); return v | 1; }
 void Md5(const u8* p, std::size_t n, u8 out[16]) { BCryptHash(BCRYPT_MD5_ALG_HANDLE, nullptr, 0, const_cast<u8*>(p), static_cast<ULONG>(n), out, 16); }
 
-// The mod's own saves of the host's sessions (session_save.hpp).
-std::wstring KeptPath(int n) { return Dir() + L"\\" + kept::kFolder + L"\\" + kept::kNames[n]; }
-bool ReadKept(int n, kept::Head& head, Bytes& data) {
-    FILE* f = _wfopen(KeptPath(n).c_str(), L"rb");
-    if (!f) return false;
-    _fseeki64(f, 0, SEEK_END);
-    const i64 size = _ftelli64(f);
-    _fseeki64(f, 0, SEEK_SET);
-    bool ok = std::fread(&head, sizeof head, 1, f) == 1 && kept::Good(head, static_cast<u64>(size)) && head.bytes < 2 * kBuffer;
-    if (ok) { data.resize(static_cast<std::size_t>(head.bytes)); ok = std::fread(data.data(), 1, data.size(), f) == data.size(); }
-    std::fclose(f);
-    if (!ok) head = kept::Head{};
-    return ok;
+u64 NextOrder() {
+    u64 last = g_order, next = 0;
+    do next = std::max(last + 1, UnixMs()); while (!g_order.compare_exchange_weak(last, next));
+    return next;
 }
-// All of it to another name, down to the disk, and only then into the place of the old one: whatever ends in between, a whole save is there.
-bool WriteKept(const Keep& k, const Blob& b) {
-    CreateDirectoryW((Dir() + L"\\" + kept::kFolder).c_str(), nullptr);
-    const std::wstring path = KeptPath(k.place), tmp = path + L".tmp";
-    const HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return false;
-    kept::Head head;
-    head.session = k.session;
-    head.unix_ms = static_cast<i64>(UnixMs());
-    head.bytes = sizeof b.head + b.packed.size();
-    const auto put = [f](const void* p, std::size_t n) { DWORD done = 0; return WriteFile(f, p, static_cast<DWORD>(n), &done, nullptr) && done == n; };
-    const bool ok = put(&head, sizeof head) && put(&b.head, sizeof b.head) && put(b.packed.data(), b.packed.size()) && FlushFileBuffers(f);
-    CloseHandle(f);
-    return ok && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+void SeenOrder(u64 v) { u64 last = g_order; while (last < v && !g_order.compare_exchange_weak(last, v)) {} }
+
+fs::path SavesFolder() { return fs::path(Dir()) / kept::kFolder; }
+// Whose files these are. Steam answers once the game has started it.
+u64 Owner() {
+    if (g_host.owner) return g_host.owner;
+    const HMODULE steam = GetModuleHandleW(L"steam_api64.dll");
+    const auto user = steam ? reinterpret_cast<void* (*)()>(GetProcAddress(steam, "SteamAPI_SteamUser_v023")) : nullptr;
+    const auto id = steam ? reinterpret_cast<u64 (*)(void*)>(GetProcAddress(steam, "SteamAPI_ISteamUser_GetSteamID")) : nullptr;
+    void* who = user && id ? user() : nullptr;
+    if (!who || !(g_host.owner = kept::Owner(id(who)))) return 0;
+    const kept::Journal old = kept::ReadJournal(SavesFolder(), g_host.owner);
+    SeenOrder(old.Highest());
+    g_host.game = old;
+    return g_host.owner;
+}
+// On a thread of its own: only the newest text counts, whoever comes first.
+void KeepJournal() {
+    static std::mutex m;
+    static kept::Journal newest;
+    { std::lock_guard l(m); newest = g_host.game; }
+    if (g_host.owner) std::thread([owner = g_host.owner] { std::lock_guard l(m); kept::WriteJournal(SavesFolder(), owner, newest); }).detach();
+}
+
+// ---- the game's list of saves and loads under way
+template <class F> u8* Entry(F&& wanted) {
+    const u8* sgs = Sgs();
+    u8** all = At<u8**>(sgs, 0xB0);
+    for (u32 i = 0, n = At<u32>(sgs, 0xA8); all && i < n && i < 64; ++i) if (all[i] && wanted(At<i32>(all[i], 0x10), At<i8>(all[i], 0x19))) return all[i];
+    return nullptr;
+}
+u8* LoadEntry() { return Entry([](i32 state, i8) { return state >= 5 && state < 0x14; }); }
+kept::Id IdIn(const u8* buffer, std::size_t at = 0x148) { kept::Id id; std::memcpy(id.data(), buffer + at, id.size()); return id; }
+u32 PlaySeconds() { const double s = At<double>(*game::GameModule, 0x160); return s > 0 && s < 4e7 ? static_cast<u32>(s) : 0; }
+
+// A load from the memory slot takes what is in the buffer when its turn comes. Before that a save may still be on its way to a file from
+// the same buffer: written over then, the player's own file would be spoiled.
+void Pour() {
+    if (!g_pour) return;
+    const u8* sgs = Sgs();
+    const u8* load = LoadEntry();
+    if (load && (*At<u8**>(sgs, 0xB0) != load || At<void*>(sgs, 0xD0) || At<u32>(sgs, 0xC0))) return;
+    if (load && At<i32>(load, 0x10) == 5) {
+        u8* to = Buffer();
+        std::memcpy(to, g_pour->data(), g_pour->size());
+        std::memset(to + g_pour->size(), 0, std::min<std::size_t>(kHead, kBuffer - g_pour->size()));
+    } else LogError("transfer: the load went on without the session's world");
+    g_pour.reset();
 }
 
 void OnSave(u8* sgs, u8 type, i8 slot, u32 a, char b, void* title, u64* id, void* c, char mode, void* req) {
@@ -141,32 +186,52 @@ void OnSave(u8* sgs, u8 type, i8 slot, u32 a, char b, void* title, u64* id, void
     const u8* r = static_cast<const u8*>(req);
     if (began || !s_refused) Log("the game %s: type %u, slot %d, source %u, %08x", began ? "saves" : "refuses to save", type, slot, r ? At<u8>(r, 0) : 0, r ? At<u32>(r, 4) : 0);
     s_refused = !began;
-    if (began && slot != kMemory) { g_auto.type = type; g_auto.slot = slot; g_auto.began = true; }
+    if (began && slot != kMemory) { g_auto.began = true; }
 }
 void OnLoad(u8* sgs, u32 four, u8 type, i8 slot, u8 reason, u8 sub, u8 one, u32 minus) {
-    const bool blob = slot == kMemory && g_blob && !g_blob->raw.empty() && (g_take == Take::queued || !session::GuestRole());
-    Log("the game loads: type %u, slot %d, reason %u/%u%s", type, slot, reason, sub, blob ? " (the session's world)" : "");
-    if (!session::GuestRole()) {
-        g_world_id = NewWorld();           // whatever the host loads, it is no longer the world the guests stand in
-        if (!blob && !g_auto.line.GoesOn(type, slot)) g_auto.NewLine();
-    }
-    if (blob) {
-        u8* to = Buffer();
-        if (!to) { LogError("transfer: the game has no save buffer"); return; }
-        std::memcpy(to, g_blob->raw.data(), g_blob->raw.size());
-        std::memset(to + g_blob->raw.size(), 0, std::min<std::size_t>(kHead, kBuffer - g_blob->raw.size()));
-        if (g_blob->head.difficulty <= 5 && Profile && *Profile) if (u8* options = At<u8*>(*Profile, 0xA0)) options[1] = g_blob->head.difficulty;
-        if (session::GuestRole()) Go(Take::loading);
-    } else if (session::GuestRole() && session::Up() && g_take == Take::done) {
+    const bool guest = session::GuestRole(), menu = reason == kBlank || sub == kForTitle;    // a new game, or what stands behind the title menu
+    if (guest && !menu && session::Up() && g_take == Take::done) {
         // "Load the last save" after a death. A guest's last save is the host's world as it is now.
+        Log("the game loads: type %u, slot %d, reason %u/%u: the host's world again", type, slot, reason, sub);
         g_tries = 0;
         Go(Take::none);
         return;
     }
+    const bool memory = !menu && slot == kMemory && type != kRetry;
+    const std::shared_ptr<const Bytes> world = !memory ? nullptr : !guest ? g_host.own : g_blob && g_take == Take::queued ? std::shared_ptr<const Bytes>(g_blob, &g_blob->raw) : nullptr;
+    const bool busy = LoadEntry() != nullptr;
     o_load(sgs, four, type, slot, reason, sub, one, minus);
+    const bool began = !busy && LoadEntry();               // it may refuse without a word: then nothing has changed
+    Log("the game %s: type %u, slot %d, reason %u/%u%s", began ? "loads" : "refuses to load", type, slot, reason, sub, world ? " (the session's world)" : "");
+    if (!began) return;
+    g_pour = world;
+    Pour();
+    if (world) if (const u8 d = guest ? g_blob->head.difficulty : g_host.difficulty; d <= 5 && Profile && *Profile) if (u8* options = At<u8*>(*Profile, 0xA0)) options[1] = d;
+    if (guest) {
+        if (world) Go(Take::loading);
+        else if (menu) {
+            if (g_loaded_world) g_left = !g_sent_back;
+            g_loaded_world = 0;
+            g_tries = 0;
+            Go(Take::none);
+        }
+        return;
+    }
+    g_world_id = NewWorld();               // whatever the host loads, it is no longer the world the guests stand in
+    if (g_make == Make::running) {         // the game dropped the snapshot under way
+        g_make = g_waiting.empty() ? Make::idle : Make::wanted;
+        g_make_ms = g_wanted_ms = NowMs();
+        g_auto.ours = false;
+    }
+    if (!world) g_host.own.reset();
+    g_host.hold = memory && !world;
+    g_host.found.reset();
+    g_host.look = reason != kBlank;
+    g_host.title_save = false;
+    if (reason == kBlank) g_host.now.Fresh(NewWorld());
 }
 bool OnExists(void* self, u8 mask, u8 type, i8 slot, u8 zero) {
-    if (slot == kMemory && g_blob && !g_blob->raw.empty()) return true;
+    if (slot == kMemory && (session::GuestRole() ? g_blob != nullptr : g_host.own != nullptr)) return true;
     return o_exists(self, mask, type, slot, zero);
 }
 
@@ -197,27 +262,18 @@ std::shared_ptr<Blob> Unpack(const BlobHead& h, const u8* packed, std::size_t si
     return b;
 }
 bool Sane(const BlobHead& h) { return h.magic == BlobHead{}.magic && h.raw > kHead && h.raw <= kBuffer; }
-// The world in the mod's file n, or null: a whole head says nothing about what follows it.
-std::shared_ptr<Blob> LoadKept(int n, kept::Head& head, std::string& error) {
+// The world in a file of the mod's, or null: a whole file says nothing about whether this game can load it.
+std::shared_ptr<Blob> LoadKept(u64 owner, int n, bool old, kept::Head& head, std::string& error) {
     Bytes data;
-    error = "it is not there or not whole";
-    if (!ReadKept(n, head, data) || data.size() <= sizeof(BlobHead)) return nullptr;
+    const kept::File f = kept::Look(SavesFolder(), owner, n, old, &data);
+    head = f.head;
+    error = f.is == kept::Is::none ? "it is not there" : f.is == kept::Is::busy ? "another program holds it" : f.is == kept::Is::other ? "it is another version's or another account's" : "it is damaged";
+    if (f.is != kept::Is::good || data.size() <= sizeof(BlobHead)) return nullptr;
     const BlobHead h = At<BlobHead>(data.data(), 0);
-    return Sane(h) ? Unpack(h, data.data() + sizeof h, data.size() - sizeof h, error) : nullptr;
-}
-// The file for a session that has none yet. One that cannot be loaded any more is the first to go, not the only good one.
-Keep ChooseKept() {
-    kept::Heads good;
-    u64 newest = 0;
-    for (int i = 0; i < kept::kFiles; ++i) {
-        kept::Head head;
-        std::string error;
-        const bool loads = LoadKept(i, head, error) != nullptr;
-        newest = std::max(newest, head.session);
-        if (loads) good[static_cast<std::size_t>(i)] = head;
-        else if (head.session) Log("transfer: session%d.st2 cannot be loaded any more (%s)", i, error.c_str());
-    }
-    return {kept::PlaceFor(good), newest + 1};
+    const std::shared_ptr<Blob> b = Sane(h) ? Unpack(h, data.data() + sizeof h, data.size() - sizeof h, error) : nullptr;
+    // 0.1.0 wrote neither. Going on from such a file never writes over it.
+    if (b && old) { head.campaign = IdIn(b->raw.data(), 0x138); head.line = kept::Mix(1, b->raw.data() + 0x148, 16) | 1; head.order = 0; }
+    return b;
 }
 
 // ---------------------------------------------------------------- host
@@ -266,6 +322,20 @@ Sums Sum() {
     }
     return sums;
 }
+u64 Reasons() {                            // why the game would not save now
+    u64 mask = 0;
+    const SaveOptions none;
+    SaveRefusal(nullptr, &mask, &none);
+    return mask;
+}
+u8 Difficulty() { const u8* options = Profile && *Profile ? At<u8*>(*Profile, 0xA0) : nullptr; return options ? options[1] : 0xFF; }
+void Began(u64 now, bool own) {            // a snapshot
+    if (own) g_auto.Begin(now, Sum());
+    g_auto.ours = own;
+    g_make = Make::running;
+    g_make_ms = now;
+    g_make_world = World();
+}
 // The game saves by itself only at certain points of the story, at terminals and in the private room: between them lies easily an hour.
 // Once something happened that matters, the mod keeps the world in a file of its own, at a moment where the game would not refuse a save.
 void AutoSave(u64 now) {
@@ -277,32 +347,28 @@ void AutoSave(u64 now) {
     if (a.running) {
         if (game::SaveEntryOpen()) return;
         const u8 result = At<u8>(Sgs(), 0x193);
-        if (!a.End(now, result)) {
-            if (result) LogError("transfer: the game could not save (result %u)", result);
-            else Log("transfer: the game dropped its save");
-        } else a.line.Saved(a.type, a.slot);
+        if (a.End(now, result)) return;
+        if (result) LogError("transfer: the game could not save (result %u)", result);
+        else Log("transfer: the game dropped its save");
         return;
     }
     if (now < a.look_ms) return;
     a.look_ms = now + 5000;
     a.now = Sum();
-    if (!a.known) a.Loaded(now);
-    if (!a.due(now)) return;
+    // A new game has no last save at all until the game makes one: after a death it would go back to whatever stands in its memory.
+    const bool none = !g_host.own && Coordinator && *Coordinator && At<i8>(*Coordinator, 0x221) == kMemory;
+    if (!a.known) { a.Loaded(now); if (none) a.next_ms = now + kSaveAgain; }
+    if (!a.due(now) && !(none && now >= a.next_ms)) return;
     a.look_ms = now + 1000;                // due: at the first good moment
     a.held = ~0ull;
     for (const unsigned b : {0u, 2u, 3u, 4u, 9u, 10u, 12u, 13u, 30u, 77u}) if (g_world.bit(b)) return;      // a menu, a terminal, a results screen, photo mode
     if (g_world.phase != Phase::world || g_make != Make::idle || !g_waiting.empty() || game::SaveEntryOpen() || SaveWaits()) return;
-    const SaveOptions none;
-    SaveRefusal(nullptr, &a.held, &none);
-    if (a.held & ~(1ull | 1ull << 21)) return;                     // a fight, a vehicle, water, danger, busy cargo ... 21, the firing range, stops no autosave
+    a.held = Reasons();
+    if (a.held & ~kNoReason) return;
     a.held = 0;
     a.next_ms = now + kSaveAgain;                                  // until it really begins
     if (!StartSnapshot()) { Log("transfer: something happened since the last save, but the game refuses one now"); return; }
-    a.Begin(now, a.now);
-    a.ours = true;
-    g_make = Make::running;
-    g_make_ms = now;
-    g_make_world = World();
+    Began(now, true);
 }
 // The mod's own save is over.
 void Kept(u64 now, bool ok, const char* why) {
@@ -310,11 +376,118 @@ void Kept(u64 now, bool ok, const char* why) {
     if (!a.ours) return;                   // another world was loaded meanwhile
     a.ours = false;
     if (!a.End(now, ok ? 1 : 2)) { LogError("transfer: the session could not be saved: %s", why); return; }
-    a.kept_ms = now;
-    Log("transfer: the session is saved in session%d.st2", a.file.place);
+    g_host.file_ms = now;
+    Log("transfer: the session is saved in session%d.st2", g_host.file);
 }
+
+bool HoldBuffer(u8 difficulty) {           // what stands in it is the last save
+    const u32 size = At<u32>(Buffer(), 0x1FC);
+    if (size > kBuffer - kHead) return false;
+    g_host.own = std::make_shared<Bytes>(Buffer(), Buffer() + kHead + size);
+    g_host.difficulty = difficulty;
+    return true;
+}
+// Which save was loaded, and which ones the game makes: that is how a state is known to go on from another.
+void Follow() {
+    if (!Owner()) return;
+    const u8* sgs = Sgs();
+    if (g_host.look) {
+        const u8* load = LoadEntry();
+        if (g_pour || (load && At<i32>(load, 0x10) <= 8)) return;
+        g_host.look = false;
+        const kept::Id id = IdIn(Buffer());
+        g_host.title_save = id != kept::Id{};
+        // The game puts its newest file into the buffer when it starts, and from then on "the last save" is what the buffer holds. The next
+        // copy for a guest goes over it, so it is kept here.
+        if (std::exchange(g_host.hold, false) && g_host.title_save) HoldBuffer(0xFF);
+        const bool unknown = g_host.now.Loaded(id, g_host.game, NewWorld());
+        Log("transfer: the save loaded %s", unknown ? "begins a line of its own" : g_host.now.base ? "goes on from a session" : "is known");
+        if (unknown) {                     // from now on it is: a second try from the same save belongs to the first
+            g_host.game.Add({id, g_host.now.line, 0, 0, PlaySeconds(), 0});
+            KeepJournal();
+        }
+        return;
+    }
+    // A save the game writes to a file: complete in the buffer, on its way to the disk.
+    static kept::Id s_noted{};
+    const u8* first = At<u32>(sgs, 0xA8) ? *At<u8**>(sgs, 0xB0) : nullptr;
+    if (!first || g_make == Make::running || At<i32>(first, 0x10) != 4) return;
+    const kept::Id id = IdIn(Buffer());
+    if (id == s_noted) return;
+    s_noted = id;
+    const bool retry = At<u8>(first, 0x18) == kRetry;         // a retry point is never "the last save"
+    if (At<i8>(first, 0x19) == kMemory) {  // the game's own save in memory: a copy for a guest goes over it
+        if (retry || !HoldBuffer(Difficulty())) return;
+        g_host.now.Made(id);
+        return;
+    }
+    if (!retry) g_host.own.reset();        // the last save is the game's again
+    g_host.now.id = id;
+    g_host.game.Add({id, g_host.now.line, g_host.now.base, NextOrder(), PlaySeconds(), static_cast<i64>(UnixMs())});
+    KeepJournal();
+}
+
+// The game's list of its files. 0: empty.
+i64 NewestFileMs() {
+    u64 best = 0;
+    const u8* all = SaveList ? *SaveList : nullptr;
+    for (u32 i = 0; all && SaveCount && i < *SaveCount && i < 256; ++i) if (const char* name = At<const char*>(all + 0x40 * i, 0); name && std::strstr(name, "save")) best = std::max(best, At<u64>(all + 0x40 * i, 8));
+    return best > 116444736000000000ull ? static_cast<i64>((best - 116444736000000000ull) / 10000) : 0;
+}
+// In the title: is there a state in the mod's files that is ahead of what the game's Continue leads to?
+void Search() {
+    if (g_host.found || !session::HostRole() || !Owner() || g_host.look || LoadEntry() || !title::Ready()) return;
+    const auto found = g_host.found = std::make_shared<Found>();
+    kept::GameNewest game;
+    kept::Id campaign{};
+    game.there = g_host.title_save;
+    if (game.there) {
+        const kept::GameSave* known = g_host.game.Find(IdIn(Buffer()));
+        campaign = IdIn(Buffer(), 0x138);
+        game.order = known ? known->order : 0;
+        game.play_s = PlaySeconds();
+        game.unix_ms = NewestFileMs();
+    }
+    std::thread([found, game, campaign, owner = g_host.owner]() mutable {
+        std::vector<kept::File> files = kept::List(SavesFolder(), owner);
+        for (const kept::File& f : files) if (kept::Fine(f)) SeenOrder(f.head.order);
+        for (int at; (at = kept::Newest(files)) >= 0; files.erase(files.begin() + at)) {
+            const kept::File& f = files[static_cast<std::size_t>(at)];
+            game.same_campaign = f.head.campaign == campaign;
+            if (!kept::Ahead(f.head, game)) break;
+            std::string error;
+            found->in = {f.n, f.head};
+            found->blob = LoadKept(owner, f.n, false, found->in.head, error);
+            if (found->blob) break;
+            LogError("transfer: session%d.st2 cannot be loaded: %s", f.n, error.c_str());
+        }
+        // The files of 0.1.0 do not say whose they are: one counts only when the game's save is of the same campaign, and nothing newer is there.
+        if (!found->blob && game.there && kept::Newest(files) < 0) for (const kept::File& f : files) {
+            if (!f.old || f.is != kept::Is::good || f.head.unix_ms <= game.unix_ms || game.order) continue;
+            kept::Head head;
+            std::string error;
+            const auto b = LoadKept(owner, f.n, true, head, error);
+            if (b && head.campaign == campaign && (!found->blob || head.unix_ms > found->in.head.unix_ms)) { found->in = {-1, head}; found->blob = b; }
+        }
+        found->done = true;
+    }).detach();
+}
+// Plays on from a file of the mod's.
+bool PlayOn(const Stored& from, const std::shared_ptr<Blob>& b) {
+    if (!title::Ready()) return false;
+    g_host.own = std::shared_ptr<const Bytes>(b, &b->raw);
+    g_host.difficulty = b->head.difficulty;
+    g_host.now.own[IdIn(b->raw.data())] = {from.head.line, from.head.order};
+    if (!QueueLoad(kCheckpoint, static_cast<u8>(kMemory), kContinue)) return false;
+    g_host.file = from.n;
+    return true;
+}
+
 void HostFrame() {
+    if (!*game::GameModule) return;        // the first frames
     const u64 now = NowMs();
+    Pour();
+    Follow();
     AutoSave(now);
     static u64 s_waits = 0;
     if (!SaveWaits()) s_waits = 0;
@@ -322,23 +495,27 @@ void HostFrame() {
     // A new game, or "continue", begins from the title without asking for a load: what is played after the title is another world.
     static bool s_title = false;
     const bool title = g_world.phase == Phase::title;
-    if (title && !s_title) { g_world_id = NewWorld(); g_auto.NewLine(); }
+    if (title && !s_title) { g_world_id = NewWorld(); g_host.found.reset(); }
     s_title = title;
+    if (title) Search();
     if (g_make == Make::idle && !g_waiting.empty()) {
         if (g_blob && g_blob->head.world == World() && now - g_blob_ms < 15000) { for (PlayerId p : g_waiting) SendTo(p); g_waiting.clear(); }
-        else { g_make = Make::wanted; g_make_ms = now; }
+        else { g_make = Make::wanted; g_make_ms = g_wanted_ms = now; }
     }
-    if (g_make == Make::wanted && g_world.in && (g_world.phase == Phase::world || g_world.phase == Phase::room) && !game::SaveEntryOpen() && (!s_waits || now - s_waits > 10000)) {
-        if (StartSnapshot()) { g_make = Make::running; g_make_ms = now; g_make_world = World(); }
-        else if (now - g_make_ms > 5000) { g_make_ms = now; LogError("transfer: the game refuses a snapshot; trying again"); }
+    if (g_make == Make::wanted && !(g_world.in && (g_world.phase == Phase::world || g_world.phase == Phase::room))) g_wanted_ms = now;
+    else if (g_make == Make::wanted && !game::SaveEntryOpen() && (!s_waits || now - s_waits > 10000) && GoodForGuests(g_auto.held = Reasons(), now - g_wanted_ms)) {
+        if (StartSnapshot()) {
+            if (now - g_wanted_ms > 1000) Log("transfer: the copy waited %llu ms for a good moment%s", now - g_wanted_ms, g_auto.held & kBadMoment ? ", and none came" : "");
+            Began(now, std::exchange(g_make_own, false));
+        } else if (now - g_make_ms > 5000) { g_make_ms = now; LogError("transfer: the game refuses a snapshot; trying again"); }
     } else if (g_make == Make::running && !game::SaveEntryOpen()) {
         // A copy for a guest is not the host's last save. The mod's own is: "load the last save" after a death leads there.
         if (!g_auto.ours && Coordinator && *Coordinator) { At<u8>(*Coordinator, 0x220) = g_last_type; At<u8>(*Coordinator, 0x221) = g_last_slot; }
         const u8* b = Buffer();
         const u32 size = At<u32>(b, 0x1FC);
-        if (At<u8>(Sgs(), 0x193) != 1 || size < 0x1000 || size > kBuffer - kHead) {
-            LogError("transfer: snapshot failed (result %u, size %u)", At<u8>(Sgs(), 0x193), size);
-            g_make = g_auto.ours && g_waiting.empty() ? Make::idle : Make::wanted;
+        if (g_make_world != World() || At<u8>(Sgs(), 0x193) != 1 || size < 0x1000 || size > kBuffer - kHead) {
+            LogError("transfer: snapshot failed (result %u, size %u%s)", At<u8>(Sgs(), 0x193), size, g_make_world != World() ? ", another world" : "");
+            g_make = g_waiting.empty() ? Make::idle : Make::wanted;
             Kept(now, false, "the game failed");
             return;
         }
@@ -346,12 +523,30 @@ void HostFrame() {
         blob->raw.assign(b, b + kHead + size);
         blob->head.serial = ++g_serial;
         blob->head.world = g_make_world;
-        if (Profile && *Profile) if (const u8* options = At<u8*>(*Profile, 0xA0)) blob->head.difficulty = options[1];
+        blob->head.difficulty = Difficulty();
         Log("transfer: snapshot %u, %u KB, %llu ms", g_serial, size / 1024, now - g_make_ms);
         g_make = Make::packing;
         g_make_ms = now;
-        g_auto.writing = g_auto.ours ? std::make_shared<Keep>(g_auto.file) : nullptr;
-        Work([blob, keep = g_auto.writing](std::string& error) -> std::shared_ptr<Blob> {
+        std::shared_ptr<Stored> to;
+        const kept::Id id = IdIn(b);
+        kept::Now from;
+        if (g_auto.ours) {
+            // At once the last save: he may die while the worker still packs. A copy, because the worker writes into its own.
+            g_host.own = std::make_shared<Bytes>(blob->raw);
+            g_host.difficulty = blob->head.difficulty;
+            g_host.now.Made(id);
+            if (Owner()) {
+                to = std::make_shared<Stored>();
+                to->head.order = NextOrder();
+                to->head.unix_ms = static_cast<i64>(UnixMs());
+                to->head.campaign = IdIn(b, 0x138);
+                to->head.play_s = PlaySeconds();
+                to->head.area = g_world.area;
+                from = g_host.now;
+            } else LogError("transfer: Steam does not say whose save this is: it stays in memory");
+        }
+        g_host.writing = to;
+        Work([blob, to, from, owner = g_host.owner](std::string& error) -> std::shared_ptr<Blob> {
             u8 sum[16];
             Md5(blob->raw.data() + kHead, blob->raw.size() - kHead, sum);
             sum[0] ^= 6;
@@ -368,32 +563,57 @@ void HostFrame() {
             blob->packed.resize(n);
             blob->packed.shrink_to_fit();
             if (!n) { error = "compression failed"; return nullptr; }
-            if (keep && keep->place < 0) *keep = ChooseKept();
-            if (keep && !WriteKept(*keep, *blob)) error = "the file cannot be written";
+            if (to) {
+                std::string body(reinterpret_cast<const char*>(&blob->head), sizeof blob->head);
+                body.append(reinterpret_cast<const char*>(blob->packed.data()), n);
+                to->n = kept::Store(SavesFolder(), owner, from, to->head, body);
+                if (to->n < 0) error = "the file cannot be written";
+                else SeenOrder(to->head.order);
+            }
             return blob;
         });
+        g_make_id = id;
     } else if (g_make == Make::packing && !g_working) {
         std::shared_ptr<Blob> b;
         std::string error;
         { std::lock_guard l(g_work_mutex); b.swap(g_worked); error.swap(g_work_error); }
         g_make = Make::idle;
-        if (g_auto.writing) {              // else he plays on from something else by now
-            g_auto.file = *std::exchange(g_auto.writing, nullptr);
-            if (b && error.empty()) g_auto.line.Kept();
+        const std::shared_ptr<Stored> to = std::exchange(g_host.writing, nullptr);
+        if (to && to->n >= 0) {            // what is played may be something else by now: Stored knows
+            g_host.now.Stored(g_make_id, {to->head.line, to->head.order});
+            g_host.file = to->n;
         }
-        Kept(now, b && error.empty(), error.c_str());
+        Kept(now, b && error.empty() && to, error.empty() ? "whose save it is, is not known" : error.c_str());
         if (!b) { LogError("transfer: %s", error.c_str()); return; }
+        if (g_host.own && IdIn(g_host.own->data()) == g_make_id) g_host.own = std::shared_ptr<const Bytes>(b, &b->raw);       // one in memory is enough
         g_blob = b;
         g_blob_ms = now;
         Log("transfer: packed to %zu KB in %llu ms", b->packed.size() / 1024, now - g_make_ms);
+        if (b->head.world != World()) return;                      // for the guests a copy of what is played now is made
         for (PlayerId p : g_waiting) SendTo(p);
         g_waiting.clear();
     }
 }
 
 // ---------------------------------------------------------------- guest
+// The host sits in his menu, does not take this player any more, or is gone: then this game goes back to its menu too, and waits there.
+void ToTheMenu(u64 now) {
+    static u64 s_well = 0;                 // when there was no reason to
+    const bool refused = session::Refused() != RejectReason::none;
+    const u64 patience = session::Up() ? HostPhase() == Phase::title ? 1000 : 0 : refused ? 5000 : session::HostClosed() ? 10000 : 60000;
+    if (!g_world.in || !g_loaded_world || !patience) s_well = now;
+    if (now - s_well <= patience) return;
+    if (g_take != Take::none && g_take != Take::asked && g_take != Take::done) return;
+    if (game::LoadBusy() || game::SaveEntryOpen()) return;
+    s_well = now;
+    g_sent_back = true;
+    const bool ok = title::Return();
+    g_sent_back = false;
+    if (ok) Log("transfer: back to the menu: %s", session::Up() ? "the host is in his" : refused ? "the host refuses this player" : "the host is gone");
+}
 void GuestFrame() {
     const u64 now = NowMs(), since = now - g_take_ms;
+    ToTheMenu(now);
     if (!session::Up()) return;
     if (g_epoch != session::Epoch()) {
         // Back after a lost line: what was missed comes with the objects, the world stays. Only an unfinished arrival starts over.
@@ -403,6 +623,7 @@ void GuestFrame() {
     switch (g_take) {
         case Take::none:
         case Take::asked:
+            if (g_left) break;
             if (g_take == Take::asked && since < 60000) break;
             if (game::StateId() < 4 || game::LoadBusy()) break;
             session::Send(kHost, kEvSaveAsk, {});
@@ -482,28 +703,60 @@ bool InSession() {
     // Back after a lost line: which world the host plays by now is known only once the whole table is here.
     return !session::Up() || (session::Synced() && (!g_host_world || g_host_world == g_loaded_world));
 }
-bool Snapshot() { if (g_make != Make::idle || !g_hooks) return false; g_make = Make::wanted; g_make_ms = NowMs(); return true; }
+bool Snapshot() {
+    if (g_make != Make::idle || !g_hooks) return false;
+    g_make = Make::wanted;
+    g_make_ms = g_wanted_ms = NowMs();
+    g_make_own = !session::GuestRole();
+    return true;
+}
 bool Load(std::string& why) {
-    if (!g_blob) { why = "no world held"; return false; }
+    if (session::GuestRole() ? !g_blob : !g_host.own) { why = "no world held"; return false; }
     if (session::GuestRole()) { Go(Take::have); return true; }
     if (!QueueLoad(kCheckpoint, static_cast<u8>(kMemory), kContinue)) { why = "the menu system is not up"; return false; }
     return true;
 }
-bool StartKept(int n) {
-    if (n < 0 || n >= kept::kFiles || session::GuestRole()) return true;
-    kept::Head head;
+bool StartKept(const std::string& ref) {
+    int n = 0;
+    bool old = false;
+    if (session::GuestRole() || !kept::ParseRef(ref, n, old)) return true;
+    const u64 owner = Owner();
+    if (!owner) return false;
+    Stored from;
     std::string error;
-    const std::shared_ptr<Blob> b = LoadKept(n, head, error);
+    const std::shared_ptr<Blob> b = LoadKept(owner, n, old, from.head, error);
     if (!b) { LogError("transfer: the save of the session cannot be loaded: %s", error.c_str()); return true; }    // the game's menu is there to choose another
-    g_blob = b;
-    return QueueLoad(kCheckpoint, static_cast<u8>(kMemory), kContinue);
+    from.n = old ? -1 : n;
+    SeenOrder(from.head.order);
+    return PlayOn(from, b);
 }
+bool Searching() { return session::HostRole() && !(g_host.found && g_host.found->done); }
+bool SessionAhead() { return g_host.found && g_host.found->done && g_host.found->blob && g_world.phase == Phase::title; }
+bool HasGameSave() { return g_host.title_save; }
+bool PlaySession() { return SessionAhead() && PlayOn(g_host.found->in, g_host.found->blob); }
 u64 World() {
     if (session::GuestRole()) return g_take == Take::done ? g_loaded_world : 0;
     if (!g_world_id) g_world_id = NewWorld();
     return g_world_id;
 }
 void HostPlays(u64 world) { g_host_world = world; }
+Phase HostPhase() {
+    session::Update u;
+    if (!session::Get(MakeKey(kPresence, MadeId(kHost, 0)), u) || u.data.empty() || u.data[0].size() != sizeof(PresenceWire)) return Phase::boot;
+    return static_cast<Phase>(At<PresenceWire>(u.data[0].data(), 0).phase);
+}
+title::Coming Arrival() {
+    using title::Coming;
+    switch (g_take) {
+        case Take::none: return Coming::none;
+        case Take::asked: return Coming::asked;
+        case Take::unpacking: case Take::have: return Coming::unpacking;
+        case Take::queued: case Take::loading: return Coming::loading;
+        default: return Coming::there;
+    }
+}
+bool Left() { return g_left; }
+void Rejoin() { g_left = false; }
 void AskAgain() { if (g_take == Take::done) Go(Take::none); }
 std::string Describe() {
     static const char* const make[] = {"idle", "wanted", "running", "packing"};
@@ -513,7 +766,7 @@ std::string Describe() {
         std::string what;
         for (std::size_t i = 0; i < g_auto.now.size() && g_auto.unsaved(); ++i) if (g_auto.now[i] != g_auto.disk[i]) what += (what.empty() ? "" : " ") + std::string(kParts[i].name);
         j.Bool("unsaved", g_auto.unsaved()).Str("unsaved_in", what).Int("saved_s", g_auto.saved_ms ? static_cast<long long>((NowMs() - g_auto.saved_ms) / 1000) : -1).Str("save_held_by", Fmt("%llx", g_auto.held));
-        j.Str("kept", g_auto.kept_ms ? Fmt("session%d.st2", g_auto.file.place) : "").Int("kept_s", g_auto.kept_ms ? static_cast<long long>((NowMs() - g_auto.kept_ms) / 1000) : -1);
+        j.Str("kept", g_host.file >= 0 ? Fmt("session%d.st2", g_host.file) : "").Int("kept_s", g_host.file_ms ? static_cast<long long>((NowMs() - g_host.file_ms) / 1000) : -1).Bool("session_ahead", SessionAhead());
     }
     j.Int("raw", g_blob ? static_cast<long long>(g_blob->raw.size()) : 0).Int("packed", g_blob ? static_cast<long long>(g_blob->packed.size()) : 0);
     return j.Fields();

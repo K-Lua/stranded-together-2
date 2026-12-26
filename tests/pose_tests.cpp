@@ -3,6 +3,7 @@
 #include <random>
 
 #include "check.hpp"
+#include "mod/features/players_beside.hpp"
 #include "mod/features/players_pose.hpp"
 #include "mod/features/players_solid.hpp"
 
@@ -24,6 +25,54 @@ static void Spine() {
     CHECK(std::fabs(head.pos.x) < 1e-4f && std::fabs(head.pos.y - 0.00835f) < 1e-4f && std::fabs(head.pos.z - 1.60014f) < 1e-4f);
     CHECK(Angle(head.rot, j[1].rot) < 0.01f);
     CHECK(pose::Chain(j, 0).pos.z == 0);
+}
+
+// Sam's pose on a body with shorter legs and longer arms: the feet stand where his stand, and the hands are at what he holds.
+static void Limbs() {
+    std::array<pose::Joint, pose::kJoints> sam;
+    const auto at = [&](std::size_t i, pose::Vec v) { sam[i].pos = v; };
+    at(1, {0, 0, 1}); at(5, {0, 0, 0.4f});
+    for (const std::size_t u : {std::size_t{7}, std::size_t{37}}) {
+        const float s = u == 7 ? 1.f : -1.f;
+        at(u, {0.15f * s, 0, 0}); at(u + 1, {0.28f * s, 0, 0}); at(u + 2, {0.23f * s, 0.05f, 0});
+    }
+    for (const std::size_t u : {std::size_t{63}, std::size_t{68}}) { at(u, {u == 63 ? 0.1f : -0.1f, 0, -0.08f}); at(u + 1, {0, 0, -0.42f}); at(u + 2, {0, 0, -0.42f}); }
+    auto body = sam;
+    for (const std::size_t i : {64, 65, 69, 70}) body[i].pos.z *= 0.95f;
+    for (const std::size_t i : {8, 9, 38, 39}) body[i].pos.x *= 1.06f;
+    body[1].pos.z = 0.958f;                                         // so both stand on the ground at rest
+    const auto end = [](const auto& j, std::initializer_list<std::size_t> way) {
+        pose::Joint to;
+        for (const std::size_t i : way) {
+            const pose::Vec v = pose::Rotate(to.rot, j[i].pos);
+            to.pos = {to.pos.x + v.x, to.pos.y + v.y, to.pos.z + v.z};
+            to.rot = pose::Mul(to.rot, j[i].rot);
+        }
+        return to;
+    };
+    const auto far_off = [](const pose::Joint& a, const pose::Joint& b) { return std::hypot(a.pos.x - b.pos.x, a.pos.y - b.pos.y, a.pos.z - b.pos.z); };
+    const auto about_x = [](float degrees) { const float h = degrees / 114.59156f; return Quat{std::sin(h), 0, 0, std::cos(h)}; };
+    const pose::Fit fit(sam.data(), body.data()), none(sam.data(), sam.data());
+    for (float bend = 0; bend <= 100; bend += 5) {
+        pose::Pose p;
+        for (std::size_t i = 0; i < pose::kJoints; ++i) p.rot[i] = sam[i].rot;
+        p.hips = {0.02f, -0.01f, 0.08f + 0.84f * std::cos(bend / 114.59156f) + 0.0001f};
+        for (const std::size_t u : {std::size_t{63}, std::size_t{68}}) { p.rot[u] = about_x(bend / 2); p.rot[u + 1] = about_x(-bend); p.rot[u + 2] = about_x(bend / 2); }
+        p.rot[7] = p.rot[37] = about_x(20);
+        auto his = sam;
+        for (std::size_t i = 1; i < pose::kJoints; ++i) his[i].rot = p.rot[i];
+        his[1].pos = p.hips;
+        std::array<pose::Joint, pose::kJoints> out;
+        fit.Apply(p, out.data());
+        for (const auto& way : {std::initializer_list<std::size_t>{1, 63, 64, 65}, {1, 68, 69, 70}, {1, 5, 6, 7, 8, 9}, {1, 5, 36, 37, 38, 39}}) {
+            CHECK(far_off(end(his, way), end(out, way)) < 0.003f);
+            CHECK(Angle(end(his, way).rot, end(out, way).rot) < 0.2f);
+        }
+        CHECK(bend > 5 || out[1].pos.z < p.hips.z - 0.03f);            // upright on shorter legs
+        CHECK(bend < 95 || std::fabs(out[1].pos.z - p.hips.z) < 0.03f);
+        none.Apply(p, out.data());
+        CHECK(out[1].pos.z == p.hips.z && Angle(out[64].rot, p.rot[64]) < 0.01f);
+    }
 }
 
 // A backpack has more joints than fit one field, and small things share one: what comes out is what went in.
@@ -80,7 +129,39 @@ static void Solid() {
     CHECK(std::fabs(s.Step(now, at) - 10) < 0.5);
 }
 
+// A guest who arrives on the host's feet: to his right on open ground, never through a wall, over an edge or into the next player.
+static void StepsAside() {
+    using beside::Point;
+    const Point own{100, 200, 5};
+    double wall = 1e9, edge = 1e9;                // a wall along x = wall; no ground beyond x = edge
+    const auto world = [&](const Point& a, const Point& b, beside::Hit& hit) {
+        hit = {};
+        if ((a[0] < wall) != (b[0] < wall)) { hit.at = {wall, a[1], a[2]}; hit.up = 0; return true; }
+        if (a[2] < 5 || b[2] > 5 || a[0] > edge) return false;
+        hit.at = {a[0], a[1], 5};
+        return true;
+    };
+    Point to{};
+    CHECK(beside::Find(own, 0, {own}, world, to) && std::fabs(to[0] - 101.3) < 1e-6 && std::fabs(to[1] - 200) < 1e-6 && to[2] == 5);
+    wall = 101;
+    CHECK(beside::Find(own, 0, {own}, world, to) && to[0] < 100);
+    wall = 102.2;                                 // room for him on the right, but none for the camera at his shoulder
+    CHECK(beside::Find(own, 0, {own}, world, to) && to[0] < 100);
+    wall = 1e9; edge = 100.5;
+    CHECK(beside::Find(own, 0, {own}, world, to) && to[0] < 100);
+    edge = 1e9;
+    // Seven guests, one after the other: nobody stands in anybody.
+    std::vector<Point> all{own};
+    for (int i = 0; i < 7; ++i) {
+        CHECK(beside::Find(own, 0.7, all, world, to));
+        for (const Point& p : all) CHECK(beside::Flat(p, to) >= beside::kNear);
+        all.push_back(to);
+    }
+    CHECK(!beside::Find(own, 0, {own}, [](const Point&, const Point&, beside::Hit&) { return false; }, to));    // no ground known anywhere
+}
+
 int main() {
+    StepsAside();
     std::mt19937 rng(7);
     std::normal_distribution<float> n;
     float pack = 0, matrix = 0;
@@ -118,6 +199,7 @@ int main() {
     const Quat a = pose::Norm({0.1f, 0.2f, 0.3f, 0.9f}), c = pose::Norm({-0.3f, 0.1f, -0.2f, -0.8f}), h = pose::Blend(a, c, 0.5f);
     CHECK(std::fabs(Angle(a, h) - Angle(c, h)) < 0.1f && Angle(a, h) < Angle(a, c));
     Spine();
+    Limbs();
     Piece();
     Solid();
     std::puts("ok");

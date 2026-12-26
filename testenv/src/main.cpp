@@ -18,7 +18,7 @@ constexpr char kHelp[] =
     "  stop [<id>]          ends the run that is going on, cleanly; with an id only that one\n"
     "  restore              puts the game folder back after a crash or a power cut\n"
     "  prune --keep <n>     deletes all but the newest n runs\n\n"
-    "Options: --bin <folder with st2.dll and winhttp.dll> (default: the newest below build/)\n"
+    "Options: --bin <folder with winhttp.dll> (default: the newest below build/)\n"
     "         --ini <game>=<st2.ini>   this game gets a ready st2.ini, as the launcher wrote it\n"
     "         --any-build              also with a game version the mod was not made for\n"
     "         --game-dir, --game-exe, --documents, --root, --tag   for tests with a fake game\n\n"

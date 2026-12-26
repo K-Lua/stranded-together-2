@@ -4,6 +4,7 @@
 
 #include "feature.hpp"
 #include "json.hpp"
+#include "title.hpp"
 #include "transfer.hpp"
 #include "world.hpp"
 
@@ -30,7 +31,7 @@ std::string Make() {
     }
     Json j;
     j.Int("v", 1).Int("pid", GetCurrentProcessId()).Str("build", ST2_VERSION).Str("game", "23923251").Int("t", static_cast<long long>(UnixMs())).Int("uptime", static_cast<long long>((NowMs() - g_start) / 1000));
-    std::string s = "{" + j.Fields() + "," + session::StatusJson() + ",\"game_state\":" + g.Object() + ",\"transfer\":{" + transfer::Describe() + "},\"features\":{" + features + "}";
+    std::string s = "{" + j.Fields() + "," + session::StatusJson() + ",\"game_state\":" + g.Object() + ",\"transfer\":{" + transfer::Describe() + "},\"title\":{" + title::Describe() + "},\"features\":{" + features + "}";
     if (g_set.all.count("test.pipe")) s += ",\"invite\":" + Quote(session::Invite());
     return s + ",\"errors\":" + JsonList(RecentErrors(), [](const ErrorLine& e) { return Json().Int("t", static_cast<long long>(e.t)).Str("text", e.text).Object(); }) + "}";
 }

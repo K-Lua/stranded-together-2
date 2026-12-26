@@ -22,10 +22,10 @@ target_link_libraries(st2-testenv PRIVATE st2_testenv_lib)
 
 # A game started by the launcher's own code instead of ours.
 set(launcher ${CMAKE_CURRENT_SOURCE_DIR}/../launcher/logic)
-add_executable(st2-launch src/launch.cpp ${launcher}/util.cpp ${launcher}/ini.cpp ${launcher}/json.cpp ${launcher}/system.cpp ${launcher}/steam.cpp ${launcher}/install.cpp
-  ${launcher}/session.cpp ${launcher}/status.cpp ${launcher}/report.cpp ${launcher}/launcher.cpp ../native/net/join_code.cpp ../native/core/crypto.cpp)
+add_executable(st2-launch src/launch.cpp ${launcher}/util.cpp ${launcher}/ini.cpp ${launcher}/json.cpp ${launcher}/system.cpp ${launcher}/steam.cpp ${launcher}/modfile.cpp
+  ${launcher}/session.cpp ${launcher}/status.cpp ${launcher}/report.cpp ${launcher}/backup.cpp ${launcher}/localtest.cpp ${launcher}/launcher.cpp ../native/net/join_code.cpp ../native/core/crypto.cpp)
 target_compile_definitions(st2-launch PRIVATE UNICODE _UNICODE)
-target_link_libraries(st2-launch PRIVATE bcrypt iphlpapi ws2_32 shell32 ole32 advapi32)
+target_link_libraries(st2-launch PRIVATE bcrypt iphlpapi ws2_32 shell32 ole32 advapi32 version)
 add_dependencies(st2-testenv st2-launch)
 
 add_executable(st2-fakegame fakegame/fakegame.cpp)

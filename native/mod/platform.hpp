@@ -6,6 +6,8 @@ namespace st2::platform {
 
 // From DllMain, before any of the game's code: import patches only.
 void Early();
+// From DllMain too, when the game's functions are known.
+void Hooks();
 // On the main thread at the first frame: hooks and settings that need the game to be up.
 void FirstFrame();
 void EveryFrame();

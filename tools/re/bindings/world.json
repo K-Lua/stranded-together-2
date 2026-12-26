@@ -888,6 +888,30 @@
   "note": ""
  },
  {
+  "name": "TimeEvent_Start",
+  "kind": "func",
+  "va": "0x14081fd40",
+  "proto": "void(TimeOfDaySequenceEvent*, float dt)",
+  "confidence": "proven",
+  "note": "a scene sets the hour (resource +0x30 hour, +0x34 minute, if +0x38 or +0x3a) and holds the clock (+0x39: time state +0x39 = 1)"
+ },
+ {
+  "name": "TimeEvent_End",
+  "kind": "func",
+  "va": "0x14081fe50",
+  "proto": "void(TimeOfDaySequenceEvent*, u32 how, float dt)",
+  "confidence": "proven",
+  "note": "lets the clock go and brings back the hour from before the scene"
+ },
+ {
+  "name": "TimeEvent_Lapse",
+  "kind": "func",
+  "va": "0x140822960",
+  "proto": "void(TimeLapseSequenceEvent*)",
+  "confidence": "proven",
+  "note": "a scene in which the hours fly: Time_Set in every frame"
+ },
+ {
   "name": "Time_Update",
   "kind": "func",
   "va": "0x1406eaa90",

@@ -15,9 +15,8 @@ host's world: the same story, orders, cargo, enemies, roads, structures and vehi
 [Stranded Together](https://github.com/TrollTaylor/stranded-together) for the first game, written anew and built for more than two players from the start.
 
 > [!WARNING]
-> **0.1.0 is an early test version. Back up your saves before you host** ([how](#back-up-your-saves)). The mod does not make a backup for you.
-> It has been tested on one PC with several copies of the game, and **not yet over Steam between two PCs**. Expect problems, and please
-> [report them](#report-a-problem).
+> **This is an early version.** All tests so far ran on one PC with several copies of the game; how it goes over Steam between different PCs is what we want to hear from you.
+> Please [report problems](#report-a-problem). The launcher [copies your saves](#saves) before you host; a copy of your own in a safe place does not hurt.
 
 ## What you need
 
@@ -29,11 +28,28 @@ host's world: the same story, orders, cargo, enemies, roads, structures and vehi
 ## Install
 
 1. Download `StrandedTogether2-<version>.zip` from [Releases](https://github.com/TrollTaylor/stranded-together-2/releases).
-2. Extract it into a folder of its own, **not** into the game's folder. Keep the files together.
-3. Start `StrandedTogether2.exe`. Windows may say "Windows protected your PC", because the program is not signed: **More info → Run anyway**.
+2. Extract it **into the game's folder**, so that these three lie beside `DS2.exe`. In Steam: right-click the game, **Manage → Browse local files** opens that folder.
 
-The launcher finds the game and puts one small file, `winhttp.dll`, into its folder. That file does nothing unless the game is started from the launcher, so a normal
-start from Steam is always the untouched game. **Settings → Remove from the game** takes it out again.
+   ```
+   StrandedTogether2.exe
+   winhttp.dll
+   stranded_together_2\
+   ```
+3. Start `StrandedTogether2.exe` there.
+
+If Windows asks whether to replace a `winhttp.dll` that is not from this mod, skip it: another mod uses that file, and only one can be there. The file does nothing unless the game is started
+from the launcher, so a normal start from Steam is always the untouched game.
+
+- **Update:** extract the new zip into the same place and let Windows replace the files. Coming from 0.1.0: the launcher takes your settings and session saves over by itself; you can
+  delete the folder it was in. Another mod's file that 0.1.0 had put aside is in the game's folder as `winhttp.dll.before-st2`.
+- **Remove:** delete the three. The saves of your sessions (`stranded_together_2\saves`) and the copies of your saves (`stranded_together_2\backups`) are in that folder: keep them if you want them.
+
+### Warnings from Windows and virus scanners
+
+The files are new and not signed yet, so Windows may say "Windows protected your PC", and a virus scanner may call them suspicious or take them away. Version 0.1.0 of the launcher was
+called `Wacatac.B!ml` by Microsoft Defender's cloud check, which is its name for a guess. You do not have to take our word for it: read the source in this repository, [build the
+files yourself](#build-it-yourself), or wait for a signed version. If you think a warning is wrong, you can
+[report the file to Microsoft](https://www.microsoft.com/wdsi/filesubmission); that helps everybody after you.
 
 ## Play
 
@@ -41,24 +57,23 @@ start from Steam is always the untouched game. **Settings → Remove from the ga
   <img src="docs/images/launcher-host.png" alt="The launcher's Host page with the join code, number of players and choice of character" width="640">
 </p>
 
-- **Host:** copy the join code, send it to your friends, press **Start and host**. Give the code only to people you want in your world.
-- **Join:** paste the code, press **Join the game**. The host has to be playing already. Your game loads the host's world by itself. You need no save of your own, and your own saves are
-  never opened or changed.
-- **Character:** Sam, or Tomorrow in the porter suit. Cutscenes always show Sam.
+- **Host:** copy the join code, send it to your friends, press **Start and host**, and choose a save in the game's main menu. Give the code only to people you want in your world.
+- **Join:** paste the code, press **Join the game**. Your game waits in its main menu for the host and then loads the host's world by itself. You need no save of your own, and your own
+  saves are never opened or changed.
+- **Character:** Sam and Tomorrow are the recommended ones. All the others can be picked too. Cutscenes always show Sam.
 - **Session page:** who is there, their ping, and what to do about problems.
 
 You can join at any time. After a lost connection you get what changed while you were away.
 
 ## Saves
 
-- The **host** plays on their own saves. The game saves as usual, and that save holds everybody's progress.
-- The mod also saves the host's session by itself, a few minutes after something important changed. These saves are two files of the mod's own, outside the game's save list. If you
-  have some, the Host page lets you choose what to continue from. The game's own menu does not show them.
+- The **host** plays on their own saves, and the game saves as usual. What the others changed in the host's world is in those saves.
+- Before every start as host the launcher copies your saves to `stranded_together_2\backups`, if something changed. The newest five copies stay; a `backup.txt` in each says how to go back.
+- The mod also saves the host's session by itself, a few minutes after something important changed. When that is newer than the game's own save, the first entry of the main menu is
+  **Continue the session**, with the game's own Continue below it. The Host page of the launcher lists the others.
+- The files are in `stranded_together_2\saves`, one for each line of play. Copy that folder too when you make a backup. Do not post the files: they hold names and account numbers of the
+  people you played with.
 - **Guests** do not save. Their progress is in the host's world.
-
-### Back up your saves
-
-Copy this folder to a safe place before you host: `Documents\DEATH STRANDING 2 - ON THE BEACH`. If Windows keeps your documents in OneDrive, look in `OneDrive\Documents`.
 
 ## What works
 
@@ -71,12 +86,12 @@ Copy this folder to a safe place before you host: `Documents\DEATH STRANDING 2 -
 | Cargo, orders, deliveries, facilities, story progress | works in the real game, with [known gaps](https://github.com/TrollTaylor/stranded-together-2/issues) |
 | Structures, roads, ropes and ladders, vehicles, weather, voidout craters | works in the real game, with known gaps |
 | Bandits, ghost mechs, BTs, boss areas | works in the real game, with known gaps |
-| Travelling to the other map, together or apart | works, but a story scene while you are apart may leave a [black screen](https://github.com/TrollTaylor/stranded-together-2/issues/1) |
+| Travelling to the other map, together or apart | works in the real game. A story scene on one map does not hold up a player on the other |
 | Three real games | one run of 23 minutes without a failure |
 | Four to eight players | tested with two real games and six simulated players |
-| Steam connection between two PCs | written, [**not tested yet**](https://github.com/TrollTaylor/stranded-together-2/issues/2) |
+| Steam connection between two PCs | in, but our own tests ran over the local network of one PC. [Tell us how it goes](https://github.com/TrollTaylor/stranded-together-2/issues/new) |
 
-The last long test with two real games ran for 18 minutes without a failure.
+The last full long test with two real games ran for 18 minutes without a failure; that was before 0.2.0.
 
 ## Report a problem
 
@@ -97,8 +112,7 @@ tools/package.sh            launcher + mod, tested, as a zip (dist/)
 | | |
 |---|---|
 | `native/core`, `native/net` | shared objects, links, Steam and UDP. Knows nothing of the game |
-| `native/mod` | the mod inside the game; one file per feature in `features/` |
-| `native/proxy` | the small `winhttp.dll` that loads the mod, or does nothing |
+| `native/mod` | the mod, `winhttp.dll`; one file per feature in `features/` |
 | `launcher` | `StrandedTogether2.exe` |
 | `testenv` | runs several real games hidden and silent, and puts everything back |
 | `docs` | [architecture](docs/architecture.md), [launcher](docs/launcher.md), [test environment](docs/testenv.md), [open work](docs/open-work.md), what was found in the game (`docs/re`) |

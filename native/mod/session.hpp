@@ -51,6 +51,10 @@ using Handler = std::function<void(PlayerId from, Reader& r)>;
 void OnEvent(u16 id, bool host_only, Handler h);
 bool Send(PlayerId to, u16 id, Bytes data, Chan chan = Chan::events);   // to: kHost, a player, kEverybody
 std::size_t BulkLeft(PlayerId to);
+int Arriving();                        // guest: percent of the host's world that came in, -1 = none is on its way
+RejectReason Refused();                // guest: the host does not take this player; asking goes on
+bool HostClosed();                     // guest: the last line ended with the host's goodbye
+std::string Failure();                 // why this side cannot begin at all; empty: it can
 
 std::string StatusJson();              // the session part of status.json, any thread
 const char* StateName();

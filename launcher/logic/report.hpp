@@ -14,7 +14,8 @@ std::string Redact(std::string text, const std::vector<std::string>& secrets);
 std::string RedactIni(std::string_view ini);                                         // also empties secret= and token=
 std::string MakeZip(const std::vector<std::pair<std::string, std::string>>& files);  // stored, not compressed
 
-// Writes <instance>\reports\st2-report-<stamp>.zip. `about` goes in as about.txt. Empty: it failed (LastErrorText).
-fs::path MakeReport(const fs::path& instance, const std::string& about, const std::vector<std::string>& secrets, const std::string& stamp);
+struct ReportFolder { std::string name; fs::path instance; };      // name: goes before its files in the zip, "" or "test-host/"
+// Writes <first instance>\reports\st2-report-<stamp>.zip. `about` goes in as about.txt. Empty: it failed (LastErrorText).
+fs::path MakeReport(const std::vector<ReportFolder>& from, const std::string& about, const std::vector<std::string>& secrets, const std::string& stamp);
 
 } // namespace st2

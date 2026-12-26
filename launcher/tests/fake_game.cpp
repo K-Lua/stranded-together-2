@@ -12,7 +12,7 @@ int wmain() {
     const wchar_t* dir = _wgetenv(L"ST2_DIR");
     if (!dir) return 1;
     const std::filesystem::path d(dir);
-    std::wofstream(d / L"started.txt", std::ios::binary) << GetCommandLineW() << L'\n' << dir << L'\n' << _wgetenv(L"ST2_DLL") << L'\n' << _wgetenv(L"SteamAppId") << L'\n'
+    std::wofstream(d / L"started.txt", std::ios::binary) << GetCommandLineW() << L'\n' << dir << L'\n' << _wgetenv(L"SteamAppId") << L'\n'
                                        << _wgetenv(L"SteamGameId") << L'\n' << std::filesystem::current_path().native() << L'\n';
     Sleep(300);
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();

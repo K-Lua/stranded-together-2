@@ -334,7 +334,8 @@ The scene is named by (network GUID, node GUID): the network whose present node 
 | 7 | not seen; the game lists it with the story scenes |
 
 Only state bits 0 (TerminalOperation) and 83 tell a terminal's scene from a small story scene. **Never send a terminal's scene to another
-player**: his game has no delivery going on, and the scene never ends.
+player**: his game has no delivery going on, and the scene never ends. "Rest in Shelter" is chosen at the terminal but plays without those bits: network 45325cd83be24a6ea5dc2b65a833f066, at its first node
+3ba9bdc8c46b4b1ca864b508c10fe10c when nobody rests. It drew the player next to him into the rest (LIVE), so it is private.
 
 State bits at `DSGameState`+0x160: 6 Cutscene, 7 CutsceneGameContentInvisible, 19 Movie, 20 InGameCutscene, 3 PrivateRoom, 12 Result,
 24 Loading, 31 AreaChanging. `CanStartCutscene` 0x1413B0190 tests 10, 14, 15 and 41: KnotSpace, GameOver, Faint, PlayerDied. Coming back from
@@ -356,7 +357,15 @@ The scene takes Sam to its own place. For small scenes the mod therefore joins o
 
 **A player far away** (LIVE, both ways round): an order that succeeds or begins for all also steps the networks on in his game. The next scene then stands at a `SequenceNetworkWaitLoadingNode`:
 a black screen until its place is loaded, and that loads only around Sam, so for ever. After 2 s there the mod puts him where the others' scene began (`PlayerTeleport`, mode 2); 4 s later he watches it with them.
-That node is nothing to tell others about. Not handled: a player in the other area.
+That node is nothing to tell others about. The teleport sets him on the ground, which is under the floor of a house, and before the ground there has loaded he falls (seen 300 m deep): the mod puts him
+at the exact place (mode 0) once the load is over. LIVE
+
+**A player on the other map** (LIVE): most story networks belong to one map and are not loaded on the other, so nothing happens to him; he goes on playing, his orders and facts go along, and when he travels back the
+game builds the networks of that map from them, at the same nodes as the others'. But some networks are loaded on both maps (a8616d49a4884a3780646f890a79c768, five waiting nodes). Such a one leads him into a dark that
+never ends: no place of the other map can load, and a player who dies in it does not come back either. The node lists its places at +0xB0 (count +0xA8); 0x1402A4A70 (unused, GUID*) finds a place of the present map,
+near or far (+0x494: 1 = loaded), and returns null for one of the other map.
+The way out, both LIVE: go back to the node where the network stood before, or `SeqNetStopInstance` 0x14048C510 (instance, 1, 3). `Dark` (campaign_rules.hpp) decides which and when; nobody stays in it longer than 10 s (a place of the other map), 30 s (dead or in his room) or a minute.
+The host tells where a network stands after a scene (`EndWire`); a player who missed it is led there instead of back, should his own game step into the dark later.
 Several instances can share one resource GUID, and 0x1404990D0 returns the first.
 
 ### 6.4 Staying together, and skipping
@@ -371,6 +380,9 @@ Several instances can share one resource GUID, and 0x1404990D0 returns the first
   shows the scene, or it never ends. All other changes wait for the end: an order that began because the host was further on tore the guest out of his choice and left the wheel on his screen. LIVE
 - **Choices** (`SequenceNetworkDSDemoChoiceNode`) branch the network. Each player chooses for himself and goes on when he is done; the branches meet again, and orders and facts were equal at the end. LIVE
 - **An agreed skip outlives the scene**: the first game that skips begins the next scene, which must not wipe out the other's wish. Both were out within 35 ms. LIVE
+  The wish is about that one sequence: the next can begin before the mod's own step has seen it, and once was skipped 50 ms after it began, so the skip event compares its sequence (+0x40) with the agreed one.
+- **A scene that the mod started here and whose picture stands still for 30 s** (frame +0x34C, not paused) is left. LIVE with 9e3e9375145a4ad38f5ff108d1c97ae6, a waiting picture inside a facility. A scene that waits for
+  a button or a choice runs in a loop, so its picture moves (watched for a minute).
 
 ### 6.5 Movies
 
@@ -401,14 +413,25 @@ last kind a guest who cannot follow should get the facts and a message, not a fo
 - One save in two games: all 573 missions, 47 network units and 43 facilities are equal without any repair.
 - A guest's request that is taken out of the queue and answered 30 to 70 ms later does no harm, neither to the graphs nor to the terminal's screens.
   The terminal asks for the start when HEAD OUT is confirmed, and for the success when the delivery is confirmed, before the results.
+  **The success must not wait for the host**: answered after 130 ms the results came and the cargo was taken; after 330 ms (eight players on a full line) and 670 ms the order was done, but the
+  terminal closed without results and the delivered cargo stayed on the player's back for good. So a success asked for at the terminal happens in the guest's game at once, and the host is told to follow:
+  the same delivery over a line of 600 ms then ended as it should. Not tried over such a line: the start at HEAD OUT, which is still held.
 - Start, success, fail and cancel queued in the second game bring marker, order line and state there. The player is not moved.
 - After a death by a command and after a guest's fatal fall all orders went on (43 active). The game did not ask to fail one, so the code that strikes out such a
   request has never run. The revival scene after the fall stayed the guest's own; the host's game showed nothing.
-- **A guest's own order from start to end**: taken and handed in at real terminals, start and success carried out by the host 30 ms after the question.
+- **A guest's own order from start to end**: taken and handed in at real terminals, the start carried out by the host 30 ms after the question.
 - **A load of the host** while a guest's fact waited: the question was gone, and so was a fact set after the save, in both games. The same with the host's game ended and
   started again: the guest's questions were refused as from another world.
 - **A small scene one second after a death**: a guest died and came back through the Seam, the host started a scene: both watched it, one wish to skip changed nothing, the second ended it for both.
   The waking scenes stayed his own, also with "load the last save" out of the Seam, by guest and host. A host's load during a shared scene ends it in both games.
+- **Who cannot see a scene** (new game and finished save): on the other map, dead, in a load, in the private room or at a terminal he is 'cannot', is not moved, and nobody waits for him. After a journey back, a load
+  or his return from death orders and facts are equal. A player whose game was killed in a scene and started again waits in the main menu ("Waiting for host: a scene is playing") and comes in after it.
+- **A skip with eight players** (two games, six without): two, then seven of the eight wishes changed nothing for 6 s; the eighth ended the scene in both games after 1.1 s, and the next one began for both without a wish of its own. A player who crashed held the others up only until he
+  counted as gone, about 10 s.
+- **An order asked for right before a journey to the other map**: accepted by the host, runs in both, there and back.
+- **Fact 83bd28c200f44aa0a24b62e0e3e2e67e**: the game sets it to 1 in every load of a save (graph `EntryPoint_LoadGame`). A game begun anew has not loaded one, a guest always has. In a loaded save it is 1 in both and all
+  saved facts are equal. Harmless.
+- **An hour of play in two games**: facts_filtered 397 and 380, facts_fought and facts_too_many 0.
 - Scene cd9cadb4 started by command leaves both players at the map's origin (0, 0), under the ground, skipped or not: not a place to test from. Scenes that began the ordinary way left nobody there.
 - **The first scenes of a new game** (start (1948, 2125, 377), home (1931, 952, 191), they begin on foot at about (1936, 988); the way there: (1893, 1650), (1900, 1500), (1915, 1300), (1930, 1120), (1940, 1010)): seen by both from beginning to end, with both near, with the guest 1100 m away and with
   the host 1100 m away. Afterwards orders, facts and network were equal, each went through the map's lesson by himself, the next scene began for both, and then both walked on.

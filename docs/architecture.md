@@ -20,26 +20,24 @@ stretched; with eight, players three to eight only got part of the world (`lesso
 |---|---|---|
 | `native/core` | crypto, link, replica, node: portable, no game, no Windows | - |
 | `native/net` | UDP and Steam transports, join codes | core |
-| `native/proxy` | `winhttp.dll`: forwards WinHTTP, loads the mod if asked to | - |
-| `native/mod` | `st2.dll`: hooks, bindings, features | core, net |
-| `launcher` | `StrandedTogether2.exe`: install, host, join, start | net (join codes) |
+| `native/mod` | `winhttp.dll`: forwards WinHTTP (`native/proxy/forwards.inc`), and is the mod if asked to: hooks, bindings, features | core, net |
+| `launcher` | `StrandedTogether2.exe`: check the files, host, join, copy the saves, start | net (join codes) |
 | `testenv` | `st2-testenv.exe`: hidden runs of one or more games | - |
 
 ## Contract: how a game is started
 
-`winhttp.dll` in the game folder is the only file we put there. **It does nothing** (plain forwarding) unless the process has the environment
+The player puts `StrandedTogether2.exe`, `winhttp.dll` and the folder `stranded_together_2` beside `DS2.exe`. `winhttp.dll` is the only file the game loads. **It does nothing** (plain forwarding) unless the process has the environment
 variable `ST2_DIR`, or `+st2_join` is on the command line (Steam started the game for an invitation). So a normal start from Steam is the
 untouched game.
 
 | Variable | Meaning |
 |---|---|
 | `ST2_DIR` | the instance folder: this game's settings, logs, status, sandbox. One per running game |
-| `ST2_DLL` | full path of `st2.dll`; default `<ST2_DIR>\st2.dll` |
 | `SteamAppId`, `SteamGameId` | `3280350`: Steam does not start the game a second time by itself |
 
 Command line: `-nolauncher` always; hidden test runs add `-noStreamline`.
 
-The instance folder of a normal player is `%LOCALAPPDATA%\StrandedTogether2`. In it:
+The instance folder of a normal player is `<game folder>\stranded_together_2`. In it:
 
 | Path | Written by | What |
 |---|---|---|
@@ -47,8 +45,9 @@ The instance folder of a normal player is `%LOCALAPPDATA%\StrandedTogether2`. In
 | `status.json` | mod, once a second, replaced atomically | everything a launcher or another tool shows |
 | `st2.log` | mod | the log; the previous one is `st2.prev.log` |
 | `crash\` | mod | minidumps with a small text file |
-| `saves\session0.st2`, `saves\session1.st2` | mod, host only | the last two sessions (docs/re/save-flow.md, section 8) |
-| `sandbox\Documents`, `sandbox\AppData` | game | redirected user folders when `redirect=1` |
+| `saves\<account>\session<n>.st2`, `game.txt` | mod, host only | the sessions, one file for each line of play, and which of the game's saves belong to which (docs/re/save-flow.md, section 8). `<account>` is a hash |
+| `saves\session0.st2`, `session1.st2` | 0.1.0 | its last two sessions: read, never written |
+| `sandbox\Documents`, `sandbox\AppData` | game | redirected user folders when `redirect=1` (or in the folder that `[game] sandbox` names) |
 
 ### st2.ini
 
@@ -63,11 +62,12 @@ loopback=0           ; udp: 1 = this PC only
 name=                ; empty: the Steam name
 token=...            ; guest: random 64-bit number (decimal), kept, so a returning player gets the same place
 max_players=8
-model=sam            ; recommended: sam, tomorrow; other names as the mod lists them
+model=sam            ; a key of native/mod/characters.hpp
 version=0.1.0
 [game]
 redirect=0           ; 1 = saves and settings go to the sandbox. Always 1 for guests and tests
-start=menu           ; menu, continue (the newest save), slot:<type>:<n>, session:<n> (the mod's own save), join (guest: load what the host sends)
+sandbox=             ; another folder for the sandbox: the game knows no paths over 260 letters. Empty: <ST2_DIR>\sandbox
+start=menu           ; menu, continue (the newest save), slot:<type>:<n>, session:<n> (the mod's own save; old<n>: one of 0.1.0), join (guest: load what the host sends)
 offline=1            ; block the game's own servers during a session
 [test]
 hidden=0             ; 1 = run without focus, never pause
@@ -79,7 +79,38 @@ fps=0                ; frame cap, 0 = none
 pad=0                ; 1 = scripted pad only, the real one is ignored
 pipe=                ; name of a control pipe (\\.\pipe\<name>), empty = none
 shots=               ; folder for screenshots asked for through the pipe
+[local]              ; two visible games on one PC. Left out: a normal game
+window=              ; left, right: this game's half of the main monitor. Empty = no local test
+input=host           ; host: keyboard and mouse, no controller. guest: controller, and keyboard and mouse too while its window is in front
 ```
+
+### Where a session starts: the main menu
+
+Everybody's game starts in its main menu, and the session is open from there on (`native/mod/title.cpp`, `transfer.cpp`; the menu itself: `re/title.md`).
+
+- **The host** has the game's menu as ever: Continue, Load Game, New Game. When a session of his is ahead of the game's newest save, "Continue the session" stands above them. Whatever he chooses is the shared world; the guests who are there already get it as soon as he stands in it.
+- **A guest's** first line says what is going on; Options and Quit are the only other entries. Everything his game says comes from this one line: no window, no message of the mod's.
+- **The host goes back to his menu:** the guests go back to theirs, wait, and come along with the next save. So does a guest whom the host does not take any more (after 5 s), whose host
+  said goodbye (10 s) or cannot be reached (60 s without a line).
+- **A guest goes back himself:** he is not fetched into the world again until he chooses the line, which then says "Join <name> again".
+
+`start=` other than `menu` skips the menu; that is for tests. A guest always has `join`.
+
+### Two windows on one PC
+
+`[local] window=` makes a game one of two that stand side by side: a window without a frame on the left or right half of the main monitor's work area. Both go on running, drawing
+and reading their input when they are not in front. Windows gives keys and mouse to the window in front only; the mouse is locked by that one alone and let go when it
+loses the front; only that one is heard. What whoever starts the two has to know:
+
+- `redirect=1` for both, and an instance folder (`ST2_DIR`) of its own for each: two games never share one save folder. Otherwise the game ends before it opens a file, with exit code 3;
+  `status.json` then has `"state":"failed"` and says why in `reason` and `errors`. A second game in a folder that is in use ends with 3 as well, and leaves the first one's files alone.
+- The mod copies the user's options into each sandbox, not the saves. A save for the host to load goes into
+  `<ST2_DIR>\sandbox\Documents\DEATH STRANDING 2 - ON THE BEACH\<SteamID64>\` before the start.
+- Both use one Steam account, so the session goes over UDP: `transport=udp`, `loopback=1`, one `secret` and `port` for both, a `name` each; `host=127.0.0.1:<port>` in the guest's file.
+- `SteamAppId` and `SteamGameId` in the environment of both. DS2 has no lock against a second copy; without these Steam starts the first one again instead.
+- The graphics settings are a private copy, made anew at every start: the user's own with the window changed, or the lowest with `[test] low=1`. `width` and `height` are not used. `[test] fps=60` caps a game's frame rate;
+  without a cap two games take each other's graphics card.
+- A half is higher than it is wide on most monitors, and the game keeps its picture at 16:9: with 2560x1440 each half shows 1280x720 with black above and below. Fullscreen or another size, chosen in the options, changes nothing.
 
 ### status.json
 
@@ -91,6 +122,7 @@ shots=               ; folder for screenshots asked for through the pipe
  "players":[{"id":1,"name":"B","state":"here","phase":"world","ping":43,"loss":0.01,"path":"relay","up":31000,"down":9000,"queued":0,
    "synced":true,"behind":0,"heals":0,"area":200,"pos":[1,2,3],
    "types":{"cargo":{"objects":812,"behind":0,"behind_ms":0,"heals":0}}}],
+ "title":{"ready":true,"line":"Waiting for B to choose a save","hidden":7},
  "features":{"cargo":{"state":"ok","note":"","counters":{"applied":10}}},
  "errors":[{"t":1735000000000,"text":"..."}]}
 ```
@@ -98,13 +130,14 @@ shots=               ; folder for screenshots asked for through the pipe
 `state`: `off`, `waiting` (for Steam), `joining`, `up`, `rejected` (`reason` says why), `failed`. `phase`: `boot`, `title`, `loading`, `world`,
 `cutscene`, `room`, `dead`. Feature `state`: `ok`, `off`, `waiting`, `degraded`, `failed`. On the host `players` has everybody but itself with
 the link's numbers; on a guest it has the host's line and the others' names. Readers must accept missing and unknown keys.
+`title`: `ready` = the menu is on the screen; `line` = what a guest's says; `hidden` = entries taken out of it (-1 no menu yet, -2 not the menu we know).
 `stalls`: how often the network's thread stood still for 50 to 100 ms, 100 to 250 ms, and longer.
 `behind` counts the objects a player has not confirmed yet; a few are normal while things move. `behind_ms`, how long the oldest of them has waited, tells whether it is stuck.
 
 ### Control pipe
 
 Text, one command per line (UTF-8, `\n`), answered by exactly one line of JSON: `{"ok":true,...}` or `{"ok":false,"error":"..."}`. Local clients only.
-Basic commands: `ping`, `status`, `pad a+b <ms>` or `pad <buttons|-> <lx> <ly> <rx> <ry> <lt> <rt> <ms>`, `shot <name>`, `start continue`, `start slot <type> <n>`, `quit`, `log <text>`;
+Basic commands: `ping`, `status`, `pad a+b <ms>` or `pad <buttons|-> <lx> <ly> <rx> <ry> <lt> <rt> <ms>`, `shot <name>`, `start continue`, `start slot <type> <n>`, `start title` (from the world back to the menu), `quit`, `log <text>`;
 features add their own as `<feature> <command> ...`; `help` lists them.
 
 ## Contract: a test run

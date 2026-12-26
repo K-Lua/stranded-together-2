@@ -4,6 +4,8 @@
 #include <xinput.h>
 
 #include "hook.hpp"
+#include "json.hpp"
+#include "local_rules.hpp"
 
 namespace st2::platform {
 namespace {
@@ -16,11 +18,27 @@ bind::Fn<bool()> WwiseReady{"platform", "WwiseIsInitialized"};
 bind::Var<u8*> g_profile{"platform", "PlayerProfilePtr"};
 bind::Var<u8> g_first_chance{"platform", "ReportFirstChanceFlag"};
 bind::Var<u8> g_quit{"platform", "AppQuitFlag"};
+bind::Fn<void(u8* window, u8* settings, bool visible)> SetWindowState{"platform", "GameWindowUpdateState"};
+bind::Fn<void(void* input, bool active)> InputSetActive{"platform", "NxInputSetActive"};
+bind::Fn<void(void* input, bool active)> PollPads{"platform", "NxInputPollPads"};
 
 constexpr char kKey[] = "Software\\KOJIMA PRODUCTIONS\\DEATH STRANDING 2 - ON THE BEACH";
 constexpr wchar_t kGameFolder[] = L"\\DEATH STRANDING 2 - ON THE BEACH";
 std::string g_key;             // the private settings key of a test game
 std::wstring g_documents, g_appdata, g_local;
+
+// Before the game has opened a file. A launcher reads the reason in status.json; a hidden game has nobody to read a message.
+void Refuse(const std::string& why) {
+    LogError("the game is stopped before it changes anything: %s", why.c_str());
+    if (FILE* f = _wfopen((Dir() + L"\\status.json").c_str(), L"wb")) {
+        const std::string s = Json().Int("v", 1).Int("pid", GetCurrentProcessId()).Int("t", static_cast<long long>(UnixMs())).Str("role", g_set.role).Str("state", "failed").Str("reason", why)
+            .Raw("errors", JsonList(RecentErrors(), [](const ErrorLine& e) { return Json().Int("t", static_cast<long long>(e.t)).Str("text", e.text).Object(); })).Object();
+        fwrite(s.data(), 1, s.size(), f);
+        fclose(f);
+    }
+    if (!g_set.hidden && g_set.window.empty()) MessageBoxW(nullptr, Wide("The game was stopped before it changed anything: " + why + ".").c_str(), L"Stranded Together 2", MB_ICONERROR);
+    TerminateProcess(GetCurrentProcess(), 3);
+}
 
 // ---------------------------------------------------------------- folders
 decltype(&SHGetFolderPathW) o_folder;
@@ -68,8 +86,13 @@ decltype(&RegCreateKeyExA) o_createkey;
 LSTATUS WINAPI RegCreate(HKEY k, LPCSTR sub, DWORD r, LPSTR cls, DWORD opt, REGSAM sam, const LPSECURITY_ATTRIBUTES sa, PHKEY out, LPDWORD disp) {
     return o_createkey(k, MapKey(sub).c_str(), r, cls, opt, sam, sa, out, disp);
 }
-void LowGraphics() {
-    // A copy of the user's settings with the graphics turned down, under a key of this instance.
+RECT Place() {
+    MONITORINFO m{sizeof m};
+    GetMonitorInfoW(MonitorFromPoint({}, MONITOR_DEFAULTTOPRIMARY), &m);
+    return local::Half(m.rcWork, g_set.window == "right");
+}
+void PrivateGraphics() {
+    // A copy of the user's settings for this instance, in a window and, with test.low, with everything turned down.
     u32 h = 2166136261u;
     for (wchar_t c : Dir()) h = (h ^ static_cast<u32>(towlower(c))) * 16777619u;
     g_key = Fmt("Software\\StrandedTogether2\\test-%08x", h);
@@ -83,21 +106,24 @@ void LowGraphics() {
         RegSetValueExA(k, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&v), 4);
         RegCloseKey(k);
     };
-    const DWORD w = static_cast<DWORD>(g_set.width), hgt = static_cast<DWORD>(g_set.height);
-    const struct { const char* n; DWORD v; } g[] = {
-        {"Version", 6}, {"Fullscreen", 0}, {"ExclusiveFullscreen", 0}, {"WindowLeft", 0}, {"WindowTop", 0}, {"WindowWidth", w}, {"WindowHeight", hgt},
-        {"UserWindowWidth", w}, {"UserWindowHeight", hgt}, {"WindowMaximized", 0}, {"VSync", 0}, {"DynamicResolutionTargetFPS", 0},
+    const RECT half = Place();
+    const DWORD w = static_cast<DWORD>(g_set.window.empty() ? g_set.width : half.right - half.left), hgt = static_cast<DWORD>(g_set.window.empty() ? g_set.height : half.bottom - half.top);
+    struct Value { const char* n; DWORD v; };
+    const Value window[] = {{"Fullscreen", 0}, {"ExclusiveFullscreen", 0}, {"WindowLeft", 0}, {"WindowTop", 0}, {"WindowWidth", w}, {"WindowHeight", hgt},
+        {"UserWindowWidth", w}, {"UserWindowHeight", hgt}, {"WindowMaximized", 0}};
+    const Value low[] = {{"Version", 6}, {"VSync", 0}, {"DynamicResolutionTargetFPS", 0},
         {"LatencyReductionMode", 0}, {"FrameGen", 0}, {"TextureQuality", 0}, {"TextureFiltering", 0}, {"ShadowQuality", 0}, {"ShadowResolution", 0},
         {"DOFQuality", 0}, {"MotionBlurScale", 0}, {"AmbientOcclusionQuality", 0}, {"LevelOfDetail", 0}, {"ScreenSpaceReflections", 0}, {"AA", 0},
         {"ScreenSpaceShadows", 0}, {"Lighting", 0}, {"TranslucencyQuality", 0}, {"TerrainQuality", 0}, {"CloudsQuality", 0}, {"UpscaleMethod", 0},
         {"HDR", 0}, {"IncreasedMemoryStreamingCache", 0}};
-    for (const auto& e : g) put("Graphics", e.n, e.v);
+    for (const Value& e : window) put("Graphics", e.n, e.v);
+    if (g_set.low) for (const Value& e : low) put("Graphics", e.n, e.v);
     put("", "ShowLauncher", 0);
     put("", "FirstRun", 0);
     RegCloseKey(to);
     o_open = hook::Import(nullptr, "RegOpenKeyExA", &RegOpen);
     o_createkey = hook::Import(nullptr, "RegCreateKeyExA", &RegCreate);
-    if (!o_open || !o_createkey) LogError("the game's registry calls were not found: test settings are not used");
+    if (!o_open || !o_createkey) LogError("the game's registry calls were not found: its graphics settings are the user's own");
 }
 
 // ---------------------------------------------------------------- servers, crash reports, the user's cloud
@@ -141,6 +167,76 @@ BOOL WINAPI NoForeground(HWND) { return TRUE; }
 void LeaveTheMouse() {
     if (!hook::Import(nullptr, "ClipCursor", &NoClip) || !hook::Import(nullptr, "SetCursorPos", &NoCursorPos) || !hook::Import(nullptr, "SetPhysicalCursorPos", &NoCursorPos) ||
         !hook::Import(nullptr, "SendInput", &NoInput) || !hook::Import(nullptr, "SetForegroundWindow", &NoForeground)) LogError("this hidden game can still take the user's mouse");
+}
+
+// ---------------------------------------------------------------- two windows on one PC (local_rules.hpp)
+// Windows gives keys and mouse buttons to the window in front only. All else the game asks for itself, and each of the two believes that it
+// is in front (Active above): the answers are made here.
+bool Front() {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    return pid == GetCurrentProcessId();
+}
+std::mutex g_mouse_mutex;
+local::MouseLock g_mouse;
+decltype(&ClipCursor) o_clip;
+decltype(&SetCursorPos) o_set, o_set_physical;
+decltype(&GetPhysicalCursorPos) o_get;
+decltype(&SendInput) o_send;
+void Do(local::MouseLock::Do what) {
+    if (what == local::MouseLock::Do::lock) o_clip(&g_mouse.wish());
+    else if (what == local::MouseLock::Do::free) o_clip(nullptr);
+}
+BOOL WINAPI LocalClip(const RECT* r) { std::lock_guard l(g_mouse_mutex); Do(g_mouse.Asked(r, Front())); return TRUE; }
+BOOL WINAPI LocalSet(int x, int y) { return Front() ? o_set(x, y) : TRUE; }
+BOOL WINAPI LocalSetPhysical(int x, int y) { return Front() ? o_set_physical(x, y) : TRUE; }
+UINT WINAPI LocalSend(UINT n, INPUT* in, int size) { return Front() ? o_send(n, in, size) : n; }
+// A mouse that moves over the other window would turn this game from the controller to the keyboard: it stays where it left.
+BOOL WINAPI LocalGet(LPPOINT p) {
+    static POINT last{};
+    std::lock_guard l(g_mouse_mutex);
+    if (Front() && !o_get(&last)) return FALSE;
+    *p = last;
+    return TRUE;
+}
+// Fullscreen, or another size from the options, ends here too.
+void (*o_state)(u8*, u8*, bool);
+void OnWindowState(u8* window, u8* settings, bool visible) {
+    const RECT r = Place();
+    At<u16>(settings, 0) = 0;             // Fullscreen, ExclusiveFullscreen
+    At<POINT>(settings, 0x08) = {};       // WindowLeft, Top
+    At<SIZE>(settings, 0x18) = {r.right - r.left, r.bottom - r.top};
+    At<u8>(settings, 0x20) = 0;           // WindowMaximized
+    o_state(window, settings, visible);
+    const HWND h = At<HWND>(window, 0x10);
+    SetWindowLongPtrW(h, GWL_STYLE, (GetWindowLongPtrW(h, GWL_STYLE) & WS_VISIBLE) | static_cast<LONG_PTR>(WS_POPUP | WS_CLIPCHILDREN | WS_SYSMENU | WS_MINIMIZEBOX));
+    SetWindowPos(h, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    RECT is{};
+    GetWindowRect(h, &is);
+    Log("local test: the window is at %ld,%ld, %ldx%ld", is.left, is.top, is.right - is.left, is.bottom - is.top);
+}
+void (*o_poll)(void*, bool);
+void NoPads(void* input, bool active) { o_poll(input, active && g_set.pad); }   // the controller is the guest's: here it is as in a game that is not in front; a scripted one is this game's
+void LocalEarly() {
+    if (const std::string why = local::Problem(g_set.window, g_set.input, g_set.redirect); !why.empty()) Refuse(why);
+    // Held as long as this game runs. A second one in the same folder has no log and no status there to say why it ends: they are the first one's.
+    if (CreateFileW((Dir() + L"\\local.lock").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, nullptr) == INVALID_HANDLE_VALUE) TerminateProcess(GetCurrentProcess(), 3);
+    o_clip = hook::Import(nullptr, "ClipCursor", &LocalClip);
+    o_set = hook::Import(nullptr, "SetCursorPos", &LocalSet);
+    o_set_physical = hook::Import(nullptr, "SetPhysicalCursorPos", &LocalSetPhysical);
+    o_get = hook::Import(nullptr, "GetPhysicalCursorPos", &LocalGet);
+    o_send = hook::Import(nullptr, "SendInput", &LocalSend);
+    if (!o_clip || !o_set || !o_set_physical || !o_get || !o_send) LogError("local test: the two games will fight for the mouse");
+}
+void LocalFrame() {
+    static bool was = false;
+    const bool front = Front();
+    if (was && !front && g_input && *g_input) InputSetActive(*g_input, false);   // a key held down now is released in the other window
+    was = front;
+    RECT now{};
+    GetClipCursor(&now);
+    std::lock_guard l(g_mouse_mutex);
+    Do(g_mouse.Look(front, now));
 }
 
 std::mutex g_pad_mutex;
@@ -189,10 +285,13 @@ void Early() {
     // A crash with a mod in the process is ours to look at, not the developer's: their reporter stays out.
     hook::Import("crs-client.dll", "crs_start_handler", reinterpret_cast<void*>(&NoCrashReporter));
     if (g_set.hidden) LeaveTheMouse();
+    if (!g_set.window.empty()) LocalEarly();   // over the line above: what a hidden game passes on ends there
     if (g_set.role == "off" && !g_set.redirect) return;
     if (g_set.offline && !hook::Import("WINHTTP.dll", "WinHttpConnect", reinterpret_cast<void*>(&NoConnect))) LogError("the game's servers could not be blocked");
     if (g_set.redirect) {
-        const std::wstring box = Dir() + L"\\sandbox";
+        // The game knows no paths over 260 letters: in a very long game folder the launcher names a shorter place.
+        const auto other = g_set.all.find("game.sandbox");
+        const std::wstring box = other != g_set.all.end() && !other->second.empty() ? Wide(other->second) : Dir() + L"\\sandbox";
         g_documents = box + L"\\Documents";
         g_appdata = box + L"\\AppData";
         g_local = box + L"\\LocalAppData";
@@ -207,19 +306,21 @@ void Early() {
         o_create = hook::Import(nullptr, "CreateFileW", &CreateFileGuard);
         o_find = hook::Import("steam_api64.dll", "SteamInternal_FindOrCreateUserInterface", &Find);
         if (!o_folder || !o_known || !o_create || !o_find) {
-            // Going on would write to the user's own saves.
-            LogError("the save folder could not be redirected: the game is stopped before it touches anything");
-            if (!GetEnvironmentVariableW(L"ST2_QUIET", nullptr, 0))
-                MessageBoxW(nullptr, L"Stranded Together 2 could not keep your own saves apart from this session.\nThe game was stopped before it changed anything.", L"Stranded Together 2", MB_ICONERROR);
-            TerminateProcess(GetCurrentProcess(), 3);
+            Refuse("your own saves could not be kept apart from this session");
         }
     }
-    if (g_set.low) LowGraphics();
+    if (g_set.low || !g_set.window.empty()) PrivateGraphics();
+}
+
+void Hooks() {
+    if (g_set.window.empty()) return;
+    hook::Install(SetWindowState, &OnWindowState, &o_state);
+    if (g_set.input == "host") hook::Install(PollPads, &NoPads, &o_poll);
 }
 
 void FirstFrame() {
     if (g_first_chance && *g_first_chance) Log("note: the game reports handled faults");
-    if (g_set.hidden) hook::Install(WindowIsActive, &Active, &o_active);
+    if (g_set.hidden || !g_set.window.empty()) hook::Install(WindowIsActive, &Active, &o_active);
     if (g_set.pad && g_xinput_get) *g_xinput_get = reinterpret_cast<void*>(&PadState);
 }
 
@@ -229,10 +330,15 @@ void EveryFrame() {
     if (g_set.pad && g_input && *g_input && At<i32>(*g_input, 0x6A4) != 2) { At<i32>(*g_input, 0x6A0) = At<i32>(*g_input, 0x6A4) = 2; At<u8>(*g_input, 0x6A8) = 1; }
     // Never pause because another window is in front, in any session.
     if (g_profile && *g_profile) if (u8* options = At<u8*>(*g_profile, 0xA0)) options[0x7A] = 0;
-    static u64 mute_ms = 0;
-    if (g_set.mute && SetOutputVolume && WwiseReady && NowMs() > mute_ms) {
-        mute_ms = NowMs() + 1000;
-        Guarded("mute", [] { if (WwiseReady()) SetOutputVolume(0, 0.0f); });
+    if (!g_set.window.empty()) LocalFrame();
+    if (g_set.mute || !g_set.window.empty()) {
+        static u64 again = 0;                // now and then: another output device begins at full volume
+        static float is = -1;
+        const float want = g_set.mute || !Front() ? 0.0f : 1.0f;
+        if (want != is || NowMs() > again) {
+            again = NowMs() + 1000;
+            Guarded("volume", [&] { if (WwiseReady()) { SetOutputVolume(0, want); is = want; } });
+        }
     }
     if (g_set.fps > 0) {
         static u64 next = 0;

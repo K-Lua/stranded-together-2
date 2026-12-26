@@ -8,10 +8,13 @@
 #include "../net/join_code.hpp"
 #include "../net/steam_transport.hpp"
 #include "../net/udp_transport.hpp"
+#include "bind.hpp"
 #include "json.hpp"
 
 namespace st2::session {
 namespace {
+
+bind::Var<u8> Quitting{"platform", "AppQuitFlag"};   // the game's own way out was taken
 
 std::mutex g_mutex;                         // the objects below; never held while the game runs our code
 std::unique_ptr<UdpTransport> g_udp;
@@ -97,7 +100,7 @@ void Loop() {
         for (auto& [type, info] : g_types) g_node->replica().Register(type, info);
         for (u16 id : g_host_only) g_node->HostOnly(id);
     }
-    for (u64 last = NowMs(); g_run;) {
+    for (u64 last = NowMs(); g_run && !(Quitting && *Quitting);) {
         const u64 now = NowMs(), gap = now - std::exchange(last, now);
         if (gap >= 50) ++g_stalls[gap >= 250 ? 2 : gap >= 100 ? 1 : 0];
         g_node->Tick(now);
@@ -208,6 +211,10 @@ void OnEvent(u16 id, bool host_only, Handler h) {
 }
 bool Send(PlayerId to, u16 id, Bytes data, Chan chan) { Node* n = Live(); if (!n || !g_up) return false; auto l = n->lock(); return n->Send(to, id, std::move(data), chan); }
 std::size_t BulkLeft(PlayerId to) { Node* n = Live(); if (!n) return 0; auto l = n->lock(); return n->BulkLeft(to); }
+int Arriving() { Node* n = Live(); if (!n) return -1; auto l = n->lock(); return n->BulkArriving(); }
+RejectReason Refused() { Node* n = Live(); if (!n) return RejectReason::none; auto l = n->lock(); return n->state() == Node::State::rejected ? n->reject_reason() : RejectReason::none; }
+bool HostClosed() { Node* n = Live(); if (!n) return false; auto l = n->lock(); return n->closed(); }
+std::string Failure() { std::lock_guard l(g_mutex); return g_state == 5 ? g_reason : ""; }
 
 const char* StateName() {
     static const char* const names[] = {"off", "waiting", "joining", "up", "rejected", "failed"};

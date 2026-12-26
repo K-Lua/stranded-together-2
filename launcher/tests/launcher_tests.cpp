@@ -5,6 +5,9 @@
 #include <cstdlib>
 #include <string>
 
+#include "../../native/mod/session_file.hpp"
+#include "../../native/mod/characters.hpp"
+#include "../../native/mod/local_rules.hpp"
 #include "../logic/json.hpp"
 #include "../logic/launcher.hpp"
 #include "../logic/report.hpp"
@@ -37,7 +40,8 @@ struct Temp {
 };
 
 constexpr char kSecret[] = "7QK2MX9RT4PB8WZ3HCNA", kOther[] = "K4M8TW2ZR6XC0VJ5DQ9P", kHostId[] = "76561197960291111";
-const std::string kOurs = std::string("MZ ours ") + std::string("S\0T\0" "2\0_\0D\0I\0R\0", 14) + " v1";
+const std::string kFirst = std::string("MZ first ") + std::string("S\0T\0" "2\0_\0D\0I\0R\0", 14) + " v1";      // 0.1.0 had no version information
+const fs::path kGameFolder = fs::path(L"DEATH STRANDING 2 - ON THE BEACH") / L"76561197960265738";
 
 // ---------------------------------------------------------------- groups
 void TestIni() {
@@ -85,12 +89,11 @@ void TestVdf() {
     SAME(g.build, kKnownBuild);
     CHECK(!g.updating);
     t.Put(L"Games D/steamapps/appmanifest_3280350.acf", manifest("24000000", "1026"));
-    for (const fs::path& picked : {game, game / L"DS2.exe", game.parent_path()}) {
-        g = GameAt(t.dir / picked);
-        CHECK(!g.dir.empty() && fs::equivalent(g.dir, t.dir / game));
-        SAME(g.build, "24000000");
-        CHECK(g.updating);
-    }
+    g = GameAt(t.dir / game);
+    CHECK(!g.dir.empty() && fs::equivalent(g.dir, t.dir / game));
+    SAME(g.build, "24000000");
+    CHECK(g.updating);
+    CHECK(GameAt(t.dir / game.parent_path()).dir.empty());               // the folder itself has to be it
     CHECK(GameAt(t.dir / L"Steam").dir.empty());
     CHECK(GameAt(t.dir / L"not there").dir.empty());
     t.Put(L"Copy/DS2.exe", "x");
@@ -130,42 +133,74 @@ void TestCode() {
 
 // The mod's own saves of sessions, and what a start as host does with them.
 void TestSaves() {
-    CHECK(ValidStart("session:0") && ValidStart("session:1") && !ValidStart("session:2") && !ValidStart("session:"));
+    CHECK(ValidStart("session:0") && ValidStart("session:17") && ValidStart("session:old1") && !ValidStart("session:old2") && !ValidStart("session:") && !ValidStart("session:x"));
     Temp t;
-    const std::uint64_t id = 76561197960265738ull;
-    const auto find = [&] { return FindSaves(t.dir / L"docs", t.dir / L"st2", id); };
-    const auto put = [&](int n, std::uint64_t session, std::int64_t ms, std::size_t lost) {
-        kept::Head h;
-        h.session = session;
-        h.unix_ms = ms;
-        h.bytes = 100;
-        t.Put(fs::path(L"st2") / kept::kFolder / kept::kNames[n], std::string(reinterpret_cast<const char*>(&h), sizeof h) + std::string(100 - lost, 'x'));
-    };
+    const std::uint64_t id = 76561197960265738ull, owner = kept::Owner(id);
+    const fs::path folder = t.dir / L"st2" / kept::kFolder;
+    const auto find = [&](std::uint64_t who = 76561197960265738ull) { return FindSaves(t.dir / L"docs", t.dir / L"st2", who); };
     const std::int64_t now = UnixMs();
+    const auto put = [&](std::uint64_t line, std::uint64_t base, std::int64_t ms, std::uint32_t play) {
+        kept::Head h;
+        h.order = static_cast<std::uint64_t>(ms);
+        h.unix_ms = ms;
+        h.play_s = play;
+        const int n = kept::Store(folder, owner, {line, base}, h, "a world");
+        CHECK(n >= 0);
+        return n;
+    };
     State s;
     s.saves = find();
-    CHECK(s.saves.last < 0 && !s.saves.newer());
-    SAME(StartValue(s), "continue");
-    t.Put(fs::path(L"docs") / L"DEATH STRANDING 2 - ON THE BEACH" / std::to_wstring(id) / L"autosave3.dat", "x");
-    put(0, 5, now - 7200000, 0);
-    s.saves = find();
-    CHECK(s.saves.last == 0 && s.saves.before < 0 && !s.saves.newer() && std::abs(s.saves.game_ms - now) < 60000);
-    SAME(StartValue(s), "continue");                            // the game saved later
-    put(1, 6, now + 60000, 0);
-    s.saves = find();
-    CHECK(s.saves.last == 1 && s.saves.before == 0 && s.saves.newer());
-    SAME(StartValue(s), "session:1");
-    s.begin = Begin::session_before;
-    SAME(StartValue(s), "session:0");
-    s.begin = Begin::game_save;
-    SAME(StartValue(s), "continue");
-    s.begin.reset();
-    s.set.continue_save = false;
+    CHECK(s.saves.all.empty() && s.saves.trouble.empty());
     SAME(StartValue(s), "menu");
-    s.set.continue_save = true;
-    put(1, 6, now + 60000, 1);                                  // cut off: the one before it counts
+    s.begin = "session:0";                                      // chosen, but it is gone
+    SAME(StartValue(s), "menu");
+    t.Put(fs::path(L"docs") / L"DEATH STRANDING 2 - ON THE BEACH" / std::to_wstring(id) / L"autosave3.dat", "x");
+    const int older = put(1, 0, now - 7200000, 148800);
     s.saves = find();
-    CHECK(s.saves.last == 0 && s.saves.before < 0);
+    CHECK(s.saves.all.size() == 2 && !s.saves.session_first() && s.saves.all[1].start == "session:" + std::to_string(older) && std::abs(s.saves.all[0].ms - now) < 60000);
+    SAME(StartValue(s), "session:0");
+    const int newer = put(2, 0, now + 60000, 700);              // a short try, later than everything
+    CHECK(newer != older);
+    s.saves = find();
+    CHECK(s.saves.session_first() && s.saves.all.size() == 3 && s.saves.all[1].game());
+    CHECK(s.saves.longer == 2 && s.saves.all[2].play_s == 148800);
+    SAME(Describe(s.saves.all[2], now).substr(0, 13), "41 h 20 min, ");
+    SAME(Describe(s.saves.all[0], now).substr(0, 8), "11 min, ");
+    CHECK(find(id + 1).all.empty());                            // another account sees neither
+    // What the mod noted about the game's save counts more than the clock.
+    kept::Journal j;
+    j.Add({kept::Id{1}, 2, 0, static_cast<std::uint64_t>(now + 70000), 800, s.saves.all[1].ms});
+    CHECK(kept::WriteJournal(folder, owner, j));
+    s.saves = find();
+    CHECK(s.saves.all[0].game() && s.saves.all[0].play_s == 800);
+    // Damaged, of another version, held by somebody: said, never offered, and still there.
+    const fs::path first = kept::PathOf(folder, owner, older, false);
+    std::string bytes = ReadFile(first).value();
+    bytes.back() ^= 1;
+    CHECK(WriteFile(first, bytes));
+    const Saves seen = s.saves;
+    s.saves = FindSaves(t.dir / L"docs", t.dir / L"st2", id, &seen);
+    CHECK(s.saves.all.size() == 2 && s.saves.trouble.find("damaged") != std::string::npos && fs::exists(first));
+    bytes[4] = 9;
+    CHECK(WriteFile(first, bytes));
+    CHECK(find().trouble.find("another version") != std::string::npos);
+    fs::remove(first);
+    {
+        const kept::Handle held(CreateFileW(kept::PathOf(folder, owner, newer, false).c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr));
+        CHECK(find().trouble.find("cannot be opened") != std::string::npos);
+    }
+    CHECK(find().trouble.empty());
+    // A file of 0.1.0 is offered, whoever's it is: it does not say.
+    kept::Head old;
+    old.version = 1;
+    old.order = 4;
+    old.unix_ms = now - 9 * 86400000ll;
+    old.bytes = 5;
+    t.Put(fs::path(L"st2") / kept::kFolder / L"session1.st2", std::string(reinterpret_cast<const char*>(&old), kept::kOldHead) + "world");
+    s.saves = find();
+    CHECK(s.saves.all.size() == 3);
+    SAME(s.saves.all[2].start, "session:old1");
+    CHECK(Describe(s.saves.all[2], now).starts_with("20"));     // no play time in it
     CHECK(When(now, now).starts_with("today at ") && When(now - 86400000, now).starts_with("yesterday at ") && When(now - 9 * 86400000ll, now).starts_with("20"));
 }
 
@@ -174,16 +209,27 @@ void TestSession() {
     // Settings: written, read, and what somebody added stays.
     t.Put(L"launcher.ini", "; note\n[launcher]\nextra=1\nport=99\nmax_players=300\nhost_secret=bad\n");
     Settings s = LoadSettings(t.dir / L"launcher.ini");
-    CHECK(s.port == kDefaultPort && s.max_players == kUsualPlayers && s.host_secret.empty() && s.model == "sam" && !s.lan && s.continue_save);
-    s = {Role::guest, kSecret, "code", "Sam; the \n porter", "tomorrow", true, 30000, "10.0.0.2", 12, false, L"C:\\Spiele\\\u00d6"};
+    CHECK(s.port == kDefaultPort && s.max_players == kUsualPlayers && s.host_secret.empty() && s.character.empty() && !s.lan && !s.debug && s.test.fps == 60);
+    s = {Role::guest, kSecret, "code", "Sam; the \n porter", "fragile", true, 30000, "10.0.0.2", 12, true, {L"C:\\Spiele\\\u00d6", "sam", "porter", 0, true}};
     CHECK(SaveSettings(t.dir / L"launcher.ini", s));
     CHECK(t.Get(L"launcher.ini").find("; note\n[launcher]\nextra=1\n") == 0);
     s.name = CleanName(s.name);
     CHECK(SaveSettings(t.dir / L"launcher.ini", s));
     const Settings r = LoadSettings(t.dir / L"launcher.ini");
-    CHECK(r.role == Role::guest && r.host_secret == kSecret && r.lan && r.port == 30000 && r.max_players == 12 && !r.continue_save && r.game_dir == s.game_dir && r.lan_address == "10.0.0.2");
+    CHECK(r.role == Role::guest && r.host_secret == kSecret && r.lan && r.port == 30000 && r.max_players == 12 && r.lan_address == "10.0.0.2" && r.debug && r.character == "fragile");
+    CHECK(r.test.save_folder == s.test.save_folder && r.test.host == "sam" && r.test.guest == "porter" && r.test.fps == 0 && r.test.load);
     SAME(r.name, "Sam the  porter");
     SAME(CleanName(std::string(100, 'a')), std::string(32, 'a'));
+    // 0.1.0 wrote "sam" for everybody who had not picked, and wanted the newest save loaded: neither is somebody's choice.
+    t.Put(L"old.ini", "[launcher]\nmodel=sam\ncontinue=1\n");
+    SAME(LoadSettings(t.dir / L"old.ini").character, "");
+    t.Put(L"old.ini", "[launcher]\nmodel=tomorrow\n");
+    SAME(LoadSettings(t.dir / L"old.ini").character, "tomorrow");
+    SAME(CharacterFor("", Role::host), "sam");
+    SAME(CharacterFor("", Role::guest), "tomorrow");
+    SAME(CharacterFor("porter", Role::guest), "porter");
+    for (const Character& c : kCharacters) CHECK(*c.key && *c.name && std::ranges::count(kCharacters, std::string_view(c.key), &Character::key) == 1);
+    for (const char* need : {kHostCharacter, kRecommendedCharacter}) CHECK(std::ranges::count(kCharacters, std::string_view(need), &Character::key) == 1);
 
     // A host plays on the real saves.
     Ini ini = Ini::Parse("[session]\ntoken=77\n[test]\npipe=x ; keep\n");
@@ -193,7 +239,7 @@ void TestSession() {
     h.version = "0.1.0";
     WriteSession(ini, h);
     SAME(ini.Text(), std::string("[session]\ntoken=77\nrole=host\ntransport=steam\nsecret=") + kSecret +
-                         "\nhost=\nport=27020\nloopback=0\nname=Sam\nmax_players=8\nmodel=sam\nversion=0.1.0\n[test]\npipe=x ; keep\n\n[game]\nredirect=0\nstart=continue\noffline=1\n");
+                         "\nhost=\nport=27020\nloopback=0\nname=Sam\nmax_players=8\nmodel=sam\nversion=0.1.0\n[test]\npipe=x ; keep\n\n[game]\nredirect=0\nstart=menu\noffline=1\n");
     // A guest never does.
     Session g;
     g.role = Role::guest;
@@ -226,11 +272,21 @@ void TestSession() {
         SAME(fresh.Get("session", "token"), token);
     }
 
+    // A sandbox somewhere else is written down, and taken back when the usual place will do again.
+    g.sandbox = L"D:\\short";
+    WriteSession(ini, g);
+    SAME(ini.Get("game", "sandbox"), "D:\\short");
+    WriteSession(ini, h);
+    SAME(ini.Get("game", "sandbox"), "");
+    CHECK(SandboxFor(L"C:\\Games\\DS2\\stranded_together_2", L"D:\\x") == L"C:\\Games\\DS2\\stranded_together_2\\sandbox");
+    const fs::path deep = L"C:\\" + std::wstring(180, L'g') + L"\\stranded_together_2";
+    CHECK(SandboxFor(deep, L"D:\\x") == L"D:\\x");
+
     // The guest's options go into the sandbox, saves do not, and his own folder stays as it is.
-    const fs::path game = fs::path(L"DEATH STRANDING 2 - ON THE BEACH") / L"76561197960265738";
+    const fs::path game = kGameFolder;
     t.Put(L"docs" / game / L"game_settings.cfg", "mine");
     t.Put(L"docs" / game / L"checkpointsave0.dat", "save");
-    const auto copy = [&] { CopyGuestOptions(t.dir / L"docs", t.dir / L"st2", 76561197960265738ull); };
+    const auto copy = [&] { CopyGuestOptions(t.dir / L"docs", t.dir / L"st2" / L"sandbox", 76561197960265738ull); };
     const fs::path box = L"st2/sandbox/Documents" / game;
     copy();
     SAME(t.Get(box / L"game_settings.cfg"), "mine");
@@ -247,126 +303,269 @@ void TestSession() {
     SAME(t.Get(L"docs" / game / L"checkpointsave0.dat"), "save");
 }
 
-void TestInstall() {
+// Whose winhttp.dll it is: only ever looked at. `ours` has the version information of the real one, and the tests' version.
+void TestFiles(const fs::path& ours) {
     Temp t;
-    t.Put(L"mod/winhttp.dll", kOurs);
-    fs::create_directories(t.dir / L"game");
-    const fs::path ship = t.dir / L"mod/winhttp.dll", game = t.dir / L"game";
-    std::string why;
-    CHECK(CheckModFile(ship, game) == ModFile::missing);
-    CHECK(Install(ship, game, false, why) && CheckModFile(ship, game) == ModFile::current);
-    CHECK(Install(ship, game, false, why));
-    t.Put(L"mod/winhttp.dll", kOurs + " v2");
-    CHECK(CheckModFile(ship, game) == ModFile::old);
-    CHECK(Install(ship, game, false, why) && CheckModFile(ship, game) == ModFile::current);
-    CHECK(!t.Has(L"game/winhttp.dll.before-st2"));                       // our own old file is not worth keeping
-    CHECK(Uninstall(game, why) && fs::is_empty(game));
-    CHECK(Uninstall(game, why));
-
-    // Somebody else's file: only with permission, kept, and back afterwards.
-    t.Put(L"game/winhttp.dll", "MZ other mod");
-    CHECK(CheckModFile(ship, game) == ModFile::foreign);
-    CHECK(!Install(ship, game, false, why) && !why.empty());
-    SAME(t.Get(L"game/winhttp.dll"), "MZ other mod");
-    CHECK(Uninstall(game, why));
-    SAME(t.Get(L"game/winhttp.dll"), "MZ other mod");
-    CHECK(Install(ship, game, true, why) && CheckModFile(ship, game) == ModFile::current);
-    SAME(t.Get(L"game/winhttp.dll.before-st2"), "MZ other mod");
-    t.Put(L"game/winhttp.dll", "MZ newer other mod");
-    CHECK(Install(ship, game, true, why));
-    SAME(t.Get(L"game/winhttp.dll.before-st2"), "MZ other mod");
-    SAME(t.Get(L"game/winhttp.dll.before-st2-2"), "MZ newer other mod");
-    CHECK(Uninstall(game, why));
-    SAME(t.Get(L"game/winhttp.dll"), "MZ newer other mod");
-
-    // A file that cannot even be read is not "removed".
-    const HANDLE locked = CreateFileW((game / L"winhttp.dll").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-    CHECK(!Uninstall(game, why) && !why.empty());
+    const fs::path dll = t.dir / L"winhttp.dll";
+    CHECK(ReadModDll(dll, ST2_LAUNCHER_VERSION).what == ModFile::missing);
+    t.Put(L"winhttp.dll", "MZ other mod");
+    CHECK(ReadModDll(dll, ST2_LAUNCHER_VERSION).what == ModFile::foreign);
+    t.Put(L"winhttp.dll", kFirst);
+    CHECK(ReadModDll(dll, ST2_LAUNCHER_VERSION).what == ModFile::other_version);
+    SAME(ReadModDll(dll, ST2_LAUNCHER_VERSION).version, "0.1.0");
+    fs::copy_file(ours, dll, fs::copy_options::overwrite_existing);
+    CHECK(ReadModDll(dll, ST2_LAUNCHER_VERSION).what == ModFile::ours);
+    const ModDll other = ReadModDll(dll, "9.0.0");
+    CHECK(other.what == ModFile::other_version);
+    SAME(other.version, ST2_LAUNCHER_VERSION);
+    wchar_t windows[MAX_PATH];
+    GetSystemDirectoryW(windows, MAX_PATH);
+    CHECK(ReadModDll(fs::path(windows) / L"winhttp.dll", ST2_LAUNCHER_VERSION).what == ModFile::foreign);      // with somebody else's version information
+    const HANDLE locked = CreateFileW(dll.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(ReadModDll(dll, ST2_LAUNCHER_VERSION).what == ModFile::unreadable);
     CloseHandle(locked);
 
-    // The game holds the file: a sentence, and nothing is lost.
-    fs::remove(game / L"winhttp.dll");
-    CHECK(Install(ship, game, false, why));
-    t.Put(L"mod/winhttp.dll", kOurs + " v3");
-    const HANDLE held = CreateFileW((game / L"winhttp.dll").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-    CHECK(!Install(ship, game, false, why) && why.find("Close the game") != why.npos);
-    CHECK(!Uninstall(game, why) && why.find("Close the game") != why.npos);
-    CloseHandle(held);
-    SAME(t.Get(L"game/winhttp.dll"), kOurs + " v2");
-    CHECK(!t.Has(L"game/winhttp.dll.new"));
+    // Every kind that is not ours is in the way, with something to do about it.
+    State s;
+    s.steam = {{}, true, true, {76561197960265738ull, "Porter"}};
+    CHECK(Notices(s).empty());
+    for (const ModFile what : {ModFile::missing, ModFile::other_version, ModFile::foreign, ModFile::unreadable}) {
+        s.mod.what = what;
+        CHECK(Notices(s).size() == 1 && Notices(s)[0].blocks && Notices(s)[0].fix == Fix::open_folder);
+    }
+    s.mod.what = ModFile::ours;
+    s.writable = false;
+    CHECK(Notices(s).size() == 1 && Notices(s)[0].blocks);
+    s.placed = false;
+    CHECK(Notices(s).size() == 1 && Notices(s)[0].blocks);
 }
 
-// A whole start with a fake game: install, st2.ini, environment, status, end.
-void TestStart(const fs::path& fake) {
+void TestBackup() {
     Temp t;
-    t.Put(L"mod/winhttp.dll", kOurs);
-    t.Put(L"mod/st2.dll", "MZ the mod");
-    fs::create_directories(t.dir / L"game");
-    fs::copy_file(fake, t.dir / L"game/launcher_fake_game.exe");
-    const fs::path instance = t.dir / L"in stance";
-    Launcher l({t.dir / L"mod", instance, t.dir / L"docs"}, "0.1.0");
-    CHECK(ValidSecret(l.s.set.host_secret));
-    SAME(Launcher({t.dir / L"mod", instance, t.dir / L"docs"}, "0.1.0").s.set.host_secret, l.s.set.host_secret);   // the code stays
+    const fs::path saves = t.dir / L"docs" / L"DEATH STRANDING 2 - ON THE BEACH", backups = t.dir / L"st2" / L"backups", mine = L"docs" / kGameFolder;
+    std::string why;
+    const auto copies = [&] { return FilesIn(backups).size(); };
+    CHECK(BackUp(saves, backups, why) && copies() == 0 && NewestBackup(backups).made_ms == 0);       // nothing to copy yet
+    t.Put(mine / L"checkpointsave0.dat", "one");
+    t.Put(mine / L"Download" / L"x.bin", "below");
+    t.Put(fs::path(L"docs") / L"DEATH STRANDING 2 - ON THE BEACH" / L"game.log", "log");
+    CHECK(BackUp(saves, backups, why) && copies() == 1);
+    Backup b = NewestBackup(backups);
+    CHECK(std::abs(b.made_ms - UnixMs()) < 60000);
+    SAME(ReadFile(b.dir / L"76561197960265738" / L"checkpointsave0.dat").value_or(""), "one");
+    SAME(ReadFile(b.dir / L"76561197960265738" / L"Download" / L"x.bin").value_or(""), "below");
+    CHECK(!fs::exists(b.dir / L"game.log") && ReadFile(b.dir / L"backup.txt").value_or("").find(PathText(saves)) != std::string::npos);
+    CHECK(BackUp(saves, backups, why) && copies() == 1);                                            // nothing changed: no second copy
+    t.Put(L"docs/DEATH STRANDING 2 - ON THE BEACH/game.log", "a longer log");
+    CHECK(BackUp(saves, backups, why) && copies() == 1);
+
+    // The newest five stay. Folders that are not ours are never deleted, whatever they are called.
+    fs::rename(b.dir, backups / L"2020-01-01 00.00.00");
+    for (int i = 1; i <= 5; ++i) fs::copy(backups / L"2020-01-01 00.00.00", backups / (L"2020-01-0" + std::to_wstring(i + 1) + L" 00.00.00"), fs::copy_options::recursive);
+    t.Put(L"st2/backups/2019-01-01 00.00.00/mine.txt", "the player's");
+    t.Put(L"st2/backups/keep/backup.txt", "the player's");
+    t.Put(L"st2/backups/2021-01-01 00.00.00.unfinished/half.dat", "half");
+    t.Put(mine / L"checkpointsave0.dat", "changed");
+    CHECK(BackUp(saves, backups, why));
+    CHECK(!t.Has(L"st2/backups/2020-01-01 00.00.00") && !t.Has(L"st2/backups/2020-01-02 00.00.00") && t.Has(L"st2/backups/2020-01-03 00.00.00") && t.Has(L"st2/backups/2020-01-06 00.00.00"));
+    CHECK(t.Has(L"st2/backups/2019-01-01 00.00.00/mine.txt") && t.Has(L"st2/backups/keep/backup.txt") && !t.Has(L"st2/backups/2021-01-01 00.00.00.unfinished"));
+    b = NewestBackup(backups);
+    SAME(ReadFile(b.dir / L"76561197960265738" / L"checkpointsave0.dat").value_or(""), "changed");
+
+    // A file that cannot be read: a sentence, no half copy, and the old ones stay.
+    t.Put(mine / L"checkpointsave0.dat", "changed again");
+    const std::size_t before = copies();
+    const HANDLE locked = CreateFileW((t.dir / mine / L"checkpointsave0.dat").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(!BackUp(saves, backups, why) && why.find("checkpointsave0.dat") != why.npos && why.find("Windows says") != why.npos && copies() == before);
+    CloseHandle(locked);
+    SAME(t.Get(mine / L"checkpointsave0.dat"), "changed again");
+
+    // Paths longer than Windows' old limit.
+    const fs::path deep = t.dir / std::wstring(120, L'a') / std::wstring(120, L'b');
+    CHECK(BackUp(saves, deep, why) && NewestBackup(deep).made_ms != 0);
+    std::error_code ec;
+    fs::remove_all(LongPath(t.dir / std::wstring(120, L'a')), ec);
+    CHECK(!ec);
+}
+
+// A place like a player's: the game's folder with the launcher's files in it. The game that starts is the fake one, under its own name.
+struct Place {
+    Temp t;
+    fs::path game = t.dir / L"ga me", instance = game / L"stranded_together_2", old = t.dir / L"old";
+    explicit Place(const fs::path& fake) {
+        t.Put(L"ga me/DS2.exe", "not a program");
+        fs::copy_file(fake, game / L"launcher_fake_game.exe");
+    }
+    Folders Dirs() const { return {game, instance, t.dir / L"docs", old}; }
+    void Ready(Launcher& l) const {
+        l.s.game = {game, game / L"launcher_fake_game.exe", "1", false};
+        l.s.steam = {{}, true, true, {76561197960265738ull, "Porter"}};
+    }
+};
+
+// A whole start with a fake game: st2.ini, environment, status, end.
+void TestStart(const fs::path& fake) {
+    Place at(fake);
+    const Temp& t = at.t;
+    const fs::path& instance = at.instance;
+    // Outside the game's folder nothing is written and nothing starts.
+    {
+        fs::create_directories(t.dir / L"downloads");
+        Launcher lost({t.dir / L"downloads", t.dir / L"downloads/stranded_together_2", t.dir / L"docs", at.old}, "0.2.0");
+        lost.Save();
+        lost.NewCode();
+        std::string why;
+        CHECK(!lost.s.placed && !lost.Start(Role::host, {}, why) && !why.empty() && fs::is_empty(t.dir / L"downloads"));
+    }
+    // The files of 0.1.0 are copied once; the old ones stay.
+    t.Put(L"old/launcher.ini", std::string("[launcher]\nhost_secret=") + kOther + "\nmodel=tomorrow\n");
+    t.Put(L"old/st2.ini", "[session]\ntoken=77\n");
+    t.Put(fs::path(L"old") / kept::kFolder / L"session0.st2", "kept");
+    Launcher l(at.Dirs(), "0.2.0");
+    CHECK(l.s.placed && l.s.writable);
+    SAME(l.s.set.host_secret, kOther);
+    SAME(l.s.set.character, "tomorrow");
+    SAME(t.Get(instance / kept::kFolder / L"session0.st2"), "kept");
+    SAME(Ini::Parse(t.Get(instance / L"st2.ini")).Get("session", "token"), "77");
+    CHECK(t.Has(L"old/launcher.ini") && t.Has(fs::path(L"old") / kept::kFolder / L"session0.st2"));
     const std::string before = l.s.set.host_secret;
     l.NewCode();
-    CHECK(l.s.set.host_secret != before);
+    CHECK(ValidSecret(l.s.set.host_secret) && l.s.set.host_secret != before);
+    SAME(Launcher(at.Dirs(), "0.2.0").s.set.host_secret, l.s.set.host_secret);                // the code stays, and the old one does not come back
 
     JoinCode code;
-    CHECK(ParseCode(HostCode(kOther, kHostId, "0.1.0"), code) == CodeStatus::ok);
+    CHECK(ParseCode(HostCode(kOther, kHostId, "0.2.0"), code) == CodeStatus::ok);
     std::string why;
-    CHECK(l.Start(Role::guest, code, false, why) == Started::no && !why.empty());        // no game, no Steam
-    CHECK(Notices(l.s).size() == 2);
-    l.s.game = {t.dir / L"game", t.dir / L"game/launcher_fake_game.exe", "1", false};
-    l.s.steam = {{}, true, true, {76561197960265738ull, "Porter"}};
-    CHECK(Notices(l.s).size() == 1 && !Notices(l.s)[0].blocks);                          // an unknown build is a warning
-    t.Put(L"game/winhttp.dll", "MZ other mod");
-    CHECK(l.Start(Role::guest, code, false, why) == Started::foreign_dll && l.s.play == Play::idle);
+    l.s.mod.what = ModFile::missing;
+    CHECK(!l.Start(Role::guest, code, why) && !why.empty() && l.s.play == Play::idle);
+    l.s.mod.what = ModFile::ours;
+    at.Ready(l);
+    CHECK(Notices(l.s).size() == 1 && !Notices(l.s)[0].blocks);                               // an unknown build is a warning
     SetEnvironmentVariableW(L"ST2_FAKE_MS", L"1500");
     SetEnvironmentVariableW(L"ST2_DIR", L"must be replaced");
-    CHECK(l.Start(Role::guest, code, true, why) == Started::yes);
+    CHECK(l.Start(Role::guest, code, why));
     SAME(why, "");
     CHECK(l.s.play == Play::starting);
     for (int i = 0; i < 40 && l.s.play == Play::starting; ++i) { Sleep(50); l.ReadLive(); }
     CHECK(l.s.play == Play::running && l.s.live.state == "joining" && l.s.role == Role::guest);
-const std::string dir = PathText(t.dir);
-    SAME(t.Get(instance / L"started.txt"), "\"" + PathText(l.s.game.exe) + "\" -nolauncher\n" + PathText(instance) + "\n" + PathText(instance / L"st2.dll") + "\n3280350\n3280350\n" + dir + "\\game\n");
-    SAME(t.Get(instance / L"st2.dll"), "MZ the mod");
+    SAME(t.Get(instance / L"started.txt"), "\"" + PathText(l.s.game.exe) + "\" -nolauncher\n" + PathText(instance) + "\n3280350\n3280350\n" + PathText(at.game) + "\n");
     for (int i = 0; i < 60 && l.s.play == Play::running; ++i) { Sleep(50); l.ReadLive(); }
     CHECK(l.s.play == Play::closed && l.s.after.empty());
-    const Ini ini = Ini::Parse(t.Get(instance / L"st2.ini"));
+    Ini ini = Ini::Parse(t.Get(instance / L"st2.ini"));
     SAME(ini.Get("session", "role"), "guest");
+    SAME(ini.Get("session", "token"), "77");
     SAME(ini.Get("game", "redirect"), "1");
-    SAME(t.Get(L"game/winhttp.dll.before-st2"), "MZ other mod");
+    SAME(ini.Get("game", "start"), "join");
     SAME(LoadSettings(instance / L"launcher.ini").join_code, FormatCode(code));
 
     // As host; the status of the last game must not count for this one. It ends before it reports: that is worth a word.
+    t.Put(L"docs" / kGameFolder / L"checkpointsave0.dat", "one");
+    l.StartBackup();
+    CHECK(l.s.copying);
+    for (int i = 0; i < 100 && !l.BackupDone(why); ++i) Sleep(20);
+    CHECK(why.empty() && !l.s.copying && l.s.backup.made_ms != 0 && l.s.backup.dir.parent_path() == l.BackupFolder());
     SetEnvironmentVariableW(L"ST2_FAKE_MS", L"0");
-    CHECK(l.Start(Role::host, {}, false, why) == Started::yes);
+    l.s.begin = "continue";
+    l.s.saves.all = {{"continue", 1}};
+    CHECK(l.Start(Role::host, {}, why));
+    CHECK(l.s.begin.empty());                                                               // the choice was for this start only
     SAME(l.s.live_code, HostCode(l.s));
     l.ReadLive();
     CHECK(l.s.play == Play::starting);
-    SAME(Ini::Parse(t.Get(instance / L"st2.ini")).Get("game", "redirect"), "0");
+    ini = Ini::Parse(t.Get(instance / L"st2.ini"));
+    SAME(ini.Get("game", "redirect"), "0");
+    SAME(ini.Get("game", "start"), "continue");
     Sleep(1000);
     // A launcher that is opened while the game runs finds it, with the code the game was started with.
     SetEnvironmentVariableW(L"ST2_FAKE_MS", L"2500");
     l.s.set.lan = true;
     l.s.lan = {{"192.168.1.5", "Ethernet"}};
     l.s.play = Play::closed;
-    CHECK(l.Start(Role::host, {}, false, why) == Started::yes);
+    CHECK(l.Start(Role::host, {}, why));
+    SAME(Ini::Parse(t.Get(instance / L"st2.ini")).Get("game", "start"), "menu");
     const std::string lan_code = HostCode(l.s);
-    Launcher second({t.dir / L"mod", instance, t.dir / L"docs"}, "0.1.0");
-    second.s.game = l.s.game;
-    second.s.steam = l.s.steam;
+    Launcher second(at.Dirs(), "0.2.0");
+    at.Ready(second);
     second.s.lan = l.s.lan;
     second.s.set.lan = false;
     for (int i = 0; i < 40 && second.s.play != Play::running; ++i) { Sleep(50); second.ReadLive(); }
     CHECK(second.s.play == Play::running && second.s.live.valid);
     SAME(second.s.live_code, second.s.role == Role::host ? lan_code : "");
-    t.Put(L"in stance/crash/a.txt", "x");
+    t.Put(instance / L"crash/a.txt", "x");
     for (int i = 0; i < 80 && second.s.play == Play::running; ++i) { Sleep(50); second.ReadLive(); }
     CHECK(second.s.play == Play::closed && second.s.after.size() == 1 && second.s.after[0].title == "The game crashed");
-    CHECK(l.Remove(why));
-    SAME(t.Get(L"game/winhttp.dll"), "MZ other mod");
+
+    // Without friends: the local line only, and no code that somebody could be given.
+    SetEnvironmentVariableW(L"ST2_FAKE_MS", L"0");
+    second.s.set.lan = false;
+    CHECK(second.Start(Role::host, {}, why, true));
+    ini = Ini::Parse(t.Get(instance / L"st2.ini"));
+    CHECK(second.s.live_code.empty() && ini.Get("session", "transport") == "udp" && ini.Get("session", "loopback") == "1" && ini.Get("game", "redirect") == "0");
+    Sleep(700);
+}
+
+// The test with two windows: both on copies, and only the two processes that were started here are ended.
+void TestLocal(const fs::path& fake) {
+    Place at(fake);
+    const Temp& t = at.t;
+    const fs::path mine = L"docs" / kGameFolder, box = at.instance / L"local/host/sandbox/Documents" / kGameFolder;
+    Launcher l(at.Dirs(), "0.2.0");
+    at.Ready(l);
+    std::string why;
+    CHECK(!l.StartTest(why) && !why.empty() && !l.test.Running());                            // no save to copy
+    t.Put(mine / L"checkpointsave0.dat", "older");
+    fs::last_write_time(t.dir / mine / L"checkpointsave0.dat", fs::file_time_type::clock::now() - std::chrono::hours(1));
+    t.Put(mine / L"autosave1.dat", "newest");
+    t.Put(mine / L"profile.dat", "the player's");
+    l.s.set.test.guest = "fragile";
+    l.s.set.test.fps = 30;
+    SetEnvironmentVariableW(L"ST2_FAKE_MS", L"60000");
+    CHECK(l.StartTest(why) && l.test.Running() && l.s.test_runs);
+    SAME(why, "");
+    CHECK(!l.Start(Role::host, {}, why) && why.find("local test") != why.npos);
+    SAME(t.Get(box / L"autosave1.dat"), "newest");
+    CHECK(!t.Has(box / L"checkpointsave0.dat"));
+    const Ini host = Ini::Parse(t.Get(at.instance / L"local/host/st2.ini")), guest = Ini::Parse(t.Get(at.instance / L"local/guest/st2.ini"));
+    for (const Ini* i : {&host, &guest}) {
+        SAME(i->Get("game", "redirect"), "1");
+        SAME(i->Get("session", "transport"), "udp");
+        SAME(i->Get("session", "loopback"), "1");
+        SAME(i->Get("test", "fps"), "30");
+        SAME(local::Problem(i->Get("local", "window"), i->Get("local", "input"), i->Get("game", "redirect") == "1"), "");      // what the game refuses
+    }
+    CHECK(host.Get("session", "secret") == guest.Get("session", "secret") && host.Get("session", "port") == guest.Get("session", "port") && host.Get("session", "secret") != l.s.set.host_secret);
+    SAME(host.Get("game", "start"), "menu");
+    SAME(guest.Get("game", "start"), "join");
+    SAME(host.Get("session", "model"), "sam");
+    SAME(guest.Get("session", "model"), "fragile");
+    SAME(host.Get("local", "window") + host.Get("local", "input"), "lefthost");
+    SAME(guest.Get("local", "window") + guest.Get("local", "input"), "rightguest");
+    SAME(guest.Get("session", "host"), "127.0.0.1:" + host.Get("session", "port"));
+    for (int i = 0; i < 240 && l.test.games[1].play != Play::running; ++i) { Sleep(50); l.ReadLive(); }
+    CHECK(l.test.games[0].play == Play::running && l.test.games[1].play == Play::running && l.test.games[1].live.role == Role::guest);
+    CHECK(l.s.play == Play::idle);                                                            // the test is not the player's own game
+    const std::uint32_t pids[] = {l.test.games[0].live.pid, l.test.games[1].live.pid};
+    CHECK(pids[0] && pids[1] && pids[0] != pids[1] && ProcessRuns(pids[0], l.s.game.exe) && ProcessRuns(pids[1], l.s.game.exe));
+    CHECK(!l.test.Reset(why) && !why.empty());
+    l.CloseTest();
+    CHECK(!l.test.Running() && !ProcessRuns(pids[0], l.s.game.exe) && !ProcessRuns(pids[1], l.s.game.exe));
+
+    // The copies go on from the last test until they are reset. The player's own files never change.
+    t.Put(box / L"autosave1.dat", "played on");
+    SetEnvironmentVariableW(L"ST2_FAKE_MS", L"0");
+    CHECK(l.StartTest(why));
+    SAME(t.Get(box / L"autosave1.dat"), "played on");
+    l.CloseTest();
+    CHECK(l.test.Reset(why) && !t.Has(at.instance / L"local/host/sandbox"));
+    // A folder that was picked: with all its saves, from the folder below it.
+    t.Put(L"saves/a/slotsave1.dat", "s1");
+    t.Put(L"saves/a/slotsave2.dat", "s2");
+    l.s.set.test.save_folder = t.dir / L"saves";
+    CHECK(FindSaveFolder(t.dir / L"saves") == t.dir / L"saves" / L"a" && FindSaveFolder(t.dir / L"old").empty());
+    CHECK(l.StartTest(why));
+    l.CloseTest();
+    CHECK(t.Has(box / L"slotsave1.dat") && t.Has(box / L"slotsave2.dat") && !t.Has(box / L"autosave1.dat"));
+    CHECK(t.Get(mine / L"autosave1.dat") == "newest" && t.Get(mine / L"checkpointsave0.dat") == "older" && FilesIn(t.dir / mine).size() == 3);
 }
 
 void TestStatus() {
@@ -403,7 +602,18 @@ void TestStatus() {
         CHECK(v.problems.size() == 1 && (v.problems[0].title == "Strange") == (std::string(reason) == "strange"));
     }
     CHECK(ReadStatus(R"({"state":"joining","role":"guest","uptime":20})", "", now).problems.empty());
-    CHECK(ReadStatus(R"({"state":"joining","role":"guest","uptime":100})", "", now).problems.size() == 1);
+    CHECK(ReadStatus(R"({"state":"joining","role":"guest","uptime":400})", "", now).problems.size() == 1);
+    // In the menu: the host chooses, the guest waits.
+    const auto title = [&](const char* role, const char* phase, const char* players) {
+        return ReadStatus(std::string(R"({"state":"up","role":")") + role + R"(","game_state":{"phase":")" + phase + R"("},"players":[)" + players + "]}", "", now).title;
+    };
+    SAME(title("host", "title", ""), "Choose a save in the game");
+    SAME(title("guest", "title", R"({"id":0,"state":"here","phase":"title"})"), "Waiting for the host");
+    SAME(title("guest", "title", R"({"id":0,"state":"here","phase":"world"})"), "Waiting for the host");
+    SAME(title("guest", "title", ""), "Waiting for the host");
+    SAME(title("guest", "loading", R"({"id":0,"state":"here","phase":"world"})"), "Loading");
+    SAME(title("host", "loading", R"({"id":1,"state":"here","phase":"world"})"), "Playing together");      // he travels, the others play on
+    CHECK(title("host", "world", "") != "Choose a save in the game" && title("guest", "world", R"({"id":0,"state":"here","phase":"world"})") != "Waiting for the host");
     CHECK(ReadStatus(R"({"state":"up","players":[{"name":"D","ping":300,"loss":0.1}],"features":{"a_b":{"state":"failed","note":"x"},"c":{"state":"degraded"},"d":{"state":"new"}}})", "", now).problems.size() == 3);
     CHECK(ReadStatus(R"({"state":"up","t":1735000070000})", "", now).problems.size() == 1);   // silent for 30 s
     CHECK(ReadStatus(R"({"state":7,"players":{"a":1},"errors":"x","features":[1],"session":null})", "", now).valid);   // wrong types: no crash
@@ -420,15 +630,17 @@ void TestReport() {
     t.Put(L"crash/a.txt", "crashed in c:/users/Jane Doe/b");
     t.Put(L"crash/a.dmp", "MEMORY");
     t.Put(L"sandbox/Documents/checkpointsave0.dat", "SAVEGAME");
-    t.Put(L"st2.dll", "MZ");
-    const fs::path zip = MakeReport(t.dir, "about C:\\Users\\Jane Doe\\Games", {kSecret}, "x");
+    t.Put(L"backups/2026-01-01 00.00.00/76561197960265738/autosave1.dat", "SAVEGAME");
+    t.Put(L"local/host/st2.ini", "[session]\nrole=host\nsecret=ABCDEFGHJKMNPQRSTVWX\n");
+    t.Put(L"local/host/st2.log", "both have ABCDEFGHJKMNPQRSTVWX\n");
+    const fs::path zip = MakeReport({{"", t.dir}, {"test-host/", t.dir / L"local/host"}}, "about C:\\Users\\Jane Doe\\Games", {kSecret}, "x");
     CHECK(!zip.empty());
     const std::string all = ReadFile(zip).value_or("");
-    for (const char* never : {kSecret, kOther, kHostId, "Jane", "1234567890123", "MEMORY", "SAVEGAME", "launcher.ini", "st2.dll", ".dmp", "7QK2M-"}) {
+    for (const char* never : {kSecret, kOther, kHostId, "Jane", "1234567890123", "MEMORY", "SAVEGAME", "launcher.ini", ".dmp", "7QK2M-", "ABCDEFGHJKMNPQRSTVWX"}) {
         if (all.find(never) != all.npos) std::printf("the report contains %s\n", never);
         CHECK(all.find(never) == all.npos);
     }
-    for (const char* there : {"about.txt", "st2.ini", "st2.log", "st2.prev.log", "status.json", "crash/a.txt", "secret=(removed)", "token=(removed)", "role=guest", "name=Higgs", "steam:...1111",
+    for (const char* there : {"about.txt", "st2.ini", "st2.log", "st2.prev.log", "status.json", "crash/a.txt", "test-host/st2.log", "secret=(removed)", "token=(removed)", "role=guest", "name=Higgs", "steam:...1111",
                               "C:\\Users\\(user)\\AppData", "\"C:\\\\Users\\\\(user)\\\\a\"", "c:/users/(user)/b", "DST2-(removed) now"}) {
         if (all.find(there) == all.npos) std::printf("the report lacks %s\n", there);
         CHECK(all.find(there) != all.npos);
@@ -439,7 +651,7 @@ void TestReport() {
     while (log.size() < (4u << 20) + 20) log += line;
     for (std::size_t more = 0; more < line.size(); more += 7) {
         t.Put(L"st2.log", log + std::string(more, 'x'));
-        const std::string cut = ReadFile(MakeReport(t.dir, "", {kSecret}, "cut")).value_or("");
+        const std::string cut = ReadFile(MakeReport({{"", t.dir}}, "", {kSecret}, "cut")).value_or("");
         for (const char* never : {"7QK2M", "X9RT4", "PB8WZ", "3HCNA", "0291111"}) CHECK(!cut.empty() && cut.find(never) == cut.npos);
     }
     // Windows itself can open it.
@@ -472,7 +684,9 @@ void TestWriteIni(const fs::path& exe) {
     SAME(ini().Get("game", "start"), "menu");
     CHECK(run(L"--role host --loopback --udp 27031") == 0);
     SAME(Trim(t.Get(L"out.txt")), code);                                 // the same folder keeps its code
-    CHECK(run(L"--role guest --loopback --model tomorrow --code " + Wide(code)) == 0);
+    SAME(ini().Get("game", "start"), "menu");
+    SAME(ini().Get("session", "model"), "sam");
+    CHECK(run(L"--role guest --loopback --code " + Wide(code)) == 0);
     SAME(ini().Get("session", "role"), "guest");
     SAME(ini().Get("session", "host"), "127.0.0.1:27031");
     SAME(ini().Get("session", "transport"), "udp");
@@ -495,7 +709,9 @@ int wmain(int argc, wchar_t** argv) {
     else if (group == "vdf") TestVdf();
     else if (group == "code") TestCode();
     else if (group == "session") { TestSession(); TestSaves(); }
-    else if (group == "install") TestInstall();
+    else if (group == "files") TestFiles(program);
+    else if (group == "backup") TestBackup();
+    else if (group == "localtest") TestLocal(program);
     else if (group == "start") TestStart(program);
     else if (group == "status") TestStatus();
     else if (group == "report") TestReport();
