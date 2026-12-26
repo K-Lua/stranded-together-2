@@ -1,0 +1,19 @@
+#pragma once
+// Detours of the game's functions (MinHook) and of its imports.
+#include "bind.hpp"
+
+namespace st2::hook {
+
+// Creates and enables. False (logged): not there or refused.
+bool Install(const bind::Item& target, void* detour, void** original);
+template <class R, class... A> bool Install(const bind::Fn<R(A...)>& target, R (*detour)(A...), R (**original)(A...)) {
+    return Install(static_cast<const bind::Item&>(target), reinterpret_cast<void*>(detour), reinterpret_cast<void**>(original));
+}
+// Exchanges the game's pointer to an imported function (this exe's calls only). Returns the original, nullptr if it is not imported.
+// dll nullptr: whichever it is imported from.
+void* Import(const char* dll, const char* name, void* replacement);
+template <class F> F Import(const char* dll, const char* name, F replacement) {
+    return reinterpret_cast<F>(Import(dll, name, reinterpret_cast<void*>(replacement)));
+}
+
+} // namespace st2::hook

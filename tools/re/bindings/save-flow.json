@@ -1,0 +1,866 @@
+[
+ {
+  "name": "g_NxAppImpl",
+  "kind": "global",
+  "va": "0x14a1bb550",
+  "proto": "NxAppImpl*",
+  "confidence": "proven",
+  "note": "+0xBA docs root wchar[260], +0x310 appdata root, +0xD88 documents-missing flag"
+ },
+ {
+  "name": "g_NxSteamImpl",
+  "kind": "global",
+  "va": "0x14a1bb5d8",
+  "proto": "NxSteamImpl*",
+  "confidence": "proven",
+  "note": "vt+0x48 = steam id used for the user: folder"
+ },
+ {
+  "name": "g_GameModule",
+  "kind": "global",
+  "va": "0x14623e338",
+  "proto": "GameModule*",
+  "confidence": "proven",
+  "note": "+0x298 SaveGameSystem, +0x340/+0x348 save entries, +0x490 state object, +0x20 pause count, +0x4D8 preloaded save hash"
+ },
+ {
+  "name": "g_GameModule_app",
+  "kind": "global",
+  "va": "0x146281f40",
+  "proto": "GameModule*",
+  "confidence": "proven",
+  "note": "Application's own pointer to the same object"
+ },
+ {
+  "name": "g_DSGameState",
+  "kind": "global",
+  "va": "0x14623e4c0",
+  "proto": "DSGameState*",
+  "confidence": "proven",
+  "note": "+0x160/+0x168 current bits, +0x170/+0x178 next bits, +0x180 SRWLOCK"
+ },
+ {
+  "name": "g_DSSaveCoordinator",
+  "kind": "global",
+  "va": "0x14623e538",
+  "proto": "DSSaveCoordinator*",
+  "confidence": "proven",
+  "note": "+0x130 pending type (-1 none), +0x2F3 result, +0x220/+0x221/+0x228 last save"
+ },
+ {
+  "name": "g_SaveDataSystem",
+  "kind": "global",
+  "va": "0x146247270",
+  "proto": "SaveDataSystemPC*",
+  "confidence": "proven",
+  "note": "vt+0x18 list, vt+0x38 refresh name, vt+0x50 create slot"
+ },
+ {
+  "name": "g_AreaManager",
+  "kind": "global",
+  "va": "0x146266968",
+  "proto": "AreaManager*",
+  "confidence": "proven",
+  "note": "+0x50 u16 current, +0x54 requested, +0xA4 reason, +0xA8 active; class name not read"
+ },
+ {
+  "name": "g_UIManager",
+  "kind": "global",
+  "va": "0x14623ebf8",
+  "proto": "UIManager**",
+  "confidence": "proven",
+  "note": "*g = object holding the UI root pointer at +0; root+0x19B8 page manager"
+ },
+ {
+  "name": "g_GameSettings",
+  "kind": "global",
+  "va": "0x146281f60",
+  "proto": "void*",
+  "confidence": "proven",
+  "note": "+0x50 -> settings with AllowSaveGames at +0x20 (name likely)"
+ },
+ {
+  "name": "g_ProfileModule",
+  "kind": "global",
+  "va": "0x146281f68",
+  "proto": "void*",
+  "confidence": "proven",
+  "note": "[+0xA0]+1 = current difficulty byte (likely)"
+ },
+ {
+  "name": "g_AppWantedMode",
+  "kind": "global",
+  "va": "0x14628200c",
+  "proto": "u32",
+  "confidence": "proven",
+  "note": "SelectAndLoadGame sets 2 when 0"
+ },
+ {
+  "name": "g_AppAppliedMode",
+  "kind": "global",
+  "va": "0x146282008",
+  "proto": "u32",
+  "confidence": "proven",
+  "note": "applied application mode"
+ },
+ {
+  "name": "g_AppModeDirty",
+  "kind": "global",
+  "va": "0x146282040",
+  "proto": "u8",
+  "confidence": "proven",
+  "note": "set to 1 by SelectAndLoadGame"
+ },
+ {
+  "name": "g_SlotListCount",
+  "kind": "global",
+  "va": "0x14a1de5f0",
+  "proto": "u32",
+  "confidence": "proven",
+  "note": "cached save list count; +8 = entries of 0x40 bytes: +0 name String, +8 time (100 ns since 1601, whole seconds, later with every write), +0x2A version, +0x2B flags (0x20: area 800). Lock: SaveDataSystem+0x60"
+ },
+ {
+  "name": "g_SlotListEntries",
+  "kind": "global",
+  "va": "0x14a1de5f8",
+  "proto": "void*",
+  "confidence": "proven",
+  "note": "cached save list, 0x40 bytes each"
+ },
+ {
+  "name": "g_SaveKeyConst",
+  "kind": "global",
+  "va": "0x143466d50",
+  "proto": "u8[16]",
+  "confidence": "proven",
+  "note": "bytes 4..15 are used in the file key"
+ },
+ {
+  "name": "g_SaveOwnerString",
+  "kind": "global",
+  "va": "0x1444e5550",
+  "proto": "String",
+  "confidence": "proven",
+  "note": "always empty in this build, so no account check"
+ },
+ {
+  "name": "iat_SHGetFolderPathW",
+  "kind": "global",
+  "va": "0x142c16730",
+  "proto": "IAT slot",
+  "confidence": "proven",
+  "note": "redirect lever for saves, profile, config, logs"
+ },
+ {
+  "name": "iat_CreateFileW",
+  "kind": "global",
+  "va": "0x142c16f40",
+  "proto": "IAT slot",
+  "confidence": "proven",
+  "note": "self-test only"
+ },
+ {
+  "name": "iat_MoveFileExW",
+  "kind": "global",
+  "va": "0x142c16fb8",
+  "proto": "IAT slot",
+  "confidence": "proven",
+  "note": "self-test only"
+ },
+ {
+  "name": "iat_DeleteFileW",
+  "kind": "global",
+  "va": "0x142c16f48",
+  "proto": "IAT slot",
+  "confidence": "proven",
+  "note": "self-test only"
+ },
+ {
+  "name": "NxAppImpl_vtable",
+  "kind": "vtable",
+  "va": "0x143223d30",
+  "proto": "",
+  "confidence": "proven",
+  "note": "+0xD0 docs root, +0xD8 appdata root"
+ },
+ {
+  "name": "NxSteamImpl_vtable",
+  "kind": "vtable",
+  "va": "0x143221200",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "GameModule_vtable",
+  "kind": "vtable",
+  "va": "0x14318a6e0",
+  "proto": "",
+  "confidence": "proven",
+  "note": "+0x40 Pause, +0x48 Unpause"
+ },
+ {
+  "name": "SaveGameSystem_vtable",
+  "kind": "vtable",
+  "va": "0x1431833a8",
+  "proto": "",
+  "confidence": "proven",
+  "note": "embedded at GameModule+0x298"
+ },
+ {
+  "name": "DSSaveCoordinator_vtable",
+  "kind": "vtable",
+  "va": "0x1431fd490",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "SaveDataSystemPC_vtable",
+  "kind": "vtable",
+  "va": "0x1433e9998",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "SaveDataSlotPC_vtable",
+  "kind": "vtable",
+  "va": "0x1433e9a28",
+  "proto": "",
+  "confidence": "proven",
+  "note": "+0x28 Read, +0x30 Write, +0x38 Delete, +0x40 done, +0x48 result"
+ },
+ {
+  "name": "GameModuleStateLoading_vtable",
+  "kind": "vtable",
+  "va": "0x14318a510",
+  "proto": "",
+  "confidence": "proven",
+  "note": "state id 1"
+ },
+ {
+  "name": "GameModuleStateSyncingObjects_vtable",
+  "kind": "vtable",
+  "va": "0x14318a438",
+  "proto": "",
+  "confidence": "proven",
+  "note": "state id 3"
+ },
+ {
+  "name": "GameModuleStatePreGame_vtable",
+  "kind": "vtable",
+  "va": "0x14318a958",
+  "proto": "",
+  "confidence": "proven",
+  "note": "state id 4"
+ },
+ {
+  "name": "GameModuleStateInGame_vtable",
+  "kind": "vtable",
+  "va": "0x14318a348",
+  "proto": "",
+  "confidence": "proven",
+  "note": "state id 5"
+ },
+ {
+  "name": "DSUITitleMenuFunction_vtable",
+  "kind": "vtable",
+  "va": "0x1432c6028",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSUITitleMenuController_vtable",
+  "kind": "vtable",
+  "va": "0x1432c59f8",
+  "proto": "",
+  "confidence": "proven",
+  "note": "controller id 0x25; +0x30 action, +0x51 difficulty"
+ },
+ {
+  "name": "NxGameStateImpl_vtable",
+  "kind": "vtable",
+  "va": "0x14321cb60",
+  "proto": "",
+  "confidence": "proven",
+  "note": "only skimmed; not needed so far"
+ },
+ {
+  "name": "AppBuildPaths",
+  "kind": "func",
+  "va": "0x140d0bf20",
+  "proto": "void(NxAppImpl*, ...)",
+  "confidence": "proven",
+  "note": "calls SHGetFolderPathW for Documents and AppData"
+ },
+ {
+  "name": "RegisterFileDevices",
+  "kind": "func",
+  "va": "0x1400c42e0",
+  "proto": "void(...)",
+  "confidence": "proven",
+  "note": "registers user:, docs:, appdata:, user_screenshots:"
+ },
+ {
+  "name": "StartSave",
+  "kind": "func",
+  "va": "0x1406bb130",
+  "proto": "void(SaveGameSystem*, u8 type, i8 slot, u32, char, String* title, u64[2]* id, u64, char mode, void* req)",
+  "confidence": "proven",
+  "note": "single save start; guest lever: force slot -2"
+ },
+ {
+  "name": "RequestLoad",
+  "kind": "func",
+  "va": "0x1406ba6b0",
+  "proto": "void(SaveGameSystem*, u32 four, u8 type, i8 slot, u8 reason, u8 subReason, u8 one, u32 minusOne)",
+  "confidence": "proven",
+  "note": "single in-game load start; silent when refused"
+ },
+ {
+  "name": "SaveGameSystem_Tick",
+  "kind": "func",
+  "va": "0x1406bb890",
+  "proto": "void(SaveGameSystem*)",
+  "confidence": "proven",
+  "note": "entry state machine"
+ },
+ {
+  "name": "SaveGameSystem_Serialize",
+  "kind": "func",
+  "va": "0x1406bd450",
+  "proto": "void(SaveGameSystem*, Entry*)",
+  "confidence": "proven",
+  "note": "worker job, fills the 16 MB buffer"
+ },
+ {
+  "name": "SaveGameSystem_WriteFile",
+  "kind": "func",
+  "va": "0x1406be220",
+  "proto": "void(SaveGameSystem*, Entry*)",
+  "confidence": "proven",
+  "note": "skipped when slot is -2"
+ },
+ {
+  "name": "SaveGameSystem_Restore",
+  "kind": "func",
+  "va": "0x1406be860",
+  "proto": "bool(SaveGameSystem*, Entry*)",
+  "confidence": "proven",
+  "note": "buffer to world"
+ },
+ {
+  "name": "SaveHashWrite",
+  "kind": "func",
+  "va": "0x1406b7490",
+  "proto": "void(SaveGameSystem*, HashInfo*)",
+  "confidence": "proven",
+  "note": "MD5 of data into buffer+0x1EC, first byte ^ 6"
+ },
+ {
+  "name": "SaveHashCheck",
+  "kind": "func",
+  "va": "0x1406b74d0",
+  "proto": "void(SaveGameSystem*)",
+  "confidence": "proven",
+  "note": "file reads only; result at +0x198"
+ },
+ {
+  "name": "SaveHashCompare",
+  "kind": "func",
+  "va": "0x1406b7550",
+  "proto": "u8(_, u64 have[2], u64 stored[2])",
+  "confidence": "proven",
+  "note": "1 = ok"
+ },
+ {
+  "name": "MD5",
+  "kind": "func",
+  "va": "0x1400bcdc0",
+  "proto": "u8[16]*(out, data, u32 size)",
+  "confidence": "proven",
+  "note": "checked offline on the 100% save"
+ },
+ {
+  "name": "SaveFlagByte",
+  "kind": "func",
+  "va": "0x1406b7ff0",
+  "proto": "u8(u8)",
+  "confidence": "proven",
+  "note": "bit 7 must match buffer+0x25"
+ },
+ {
+  "name": "SaveTypeName",
+  "kind": "func",
+  "va": "0x1406b8150",
+  "proto": "String*(u8 type)",
+  "confidence": "proven",
+  "note": "file name prefix"
+ },
+ {
+  "name": "SaveListLatest",
+  "kind": "func",
+  "va": "0x1406b8e90",
+  "proto": "void(u8 typeMask, Array* out)",
+  "confidence": "proven",
+  "note": "sorted cached slots"
+ },
+ {
+  "name": "DeleteSave",
+  "kind": "func",
+  "va": "0x1406c0040",
+  "proto": "void(SaveGameSystem*, u8 type, i8 slot)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "SaveGameExists",
+  "kind": "func",
+  "va": "0x140678450",
+  "proto": "bool(_, u8 typeMask, u8 type, i8 slot, u8)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "SelectAndLoadGame",
+  "kind": "func",
+  "va": "0x140678fb0",
+  "proto": "void(_, u8 type, i8 slot, u8 reason, u8 subReason)",
+  "confidence": "proven",
+  "note": "exists check, RequestLoad, app mode"
+ },
+ {
+  "name": "ReloadLast",
+  "kind": "func",
+  "va": "0x140b65820",
+  "proto": "void(_, u8 reason, u8 subReason)",
+  "confidence": "proven",
+  "note": "uses coordinator last type/slot"
+ },
+ {
+  "name": "ReloadLastNow",
+  "kind": "func",
+  "va": "0x14067b1b0",
+  "proto": "void(u8 reason)",
+  "confidence": "proven",
+  "note": "type All, slot -2 (Memory)"
+ },
+ {
+  "name": "PreloadLastSave",
+  "kind": "func",
+  "va": "0x140709e50",
+  "proto": "void(GameModule*)",
+  "confidence": "proven",
+  "note": "reason 2, sub reason 4 (title preload)"
+ },
+ {
+  "name": "ReturnToTitle",
+  "kind": "func",
+  "va": "0x14070a100",
+  "proto": "void(_, bool preloadLast, bool)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "BlankStart",
+  "kind": "func",
+  "va": "0x14070a300",
+  "proto": "void(GameModule*)",
+  "confidence": "proven",
+  "note": "RequestLoad reason 5"
+ },
+ {
+  "name": "RequestNewGame",
+  "kind": "func",
+  "va": "0x14070a9f0",
+  "proto": "void(GameModule*)",
+  "confidence": "likely",
+  "note": "sets +0x4D6 bits 2 and 4 for the tick; name is ours"
+ },
+ {
+  "name": "UIQueueLoad",
+  "kind": "func",
+  "va": "0x14149fbb0",
+  "proto": "void(UIRoot* root, u8 type, u8 slot, u8 reason, u32 subReason)",
+  "confidence": "proven",
+  "note": "root = **(void***)0x14623EBF8; used by the load menu"
+ },
+ {
+  "name": "UIPageManagerTick",
+  "kind": "func",
+  "va": "0x1414a5cb0",
+  "proto": "void(PageManager*)",
+  "confidence": "proven",
+  "note": "runs the queued load"
+ },
+ {
+  "name": "Title_OnContinueGame",
+  "kind": "func",
+  "va": "0x1414ddd60",
+  "proto": "void(DSUITitleMenuFunction*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Title_OnNewGame",
+  "kind": "func",
+  "va": "0x1414de120",
+  "proto": "void(DSUITitleMenuFunction*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Title_OnSelectLoadSlot",
+  "kind": "func",
+  "va": "0x1414de300",
+  "proto": "void(DSUITitleMenuFunction*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Title_OnPressAcceptDifficulty",
+  "kind": "func",
+  "va": "0x1414de920",
+  "proto": "void(DSUITitleMenuFunction*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Title_OnStartGameFlowImpl",
+  "kind": "func",
+  "va": "0x1414df240",
+  "proto": "void(DSUITitleMenuFunction*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "GetCurrentArea",
+  "kind": "func",
+  "va": "0x1406a5b30",
+  "proto": "u16(GameModule*)",
+  "confidence": "proven",
+  "note": "EDSArea value"
+ },
+ {
+  "name": "AreaFromCampaign",
+  "kind": "func",
+  "va": "0x140be5470",
+  "proto": "u16(u16 campaignId)",
+  "confidence": "proven",
+  "note": "fallback when the area manager is off"
+ },
+ {
+  "name": "GetCampaignId",
+  "kind": "func",
+  "va": "0x1426f4aa0",
+  "proto": "u16(void* campaign)",
+  "confidence": "proven",
+  "note": "argument is [GameModule+0x4B0]"
+ },
+ {
+  "name": "ChangeArea",
+  "kind": "func",
+  "va": "0x140709cc0",
+  "proto": "bool(_, i16 area, u8, WorldTransform*, u32 reason, u8)",
+  "confidence": "proven",
+  "note": "refuses while loading"
+ },
+ {
+  "name": "RequestSwitchArea",
+  "kind": "func",
+  "va": "0x140be6420",
+  "proto": "bool(AreaManager*, i16 area, u32 reason)",
+  "confidence": "proven",
+  "note": "observe point for all area changes"
+ },
+ {
+  "name": "IsLoadBusy",
+  "kind": "func",
+  "va": "0x140709c10",
+  "proto": "bool(GameModule*)",
+  "confidence": "proven",
+  "note": "first entry state 5..0x13, or area manager busy"
+ },
+ {
+  "name": "IsLoadBusyAny",
+  "kind": "func",
+  "va": "0x140709c60",
+  "proto": "bool(GameModule*)",
+  "confidence": "proven",
+  "note": "any entry state 5..0x13, or area manager busy"
+ },
+ {
+  "name": "GameModule_Pause",
+  "kind": "func",
+  "va": "0x14070bdc0",
+  "proto": "bool(GameModule*, u8 group)",
+  "confidence": "proven",
+  "note": "counter at +0x20"
+ },
+ {
+  "name": "GameModule_Unpause",
+  "kind": "func",
+  "va": "0x14070bee0",
+  "proto": "bool(GameModule*, u8 group)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "GameModule_SetScriptPause",
+  "kind": "func",
+  "va": "0x140709130",
+  "proto": "void(GameModule*, bool)",
+  "confidence": "proven",
+  "note": "group 5, flag at +0x1B8"
+ },
+ {
+  "name": "RequestSave",
+  "kind": "func",
+  "va": "0x140b64410",
+  "proto": "void(DSSaveCoordinator*, SaveRequest*)",
+  "confidence": "proven",
+  "note": "all gameplay save requests; req+0 = source code"
+ },
+ {
+  "name": "SaveCoordinator_Tick",
+  "kind": "func",
+  "va": "0x140b64ea0",
+  "proto": "void(DSSaveCoordinator*, float dt)",
+  "confidence": "proven",
+  "note": "calls StartSave"
+ },
+ {
+  "name": "SaveCoordinator_CanSave",
+  "kind": "func",
+  "va": "0x140b65350",
+  "proto": "u32(...)",
+  "confidence": "proven",
+  "note": "0 go, 1 wait, 2 refuse; read args before calling"
+ },
+ {
+  "name": "DSCreateSaveGame",
+  "kind": "func",
+  "va": "0x14074ead0",
+  "proto": "void(char type, u16 flags, u16 flags, u16 flags, char, GUIDobj*)",
+  "confidence": "proven",
+  "note": "script function of the same name: type 4 autosave, 2 or 8 checkpoint; asks the coordinator (RequestSave, source 1 or 2, hash 0x1d0d8b5)"
+ },
+ {
+  "name": "SaveCoordinator_RefusalMask",
+  "kind": "func",
+  "va": "0x140b689e0",
+  "proto": "void(_, u64* out, opts*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "SaveCoordinator_ClearPending",
+  "kind": "func",
+  "va": "0x140b5cd30",
+  "proto": "void(SaveRequest*)",
+  "confidence": "proven",
+  "note": "argument is coordinator+0x100"
+ },
+ {
+  "name": "SaveCoordinator_Reset",
+  "kind": "func",
+  "va": "0x140b63920",
+  "proto": "void()",
+  "confidence": "proven",
+  "note": "timers and pending request"
+ },
+ {
+  "name": "CheckpointStateSave",
+  "kind": "func",
+  "va": "0x140720dc0",
+  "proto": "u64(void*)",
+  "confidence": "proven",
+  "note": "calls StartSave(type 8, slot -1); template for our own call"
+ },
+ {
+  "name": "WriteProfile",
+  "kind": "func",
+  "va": "0x140687240",
+  "proto": "void(ProfileModule*, u8)",
+  "confidence": "proven",
+  "note": "profile.dat"
+ },
+ {
+  "name": "SaveSlot_Read",
+  "kind": "func",
+  "va": "0x14215db20",
+  "proto": "bool(SaveDataSlotPC*, String*, void* buf, u32 size)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "SaveSlot_Write",
+  "kind": "func",
+  "va": "0x14215db80",
+  "proto": "bool(SaveDataSlotPC*, String*, void* buf, u32 size)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "SaveSystem_RefreshName",
+  "kind": "func",
+  "va": "0x14215ccc0",
+  "proto": "(SaveDataSystemPC*, String*)",
+  "confidence": "likely",
+  "note": "refreshes one cached entry"
+ },
+ {
+  "name": "SaveWorker_ReadFile",
+  "kind": "func",
+  "va": "0x14215e980",
+  "proto": "(...)",
+  "confidence": "proven",
+  "note": "falls back to .tmp"
+ },
+ {
+  "name": "SaveWorker_WriteFile",
+  "kind": "func",
+  "va": "0x14215fd40",
+  "proto": "(...)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "SaveCrypt",
+  "kind": "func",
+  "va": "0x14215c760",
+  "proto": "(...)",
+  "confidence": "proven",
+  "note": "XOR with a 16-byte murmur key"
+ },
+ {
+  "name": "MurmurHash3_x64_128",
+  "kind": "func",
+  "va": "0x14206ff50",
+  "proto": "(...)",
+  "confidence": "proven",
+  "note": "seed 0x2A"
+ },
+ {
+  "name": "SaveTitleText",
+  "kind": "func",
+  "va": "0x140b65890",
+  "proto": "void(String* inout)",
+  "confidence": "PROVEN",
+  "note": "writes the title a save gets; the argument is an initialised String"
+ },
+ {
+  "name": "StringRelease",
+  "kind": "func",
+  "va": "0x1400a38a0",
+  "proto": "void(String*)",
+  "confidence": "PROVEN",
+  "note": "drops one reference"
+ },
+ {
+  "name": "StringAssign",
+  "kind": "func",
+  "va": "0x1400a4100",
+  "proto": "void(String*, const char* text, int length)",
+  "confidence": "PROVEN",
+  "note": "the String may be the empty one"
+ },
+ {
+  "name": "File_Exists",
+  "kind": "func",
+  "va": "0x1400c11b0",
+  "proto": "bool(String* path)",
+  "confidence": "PROVEN",
+  "note": "engine path, such as user:autosave3.dat; the save writer asks it the same way"
+ },
+ {
+  "name": "EmptyStringText",
+  "kind": "global",
+  "va": "0x143b34ca0",
+  "proto": "char[]",
+  "confidence": "PROVEN",
+  "note": "text of the engine's empty String (header at -0x10)"
+ },
+ {
+  "name": "TitleShowSelectList",
+  "kind": "func",
+  "va": "0x1414df300",
+  "proto": "void(TitleMenuFunction*)",
+  "confidence": "PROVEN",
+  "note": "script handler OnShowSelectList: the title menu is on screen"
+ },
+ {
+  "name": "TitleContinue",
+  "kind": "func",
+  "va": "0x1414ddd60",
+  "proto": "void(TitleMenuFunction*)",
+  "confidence": "PROVEN",
+  "note": "script handler OnContinueGame; needs GameModule+0x4CC == 0 and +0xB88 != 0"
+ },
+ {
+  "name": "UIClosePage",
+  "kind": "func",
+  "va": "0x14149fea0",
+  "proto": "void(UIManager*, u32 pageHash)",
+  "confidence": "PROVEN",
+  "note": "title page = 0x63ed7512"
+ },
+ {
+  "name": "SplashStep",
+  "kind": "func",
+  "va": "0x1418308c0",
+  "proto": "void(SplashMenuFunction*, u8 step)",
+  "confidence": "PROVEN",
+  "note": "the logos before the title; called for each one, after OnSkip with step 9"
+ },
+ {
+  "name": "SplashSkip",
+  "kind": "func",
+  "va": "0x1418301c0",
+  "proto": "void(SplashMenuFunction*)",
+  "confidence": "PROVEN",
+  "note": "script handler OnSkip; only works while +0x128 (skippable) is set"
+ },
+ {
+  "name": "ReloadLastFade",
+  "kind": "func",
+  "va": "0x14067b1d0",
+  "proto": "void(float fadeSeconds, u8 reason)",
+  "confidence": "PROVEN",
+  "note": "SelectAndLoadGame(type 0x7F, slot -2) after a fade; proven live"
+ },
+ {
+  "name": "g_RenderConfig",
+  "kind": "global",
+  "va": "0x146f366c0",
+  "proto": "u8*",
+  "confidence": "PROVEN",
+  "note": "+0xAA9 = 1 while the title holds the picture back; the load page clears it before it loads. +0xAAA = clear it later"
+ },
+ {
+  "name": "g_RenderSystem",
+  "kind": "global",
+  "va": "0x14623fbc8",
+  "proto": "u8*",
+  "confidence": "PROVEN",
+  "note": "+0x868BB0 -> object, +0x48 = pipelines still being compiled"
+ },
+ {
+  "name": "RenderSetMode",
+  "kind": "func",
+  "va": "0x1420c40e0",
+  "proto": "void(u8* renderSystem, i32 mode)",
+  "confidence": "PROVEN",
+  "note": "threads that compile pipelines: 1 = few, while playing; 2 = many, while loading"
+ },
+ {
+  "name": "g_RenderHeld",
+  "kind": "global",
+  "va": "0x146035ce0",
+  "proto": "i32",
+  "confidence": "PROVEN",
+  "note": "cleared when the pipelines are still compiling"
+ }
+]

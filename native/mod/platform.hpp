@@ -1,0 +1,18 @@
+#pragma once
+// The process around the game: where it keeps its files, what it may contact, how a hidden test game behaves.
+#include "common.hpp"
+
+namespace st2::platform {
+
+// From DllMain, before any of the game's code: import patches only.
+void Early();
+// On the main thread at the first frame: hooks and settings that need the game to be up.
+void FirstFrame();
+void EveryFrame();
+// The scripted pad (test.pad): buttons are XINPUT_GAMEPAD bits; held for ms, then released.
+struct Pad { u16 buttons = 0; u8 lt = 0, rt = 0; i16 lx = 0, ly = 0, rx = 0, ry = 0; };
+void Press(const Pad& p, unsigned ms);
+void Quit();                    // the way the game's own menu leaves
+std::wstring RealDocuments();   // the user's own save folder root, for copying from (never written)
+
+} // namespace st2::platform

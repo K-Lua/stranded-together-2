@@ -1,0 +1,26 @@
+#pragma once
+// The few things we ask Windows for.
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "util.hpp"
+
+namespace st2 {
+
+void RandomBytes(std::uint8_t* out, std::size_t n);
+
+std::uint32_t FindProcess(const wchar_t* exe_name);                        // 0: not running
+bool ProcessRuns(std::uint32_t pid, const fs::path& exe);                  // this process number, and really this program
+// Starts a program with our environment plus `env`. 0: it did not start (LastErrorText says why).
+std::uint32_t StartProgram(const fs::path& exe, const std::wstring& arguments, const std::vector<std::pair<std::wstring, std::wstring>>& env);
+
+struct LanAddress { std::string ip, adapter; };
+std::vector<LanAddress> LanAddresses();                                    // the most likely one first
+
+fs::path DocumentsFolder();
+fs::path LocalAppData();
+fs::path OwnFolder();                                                      // where the launcher is
+
+} // namespace st2

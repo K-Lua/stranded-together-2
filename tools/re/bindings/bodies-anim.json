@@ -1,0 +1,330 @@
+[
+ {
+  "name": "SkinnedModel_Animate",
+  "kind": "func",
+  "va": "0x14027d670",
+  "proto": "void (SkinnedModel*, float dt)",
+  "confidence": "proven",
+  "note": "The one pose hook: after it returns, read Sam or write a body. Called by the update handler and 0x14027d570"
+ },
+ {
+  "name": "SkinnedModel_OnEntityUpdate",
+  "kind": "func",
+  "va": "0x14028a5a0",
+  "proto": "void (SkinnedModel*, MsgEntityUpdate*)",
+  "confidence": "proven",
+  "note": "Flips +0x230, clears root motion, calls Animate, then sends MsgPostSkinnedModelUpdate"
+ },
+ {
+  "name": "SkinnedModel_OnEntityPostUpdate",
+  "kind": "func",
+  "va": "0x14028a520",
+  "proto": "void (SkinnedModel*, MsgEntityPostUpdate*)",
+  "confidence": "proven",
+  "note": "Part transforms and LOD"
+ },
+ {
+  "name": "SkinnedModel_ForceUpdate",
+  "kind": "func",
+  "va": "0x14027ec80",
+  "proto": "void (SkinnedModel*, bool)",
+  "confidence": "proven",
+  "note": "vtable slot 13; evaluates outside the normal update, ends in 0x14027e350"
+ },
+ {
+  "name": "SkinnedModel_FinishPose",
+  "kind": "func",
+  "va": "0x14027e350",
+  "proto": "void (SkinnedModel*, void* edgeContext)",
+  "confidence": "proven",
+  "note": "Second place that finishes a pose (forced updates). It does not go through Animate"
+ },
+ {
+  "name": "Pose_ModelMatrices",
+  "kind": "func",
+  "va": "0x142680720",
+  "proto": "void (Pose*, int first, int count)",
+  "confidence": "proven",
+  "note": "Local joints -> model matrices. Set pose+0x28 = 3 afterwards"
+ },
+ {
+  "name": "Pose_Bounds",
+  "kind": "func",
+  "va": "0x142680250",
+  "proto": "void (Pose*, void* boneBoxes, void* outAabb)",
+  "confidence": "proven",
+  "note": "(pose, model+0x328, model+0x300), only when model+0x358 != 0"
+ },
+ {
+  "name": "Pose_GetModelMatrices",
+  "kind": "func",
+  "va": "0x14027adb0",
+  "proto": "float* (Pose*)",
+  "confidence": "proven",
+  "note": "3x4 matrices, stride 0x30; sizes the array"
+ },
+ {
+  "name": "Pose_FromEdgeContext",
+  "kind": "func",
+  "va": "0x140224d70",
+  "proto": "void (void* edgeContext, Pose*)",
+  "confidence": "proven",
+  "note": "Copies the evaluated animation into the pose"
+ },
+ {
+  "name": "EdgeContext_PushPose",
+  "kind": "func",
+  "va": "0x142685650",
+  "proto": "void (void* edgeContext, Pose*)",
+  "confidence": "proven",
+  "note": "Copies a pose into the evaluation stack"
+ },
+ {
+  "name": "CopyPoseComponent_OnGetAnimatedPose",
+  "kind": "func",
+  "va": "0x14037f840",
+  "proto": "void (DSCopyPoseComponent*, MsgGetAnimatedPose*)",
+  "confidence": "proven",
+  "note": "Native pose copy between entities; proves entity+0xC8 = SkinnedModel and the pose layout"
+ },
+ {
+  "name": "Model_EnableModelPart",
+  "kind": "func",
+  "va": "0x14022d8a0",
+  "proto": "void (Model*, ModelPartResource*, bool enable)",
+  "confidence": "proven",
+  "note": "Hood, gloves, bags. Matches parts by UUID"
+ },
+ {
+  "name": "Model_ChangeModelPart",
+  "kind": "func",
+  "va": "0x14022daa0",
+  "proto": "void (Model*, ModelPartResource* from, ModelPartResource* to)",
+  "confidence": "proven",
+  "note": "Swaps a part"
+ },
+ {
+  "name": "Entity_ApplyArtPartsVariation",
+  "kind": "func",
+  "va": "0x140b468e0",
+  "proto": "(Entity*, ArtPartsVariationResource*)",
+  "confidence": "likely",
+  "note": "Outfit variation; used by the take-over component on cutscene Sams"
+ },
+ {
+  "name": "Entity_SetUpdateFrequency",
+  "kind": "func",
+  "va": "0x140131890",
+  "proto": "void (Entity*, uint8_t)",
+  "confidence": "proven",
+  "note": "0..6 = 7.5, 15, 30, 60, 120, 144, 240 Hz; stored at entity+0x22C. Actors start at 1"
+ },
+ {
+  "name": "Entity_CreateComponent",
+  "kind": "func",
+  "va": "0x14013a720",
+  "proto": "EntityComponent* (Entity*, EntityComponentResource*, bool replaceExisting)",
+  "confidence": "proven",
+  "note": "Body of Entity_ExportedCreateComponent (0x14014b140); 0 while the entity is being removed"
+ },
+ {
+  "name": "CapsuleComponent_OnEntityInit",
+  "kind": "func",
+  "va": "0x1402fce10",
+  "proto": "void (CapsuleComponent*)",
+  "confidence": "proven",
+  "note": "Reads mover resource, layer and slope from the resource at +0x30"
+ },
+ {
+  "name": "CapsuleComponent_OnEntityTeleported",
+  "kind": "func",
+  "va": "0x140308760",
+  "proto": "void (CapsuleComponent*, MsgEntityTeleported*)",
+  "confidence": "proven",
+  "note": "Shows the mover calls: vt+0x48 SetTransform, vt+0x100 SetVelocity on component+0x60"
+ },
+ {
+  "name": "StreamingManagerPtr",
+  "kind": "global",
+  "va": "0x146266938",
+  "proto": "StreamingManager*",
+  "confidence": "proven",
+  "note": "vt+0x10 Register, +0x28 Unregister, +0x30 Subscribe, +0x38 Unsubscribe, +0x40 Load; +0x578 = ObjectStreamingSystem*"
+ },
+ {
+  "name": "StreamingManager_Register",
+  "kind": "func",
+  "va": "0x1426d9ad0",
+  "proto": "void (StreamingManager*, Ref*, String* path, GGUUID*)",
+  "confidence": "proven",
+  "note": "vtable slot 2"
+ },
+ {
+  "name": "StreamingManager_Load",
+  "kind": "func",
+  "va": "0x1426dada0",
+  "proto": "void (StreamingManager*, Ref*, char priority)",
+  "confidence": "proven",
+  "note": "vtable slot 8; priority 0 unloads, the game uses 7"
+ },
+ {
+  "name": "StreamingRef_Release",
+  "kind": "func",
+  "va": "0x1426e7560",
+  "proto": "void (void* unused, Ref*)",
+  "confidence": "proven",
+  "note": "Unload, unsubscribe, unregister"
+ },
+ {
+  "name": "StreamingSystem_HasRoot",
+  "kind": "func",
+  "va": "0x1426f6e10",
+  "proto": "bool (ObjectStreamingSystem*, GGUUID*)",
+  "confidence": "proven",
+  "note": "vtable slot 10; is this UUID a loadable root"
+ },
+ {
+  "name": "EmptyPathString",
+  "kind": "global",
+  "va": "0x14607afd0",
+  "proto": "String",
+  "confidence": "proven",
+  "note": "The path argument of Register in a packed game"
+ },
+ {
+  "name": "StreamingManager_vt",
+  "kind": "vtable",
+  "va": "0x143453158",
+  "proto": "",
+  "confidence": "proven",
+  "note": "check before use"
+ },
+ {
+  "name": "SkinnedModel_vt",
+  "kind": "vtable",
+  "va": "0x14312f898",
+  "proto": "",
+  "confidence": "proven",
+  "note": "check entity+0xC8 before touching a pose"
+ },
+ {
+  "name": "CharacterMover_RigidBody_vt",
+  "kind": "vtable",
+  "va": "0x1434189f8",
+  "proto": "",
+  "confidence": "proven",
+  "note": "PhysicsCharacterMoverRigidBody: what a body capsule should get"
+ },
+ {
+  "name": "CharacterMover_Proxy_vt",
+  "kind": "vtable",
+  "va": "0x1434185f8",
+  "proto": "",
+  "confidence": "proven",
+  "note": "PhysicsCharacterMoverProxy: the local player kind"
+ },
+ {
+  "name": "SkinnedModel_rtti",
+  "kind": "rtti",
+  "va": "0x1441f01d0",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Skeleton_rtti",
+  "kind": "rtti",
+  "va": "0x1460562d0",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "EntityResource_rtti",
+  "kind": "rtti",
+  "va": "0x1441d4460",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "EntityPlaceHolder_rtti",
+  "kind": "rtti",
+  "va": "0x1441d2600",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "SequenceNetworkComponentResource_rtti",
+  "kind": "rtti",
+  "va": "0x14423bad0",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "SequenceNetworkResource_rtti",
+  "kind": "rtti",
+  "va": "0x14423df40",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "SequenceOriginLocatorVariable_rtti",
+  "kind": "rtti",
+  "va": "0x144225d50",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "SpawnSetupSequenceEntityVariable_rtti",
+  "kind": "rtti",
+  "va": "0x14423b1f0",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "SpawnSetup_rtti",
+  "kind": "rtti",
+  "va": "0x14427b270",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "CapsuleComponentResource_rtti",
+  "kind": "rtti",
+  "va": "0x144201e90",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "CapsuleComponent_rtti",
+  "kind": "rtti",
+  "va": "0x144201ff0",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "ObjectCollection_rtti",
+  "kind": "rtti",
+  "va": "0x14605f3a0",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "EngineAlloc",
+  "kind": "func",
+  "va": "0x1400a19d0",
+  "proto": "void*(u64 size)",
+  "confidence": "PROVEN",
+  "note": "operator new of the engine"
+ }
+]

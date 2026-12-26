@@ -1,0 +1,22 @@
+{
+ "text": "One game loads the newest save and runs on",
+ "user_settings": true,
+ "timeout": 1200,
+ "hang": 60,
+ "games": [{"name": "solo", "save": "complete-100", "set": {"game": {"start": "menu"}}}],
+ "steps": [
+  {"wait": "game_state.phase == title", "timeout": 300, "text": "at the title"},
+  {"send": "start continue"},
+  {"wait": "game_state.phase == world", "timeout": 420, "text": "in the world"},
+  {"shot": "arrived"},
+  {"sleep": 25},
+  {"check": ["game_state.phase == world", "game_state.fps > 5", "errors.# == 0"], "text": "still there, no errors"},
+  {"shot": "later"},
+  {"send": "save", "text": "a snapshot for guests"},
+  {"wait": ["transfer.make == idle", "transfer.packed > 100000"], "timeout": 30, "text": "snapshot made"},
+  {"send": "save load", "text": "and loaded again"},
+  {"wait": "game_state.phase == loading", "timeout": 20, "text": "loading"},
+  {"wait": "game_state.phase == world", "timeout": 120, "text": "in the world again"},
+  {"shot": "again"}
+ ]
+}

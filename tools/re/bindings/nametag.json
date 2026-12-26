@@ -1,0 +1,322 @@
+[
+ {
+  "name": "DSUIControllerPtr",
+  "kind": "global",
+  "va": "0x14a1ded00",
+  "proto": "DSUIController*",
+  "confidence": "proven",
+  "note": "+0x168 = DSUIHoloNameHUDController* (list of name labels)"
+ },
+ {
+  "name": "GameDesignOwnerPtr",
+  "kind": "global",
+  "va": "0x14623ebf8",
+  "proto": "void*",
+  "confidence": "proven",
+  "note": "*(*(p+0xd0)+0x50) = DSUIGameDesignParameters; +0xd0 is filled on first use; +0x180 ShowMeter 20, +0x184 HideMeter 25 in the running game"
+ },
+ {
+  "name": "EmptyStringPtr",
+  "kind": "global",
+  "va": "0x1441bdb58",
+  "proto": "String",
+  "confidence": "proven",
+  "note": "an empty engine String"
+ },
+ {
+  "name": "MarkerManagerPtr",
+  "kind": "global",
+  "va": "0x14623e638",
+  "proto": "DSMarkerManager*",
+  "confidence": "proven",
+  "note": "markers of HUD, map and compass; +0x10 SRWLOCK, +0x20 DSMarker*[3744], +0x7520 total"
+ },
+ {
+  "name": "HoloNameController_vtbl",
+  "kind": "vtable",
+  "va": "0x1432f53e0",
+  "proto": "",
+  "confidence": "proven",
+  "note": "controller: +0x28 SRWLOCK, +0x30 int next id, +0x38 count, +0x3c capacity, +0x40 Entry**"
+ },
+ {
+  "name": "HoloNameLogic_vtbl",
+  "kind": "vtable",
+  "va": "0x1432f5290",
+  "proto": "",
+  "confidence": "proven",
+  "note": "find the instance in HUD+0x358 (count) / +0x360 (array); +8 resource, +0xc0 controller whose list is read, +0x280 intro sound (-1 = none)"
+ },
+ {
+  "name": "HoloNameLogic_rtti",
+  "kind": "rtti",
+  "va": "0x1443e71e0",
+  "proto": "DSUIHoloNameHUDLogic",
+  "confidence": "proven",
+  "note": "size 0x290; three slots of 0x90 at +0xd0"
+ },
+ {
+  "name": "HoloNameEntry_layout",
+  "kind": "layout",
+  "va": "0x141ce25ea",
+  "proto": "struct 0x30 {float4 pos; String text@10; u8 subjectiveOnly@18; u8 flags@19; int id@1c; float dist2@20; float timer@24}",
+  "confidence": "proven",
+  "note": "address = inline add in the game; there is no add function"
+ },
+ {
+  "name": "HUD_Update",
+  "kind": "func",
+  "va": "0x14078afa0",
+  "proto": "void(HUD* rcx, float dt xmm1)",
+  "confidence": "proven",
+  "note": "hook point; the only call site 0x1406a8393 sets rcx and xmm1; HUD = *(GameView+0x8f0), GameView = *(Player+0xc8); once per GameView, HUD+8 = Player"
+ },
+ {
+  "name": "HUD_UpdateViews",
+  "kind": "func",
+  "va": "0x1406a8300",
+  "proto": "void(rcx not set by the call site, Array<GameView*>* rdx, float dt xmm2)",
+  "confidence": "proven",
+  "note": "calls HUD_Update for every GameView; called from 0x1406b36c0"
+ },
+ {
+  "name": "HoloNameLogic_Update",
+  "kind": "func",
+  "va": "0x14168da50",
+  "proto": "void(logic* rcx, MsgHUDUpdate* rdx)",
+  "confidence": "proven",
+  "note": "vtable slot 10; shows the nearest 3 entries of logic+0xc0; dt at rdx+0x10"
+ },
+ {
+  "name": "HoloName_SortByDistance",
+  "kind": "func",
+  "va": "0x14168d3d0",
+  "proto": "void(controller* rcx)",
+  "confidence": "proven",
+  "note": "under the lock; writes entry+0x20 and reorders the array in place"
+ },
+ {
+  "name": "HoloName_StartSlotAnim",
+  "kind": "func",
+  "va": "0x14168de40",
+  "proto": "",
+  "confidence": "proven",
+  "note": "state 1 = intro; the only place where the text is copied to the HUDText elements"
+ },
+ {
+  "name": "HoloName_DistanceAlpha",
+  "kind": "func",
+  "va": "0x14168e060",
+  "proto": "float(xmm1 distance)",
+  "confidence": "proven",
+  "note": "1 up to ShowMeter, 0 at HideMeter"
+ },
+ {
+  "name": "HoloName_RemoveEntry",
+  "kind": "func",
+  "va": "0x141ce4b50",
+  "proto": "void(Entry** holder rcx)",
+  "confidence": "proven",
+  "note": "global list only; releases the String and frees the entry with the engine free; not for entries from mod memory"
+ },
+ {
+  "name": "HoloName_GrowList",
+  "kind": "func",
+  "va": "0x1400ba2b0",
+  "proto": "void(int* count rcx = controller+0x38, int newCapacity edx)",
+  "confidence": "proven",
+  "note": "call site 0x141ce26aa sets rcx and edx"
+ },
+ {
+  "name": "HUD_AddLogic",
+  "kind": "func",
+  "va": "0x14078a360",
+  "proto": "HUDLogic*(HUD* rcx, HUDLogicResource* rdx)",
+  "confidence": "proven",
+  "note": "call site 0x14078ff05 sets rcx and rdx; appends to HUD+0x360 and registers; using it for extra HoloName instances is likely, not tried; the init sets instance+0xc0 to the global controller; afterwards give the instance its own copy of the resource in +8 and the hide counts of the game's instance (nametag.md 6)"
+ },
+ {
+  "name": "HUD_RemoveLogic",
+  "kind": "func",
+  "va": "0x14078a5e0",
+  "proto": "void(HUD* rcx, HUDLogic* rdx)",
+  "confidence": "proven",
+  "note": "only unregisters; the caller takes it out of HUD+0x360 and calls vtable slot 1 with edx = 1"
+ },
+ {
+  "name": "HUD_dtor",
+  "kind": "func",
+  "va": "0x140789f20",
+  "proto": "void(HUD* rcx)",
+  "confidence": "proven",
+  "note": "deletes all logic instances, ours too; rebuilt by 0x140780d80"
+ },
+ {
+  "name": "HUDText_SetText",
+  "kind": "func",
+  "va": "0x140787e80",
+  "proto": "void(HUDText* rcx, String* rdx, u8 force r8b)",
+  "confidence": "proven",
+  "note": "used at the intro; not needed by the mod"
+ },
+ {
+  "name": "String_AssignBuffer",
+  "kind": "func",
+  "va": "0x1400a4100",
+  "proto": "void(String* rcx, const char* rdx, int len r8d)",
+  "confidence": "proven",
+  "note": "UTF-8; *rcx may be null or empty"
+ },
+ {
+  "name": "String_Copy",
+  "kind": "func",
+  "va": "0x1400a3940",
+  "proto": "void(String* to rcx, String* from rdx)",
+  "confidence": "proven",
+  "note": "*to must be a valid String, never null (it is released first)"
+ },
+ {
+  "name": "String_Release",
+  "kind": "func",
+  "va": "0x1400a38a0",
+  "proto": "void(String* rcx)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Text_ParseMarkup",
+  "kind": "func",
+  "va": "0x1425ea170",
+  "proto": "",
+  "confidence": "proven",
+  "note": "UTF-8 decoder 0x1425f0fa0 / 0x1425f10a0; < starts a tag, & an entity: escape player names"
+ },
+ {
+  "name": "TextDisplayComponentRep_Update",
+  "kind": "func",
+  "va": "0x141ce24f0",
+  "proto": "void(rep* rcx)",
+  "confidence": "proven",
+  "note": "the game's own user of the list (NPC names); model for add and move"
+ },
+ {
+  "name": "MarkerIcons_Rebuild",
+  "kind": "func",
+  "va": "0x1417c6060",
+  "proto": "void(widget* rcx)",
+  "confidence": "proven",
+  "note": "post-hook to add map icons; call site 0x1417c5f8b sets rcx only; map menu = bit 7 of u32 widget+0x10; runs in a HUD job"
+ },
+ {
+  "name": "MarkerIcons_Add",
+  "kind": "func",
+  "va": "0x1417cd3e0",
+  "proto": "bool(widget* rcx, u16 iconType dx, float4* pos r8, DSMarker* r9 or 0, u64 [rsp+20]=0, u64 id [rsp+28], u8 [rsp+30]=0, u8 priority [rsp+38], u16 [rsp+40]=0)",
+  "confidence": "proven",
+  "note": "model call 0x1417c744e passes r9 = 0; icon 0xf9 = PorterIcon; priority 9 or more skips filter and zoom tests; id [rsp+28] is used when r9 = 0; use for players is likely, not tried"
+ },
+ {
+  "name": "Marker_BuildTitle",
+  "kind": "func",
+  "va": "0x1416cba90",
+  "proto": "void(info* rcx, String* title rdx, String* second r8, void** r9, void** [rsp+20], u8 [rsp+28])",
+  "confidence": "proven",
+  "note": "info+4 u16 icon type, +8 u64 id, +0x58 String used when the type has no case (0xf9); post-hook to set the player's name"
+ },
+ {
+  "name": "MapCursorList_Build",
+  "kind": "func",
+  "va": "0x1417cb810",
+  "proto": "void(widget* rcx)",
+  "confidence": "proven",
+  "note": "copies icon items with their id to *(widget+8): +0x438 count, +0x440 array of 0x60"
+ },
+ {
+  "name": "MarkerManager_QueryRange",
+  "kind": "func",
+  "va": "0x140c09570",
+  "proto": "int(manager* rcx, DSMarker** out[25] rdx, float4* pos r8, r9 unused, u8 type [rsp+20], float radius [rsp+30])",
+  "confidence": "proven",
+  "note": "used by the compass with type 0 = all"
+ },
+ {
+  "name": "HUD_Draw",
+  "kind": "func",
+  "va": "0x14078b5c0",
+  "proto": "",
+  "confidence": "proven",
+  "note": "call sites 0x1406a8934 (in 0x1406a83c0, called by 0x1406b4650) and 0x1407117b5; walks the elements through HUDElement_Draw; likely after HUD_Update, not proven"
+ },
+ {
+  "name": "HUDElement_Create",
+  "kind": "func",
+  "va": "0x14078dc00",
+  "proto": "HUDElement*(HUDElementResource* rcx, HUD* rdx, HUDElement* parent r8, HUDElement* r9)",
+  "confidence": "proven",
+  "note": "makes an element and its children; each keeps its resource in +0x120, shared by all copies"
+ },
+ {
+  "name": "HUDElement_ReadResource",
+  "kind": "func",
+  "va": "0x14078c060",
+  "proto": "void(HUDElement* rcx)",
+  "confidence": "proven",
+  "note": "vtable slot 4; copies place, colour, blend, scale and size out of the resource, once"
+ },
+ {
+  "name": "HUDElement_Draw",
+  "kind": "func",
+  "va": "0x14078c9d0",
+  "proto": "void(HUDElement* rcx, rdx, r8d, float dt xmm3, u8 moved [rsp+20])",
+  "confidence": "proven",
+  "note": "vtable slot 9; places the element when +0x160 is set, multiplies the opacities (+0xac * +0x154 of the parents * +0x14c)"
+ },
+ {
+  "name": "HUDText_ReadStyle",
+  "kind": "func",
+  "va": "0x140788760",
+  "proto": "void(HUDText* rcx)",
+  "confidence": "proven",
+  "note": "copies the HUDTextStyle into +0x180..+0x1c8 and the size into +0x3b8; later only when the language changes and the resource has a localized text"
+ },
+ {
+  "name": "HUDText_Layout",
+  "kind": "func",
+  "va": "0x140788c50",
+  "proto": "void(HUDText* rcx)",
+  "confidence": "proven",
+  "note": "size = +0x3b8 plus the player's setting; marks the layout +0x1d0 as old and measures again with that size (+0x2b0); measured width and height at +0x1e0 and +0x1e4; HUDText_Draw 0x140788020 measures with the plain size and keeps the factor in +0x3d8; reached through vtable slot 11"
+ },
+ {
+  "name": "HUDExpander_Update",
+  "kind": "func",
+  "va": "0x141884290",
+  "proto": "void(animation* rcx)",
+  "confidence": "proven",
+  "note": "writes size = resource size * curve and the place of the resource into the element, every frame while it runs"
+ },
+ {
+  "name": "HUDBlinker_Update",
+  "kind": "func",
+  "va": "0x1414fd7a0",
+  "proto": "void(animation* rcx)",
+  "confidence": "proven",
+  "note": "writes the curve's value into the element's opacity +0xac, every frame while it runs; the colour stays"
+ },
+ {
+  "name": "HUDText_vtbl",
+  "kind": "vtable",
+  "va": "0x143195738",
+  "proto": "",
+  "confidence": "proven",
+  "note": "slot 11 (+0x58) = lay out anew, slot 12 (+0x60) = scale from the player's text size (float in xmm0): +0x3d8, written by the draw, 1 before the first"
+ },
+ {
+  "name": "HUDImage_vtbl",
+  "kind": "vtable",
+  "va": "0x143195258",
+  "proto": "",
+  "confidence": "proven",
+  "note": "slot 7 (+0x38) = set size (float2*), also kept in +0x230"
+ }
+]

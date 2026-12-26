@@ -1,0 +1,163 @@
+#include "status.hpp"
+
+#include <algorithm>
+
+#include "json.hpp"
+
+namespace st2 {
+namespace {
+
+struct Doing { const char* text; Tone tone; };
+Doing PhaseText(const std::string& phase) {
+    if (phase == "world") return {"In the world", Tone::good};
+    if (phase == "cutscene") return {"Watching a cutscene", Tone::good};
+    if (phase == "room") return {"In the private room", Tone::good};
+    if (phase == "dead") return {"Out of action", Tone::warn};
+    if (phase == "title") return {"In the main menu", Tone::busy};
+    if (phase == "loading") return {"Loading", Tone::busy};
+    if (phase == "boot") return {"Starting the game", Tone::busy};
+    return {"Connected", Tone::good};
+}
+
+// "delivery_orders" -> "delivery orders"
+std::string Words(std::string s) {
+    std::ranges::replace(s, '_', ' ');
+    return s;
+}
+std::string Capital(std::string s) {
+    if (!s.empty() && s[0] >= 'a' && s[0] <= 'z') s[0] -= 'a' - 'A';
+    return s;
+}
+std::string Count(int n, const char* one, const char* many) { return std::to_string(n) + ' ' + (n == 1 ? one : many); }
+
+Problem WhyRejected(const std::string& reason) {
+    const auto has = [&](const char* w) { return reason.find(w) != reason.npos; };
+    if (has("join code")) return {Tone::bad, "The join code is not the current one", "Ask the host for the code again, quit the game, then join with the new code."};
+    if (has("version")) return {Tone::bad, "You and the host have different versions of the mod", "Both need the same version of Stranded Together 2. Update the older one."};
+    if (has("full")) return {Tone::bad, "The session is full", "The host can allow more players on the Host page, then start again."};
+    if (has("removed")) return {Tone::bad, "The host removed you from the session", "Talk to the host if you think this was a mistake."};
+    if (has("closed")) return {Tone::bad, "The host has closed the session", "Wait until the host plays again. The code stays the same, so you can join again with it."};
+    return {Tone::bad, "The host did not let you in", reason.empty() ? "Ask the host what the launcher shows on their side." : "The reason: " + reason + "."};
+}
+
+Problem WhyFailed(const std::string& reason) {
+    const auto has = [&](const char* w) { return reason.find(w) != reason.npos; };
+    if (has("UDP port")) return {Tone::bad, "Another program uses the network port", "Quit the game, choose another port on the Settings page, start again, and send your friends the new join code."};
+    if (has("secret") || has("address") || has("Steam ID")) return {Tone::bad, "The settings for this session are damaged", "Quit the game and start it again from the Host or the Join page: that writes them anew."};
+    return {Tone::bad, reason.empty() ? "The mod could not start the session" : Capital(reason), "Look for a newer version of the mod. If there is none, make a problem report on the Settings page."};
+}
+
+PlayerRow ReadPlayer(const Json& p) {
+    PlayerRow r;
+    r.name = p["name"].Str();
+    if (r.name.empty()) r.name = "Player " + std::to_string(static_cast<int>(p["id"].Num()));
+    const std::string state = p["state"].Str();
+    const Doing d = state == "joining" ? Doing{"Joining", Tone::busy}
+                  : state == "away" ? Doing{"Connection lost, the place is kept", Tone::warn}
+                                    : PhaseText(p["phase"].Str());
+    r.doing = d.text;
+    r.tone = d.tone;
+    r.ping = p["ping"].Is(Json::Type::number) && state != "away" ? static_cast<int>(p["ping"].Num()) : -1;
+    r.sync_known = p["synced"].Is(Json::Type::boolean) && state != "away";
+    r.synced = p["synced"].Bool();
+    r.behind = static_cast<int>(p["behind"].Num());
+    std::vector<std::pair<int, std::string>> types;
+    for (const auto& [name, t] : p["types"].members) {
+        r.objects += static_cast<int>(t["objects"].Num());
+        if (const int n = static_cast<int>(t["behind"].Num()); n > 0) types.emplace_back(n, Words(name));
+    }
+    std::ranges::sort(types, std::greater{});
+    for (std::size_t i = 0; i < types.size() && i < 3; ++i) r.missing += (i ? ", " : "") + std::to_string(types[i].first) + ' ' + types[i].second;
+    if (types.size() > 3) r.missing += "...";
+    return r;
+}
+
+}  // namespace
+
+LiveView ReadStatus(std::string_view text, const std::string& own_name, std::int64_t now) {
+    LiveView v;
+    const auto parsed = ParseJson(text);
+    if (!parsed || !parsed->Is(Json::Type::object)) return v;
+    const Json& j = *parsed;
+    v.valid = true;
+    v.state = j["state"].Str();
+    v.pid = static_cast<std::uint32_t>(j["pid"].Num());
+    v.time = static_cast<std::int64_t>(j["t"].Num());
+    v.role = j["role"].Str() == "guest" ? Role::guest : Role::host;
+    v.max_players = static_cast<int>(j["session"]["max"].Num());
+    const bool guest = v.role == Role::guest;
+    const double uptime = j["uptime"].Num();
+    const std::string reason = j["reason"].Str();
+
+    PlayerRow self;
+    self.self = true;
+    self.name = own_name.empty() ? "You" : own_name + " (you)";
+    const Doing mine = PhaseText(j["game_state"]["phase"].Str());
+    self.doing = mine.text;
+    self.tone = mine.tone;
+    v.players.push_back(self);
+    for (const Json& p : j["players"].items) v.players.push_back(ReadPlayer(p));
+    const int others = static_cast<int>(v.players.size()) - 1;
+
+    if (v.state == "up") {
+        v.tone = Tone::good;
+        if (guest) {
+            v.title = "You are in";
+            v.text = "You are playing in the host's world, " + Count(others + 1, "player", "players") + " together.";
+        } else if (!others) {
+            v.tone = Tone::busy;
+            v.title = "Waiting for your friends";
+            v.text = "Your world is open. Send them the join code; they can come in at any time.";
+        } else {
+            v.title = "Playing together";
+            v.text = Count(others + 1, "player", "players") + (v.max_players ? " of up to " + std::to_string(v.max_players) : "") + (others + 1 == v.max_players ? ". The session is full." : ". Others can still join.");
+        }
+    } else if (v.state == "joining") {
+        v.title = "Joining the host";
+        v.text = "This works as soon as the host is in the game too.";
+        if (uptime > 90) v.problems.push_back({Tone::warn, "The host does not answer",
+            "Is the host playing right now? Is the join code the current one? In LAN mode, the host's Windows firewall has to allow the game."});
+    } else if (v.state == "waiting") {
+        v.title = "Waiting for Steam";
+        v.text = "The game is still signing in to Steam.";
+        if (uptime > 90) v.problems.push_back({Tone::warn, "Steam does not answer", "Check that Steam is online (not in offline mode), then start the game again."});
+    } else if (v.state == "rejected") {
+        v.tone = Tone::bad;
+        v.title = "You could not join";
+        v.text = "Quit the game before you try again.";
+        v.problems.push_back(WhyRejected(reason));
+    } else if (v.state == "failed") {
+        v.tone = Tone::bad;
+        v.title = "Playing together does not work right now";
+        v.text = "The game itself goes on, but without the others.";
+        v.problems.push_back(WhyFailed(reason));
+    } else {
+        v.tone = Tone::quiet;
+        v.title = "No session";
+        v.text = "The game runs with the mod, but not together with others.";
+    }
+
+    for (const Json& p : j["players"].items) {
+        const int ping = static_cast<int>(p["ping"].Num()), lost = static_cast<int>(p["loss"].Num() * 100 + 0.5);
+        if (ping <= 250 && lost < 5) continue;
+        v.problems.push_back({Tone::warn, "The connection to " + p["name"].Str() + " is weak",
+            "Movements arrive late (" + std::to_string(ping) + " ms, " + std::to_string(lost) + " % lost). Usual reasons are Wi-Fi far from the router and downloads in the background. A cable helps most."});
+    }
+    for (const auto& [name, f] : j["features"].members) {
+        const std::string state = f["state"].Str(), note = f["note"].Str();
+        if (state != "failed" && state != "degraded") continue;
+        const bool failed = state == "failed";
+        v.problems.push_back({failed ? Tone::bad : Tone::warn,
+            (failed ? "Not shared in this session: " : "Only partly shared in this session: ") + Words(name),
+            (note.empty() ? "" : Capital(note) + ". ") + "Everything else goes on. If your game was just updated, look for a newer version of the mod."});
+    }
+    // The mod's own words: only the last one, and only while it is fresh.
+    if (const auto& errors = j["errors"].items; !errors.empty() && now - errors.back()["t"].Num() < 5 * 60000)
+        v.problems.push_back({Tone::warn, "The mod reported an error", errors.back()["text"].Str() + "\nIf something looks wrong in the game, make a problem report on the Settings page."});
+    if (v.time && now - v.time > 15000)
+        v.problems.insert(v.problems.begin(), {Tone::warn, "The game has not answered for " + std::to_string((now - v.time) / 1000) + " seconds",
+            "This is normal during long loading. If it stays like this, close the game and start it again."});
+    return v;
+}
+
+} // namespace st2

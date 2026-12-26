@@ -1,0 +1,15 @@
+{
+ "text": "Two games that know nothing of each other, one without any feature of the mod, one with all: for tools/memwatch.py; end it with: st2-testenv stop",
+ "user_settings": true,
+ "save": "complete-100",
+ "timeout": 7200,
+ "stagger": 3,
+ "leave_cpus": 4,
+ "set": {"game": {"start": "continue"}},
+ "games": [
+  {"name": "mod"},
+  {"name": "bare", "set": {"session": {"role": "off"},
+   "features": {"presence": 0, "players": 0, "gear": 0, "names": 0, "campaign": 0, "cargo": 0, "enemies": 0, "weather": 0, "structures": 0, "vehicles": 0}}}
+ ],
+ "steps": [{"sleep": 7000}]
+}

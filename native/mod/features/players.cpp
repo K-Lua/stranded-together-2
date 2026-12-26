@@ -1,0 +1,359 @@
+// The other players as people: everyone sends their own Sam's place and pose, everyone draws one body per other player.
+// Bodies are kept per player number; nothing here knows how many there are.
+#include <algorithm>
+#include <cmath>
+#include <deque>
+#include <mutex>
+
+#include "../feature.hpp"
+#include "../transfer.hpp"
+#include "../world.hpp"
+#include "players.hpp"
+#include "players_bodies.hpp"
+#include "world_common.hpp"
+
+namespace st2 {
+namespace {
+using bodies::Body;
+using bodies::Transform;
+
+constexpr double kSilent = 10000;       // ms: a game that ended or lost its line has its place kept for minutes, but must not stand there frozen
+constexpr double kDrawDistance = 400;   // metres; further away nobody can be made out
+constexpr double kJump = 10;            // a longer way than this in one step is a teleport
+
+struct Frame {
+    double ms = 0;
+    u16 area = 0;
+    u8 flags = 0;                       // 1 = to be seen, 2 = on foot, 4 = hangs on something, and seat says where on it
+    double pos[3]{};
+    pose::Quat rot;
+    pose::Pose pose;
+    float seat[3]{};
+    pose::Quat seat_rot;
+};
+Bytes Encode(const Frame& f) {
+    Bytes b;
+    Writer w(b);
+    w.F64(f.ms);
+    w.U16(f.area);
+    w.U8(f.flags);
+    for (double p : f.pos) w.U32(static_cast<u32>(static_cast<i32>(std::llround(std::clamp(p, -2e6, 2e6) * 1000))));
+    u8 q[6];
+    pose::Pack(f.rot, q);
+    w.Raw(q, 6);
+    pose::Write(w, f.pose);
+    if (f.flags & 4) {
+        for (float p : f.seat) w.U16(static_cast<u16>(static_cast<i16>(p * 1000)));
+        pose::Pack(f.seat_rot, q);
+        w.Raw(q, 6);
+    }
+    return b;
+}
+bool Decode(const Bytes& b, Frame& f) {
+    Reader r(b);
+    f.ms = r.F64();
+    f.area = r.U16();
+    f.flags = r.U8();
+    for (double& p : f.pos) p = static_cast<i32>(r.U32()) / 1000.0;
+    const u8* q = r.Take(6);
+    if (!q) return false;
+    f.rot = pose::Unpack(q);
+    if (!pose::Read(r, f.pose)) return false;
+    if (f.flags & 4) {
+        for (float& p : f.seat) p = static_cast<float>(r.Pod<i16>()) / 1000;
+        q = r.Take(6);
+        if (!q) return false;
+        f.seat_rot = pose::Unpack(q);
+    }
+    return r.done() && std::isfinite(f.ms);
+}
+double Distance(const double a[3], const double b[3]) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
+Transform ToTransform(const Frame& f) {
+    Transform t;
+    std::copy(f.pos, f.pos + 3, t.pos);
+    pose::ToMatrix(f.rot, t.rot);
+    return t;
+}
+
+// The three rows of a matrix are the axes.
+float Dot(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+void ToSeat(Frame& f, const Transform& own, const Transform& on) {
+    float d[3], m[9];
+    for (int i = 0; i < 3; ++i) d[i] = static_cast<float>(own.pos[i] - on.pos[i]);
+    if (!(Dot(d, d) < 16)) return;
+    for (int i = 0; i < 3; ++i) {
+        f.seat[i] = Dot(d, on.rot + 3 * i);
+        for (int k = 0; k < 3; ++k) m[3 * i + k] = Dot(own.rot + 3 * i, on.rot + 3 * k);
+    }
+    f.seat_rot = pose::FromMatrix(m);
+    f.flags |= 4;
+}
+
+std::vector<players::Drawn> g_drawn;
+
+struct Remote {
+    std::deque<Frame> frames;           // by time
+    std::string model = "sam";
+    std::unique_ptr<Body> body;
+    double delay = 100;                 // ms behind the sender, as much as the line needs
+    double last_pos[3]{};
+    const u8* ride = nullptr;           // the vehicle he was drawn on, and where that was
+    double ride_pos[3]{};
+    u32 made = 0;
+
+    void Add(Frame f, double now) {
+        if (!frames.empty() && f.ms <= frames.back().ms) {
+            if (frames.back().ms - f.ms < 5000) return;
+            frames.clear();             // the sender's clock was set anew
+        }
+        const double late = now - f.ms;  // the age on arrival decides how far behind to draw
+        const double want = std::clamp(late + 50, 60.0, 400.0);
+        delay += (want - delay) * (want > delay ? 0.2 : 0.01);
+        frames.push_back(std::move(f));
+        while (frames.size() > 40) frames.pop_front();
+    }
+    bool At(double ms, Frame& out) {
+        if (frames.empty()) return false;
+        while (frames.size() > 2 && frames[1].ms <= ms) frames.pop_front();
+        const Frame& a = frames.front();
+        if (frames.size() == 1 || ms <= a.ms) { out = a; return true; }
+        const Frame& b = frames[1];
+        const float t = static_cast<float>(std::clamp((ms - a.ms) / std::max(1.0, b.ms - a.ms), 0.0, 1.0));
+        if (Distance(a.pos, b.pos) > kJump || a.area != b.area) { out = t < 1 ? a : b; return true; }
+        out = b;
+        for (int i = 0; i < 3; ++i) out.pos[i] = a.pos[i] + (b.pos[i] - a.pos[i]) * t;
+        out.rot = pose::Blend(a.rot, b.rot, t);
+        out.pose.hips = pose::Blend(a.pose.hips, b.pose.hips, t);
+        for (std::size_t j = 0; j < pose::kJoints; ++j) out.pose.rot[j] = pose::Blend(a.pose.rot[j], b.pose.rot[j], t);
+        for (std::size_t i = 0; i < pose::kHands.size(); ++i) {
+            if (a.pose.hands >> i & b.pose.hands >> i & 1) out.pose.hand[i] = pose::Blend(a.pose.hand[i], b.pose.hand[i], t);
+            else out.pose.rot[static_cast<std::size_t>(pose::kHands[i])] = b.pose.rot[static_cast<std::size_t>(pose::kHands[i])];   // taken up or let go: no way in between
+        }
+        return true;
+    }
+};
+
+class Players : public Feature {
+public:
+    Players() : Feature("players", 10) {}
+    void Setup() override { bodies::Setup(); }
+    void Types() override {
+        TypeInfo b;
+        b.players_create = b.dies_with_owner = true;
+        b.interval_ms = 33;
+        b.priority = 4;
+        b.relevance = [this](PlayerId to, ObjKey key) { return Relevance(to, key); };
+        session::Define(kBody, "body", b);
+        TypeInfo l;
+        l.players_create = l.dies_with_owner = true;
+        l.interval_ms = 250;
+        session::Define(kLook, "look", l);
+    }
+    void SessionStart() override {
+        others_.clear();
+        const u64 id = MadeId(session::Self(), 0);
+        session::Create(MakeKey(kBody, id));
+        session::Create(MakeKey(kLook, id));
+        session::Set(MakeKey(kLook, id), 0, g_set.model.data(), g_set.model.size());
+        next_ = 0;
+        // After a reconnect only what differs is reported: the looks of those who stayed have to be read again.
+        for (const auto& u : session::All(kLook)) Look(u);
+    }
+
+    void Before(float) override {
+        bodies::Observe(g_world.in ? g_world.entity : nullptr);
+        for (const auto& u : session::Updates(kLook)) Look(u);
+        for (const auto& u : session::Updates(kBody)) {
+            const PlayerId who = Whose(u);
+            if (who == kNobody) continue;
+            if (u.removed) {
+                // Only the body: the look may already be that of the next one in this place.
+                if (const auto it = others_.find(who); it != others_.end()) { it->second.frames.clear(); it->second.body.reset(); }
+                std::lock_guard l(places_mutex_);
+                places_.erase(who);
+                continue;
+            }
+            Frame f;
+            if (u.data.empty() || u.data[0].empty()) continue;
+            if (!Decode(u.data[0], f)) { ++counters["bad_frames"]; continue; }
+            Keep(who, f);
+            others_[who].Add(std::move(f), session::Ms());
+            ++counters["frames_in"];
+        }
+        g_drawn.clear();
+        i64 drawn = 0;
+        for (auto& [id, r] : others_) drawn += Draw(id, r);
+        if (!session::Up() && !others_.empty()) others_.clear();
+        Echo();
+        counters["others"] = static_cast<i64>(others_.size());
+        counters["drawn"] = drawn;
+    }
+    void After(float) override {
+        if (!session::Up()) return;
+        const u64 now = NowMs();
+        if (now < next_) return;
+        next_ = now + 33;
+        Frame f;
+        if (!Mine(f)) return;
+        Keep(session::Self(), f);
+        session::Set(MakeKey(kBody, MadeId(session::Self(), 0)), 0, Encode(f));
+        ++counters["frames_out"];
+    }
+
+    // players echo <model>|off      players list
+    std::string Command(const std::vector<std::string>& a) override {
+        if (a.size() == 2 && a[0] == "echo") {
+            echo_.reset();
+            if (a[1] == "off") return Ok();
+            if (!bodies::FindKind(a[1])) return Fail("no such model");
+            echo_ = std::make_unique<Remote>();
+            echo_->model = a[1];
+            return Ok();
+        }
+        if (a.size() == 1 && a[0] == "list") {
+            std::string s;
+            const auto add = [&](const std::string& who, const Remote& r) {
+                s += Fmt("%s{\"who\":\"%s\",\"model\":\"%s\",\"delay\":%.0f,\"frames\":%zu,\"body\":\"%s\"}", s.empty() ? "" : ",", who.c_str(),
+                         r.model.c_str(), r.delay, r.frames.size(), r.body ? r.body->Describe().c_str() : "none");
+            };
+            for (const auto& [id, r] : others_) add(std::to_string(id), r);
+            if (echo_) add("echo", *echo_);
+            return Ok("\"players\":[" + s + "]");
+        }
+        return Fail("echo <model>|off, list");
+    }
+
+private:
+    // The other player an object is about. By its key: a removed object has no owner any more.
+    static PlayerId Whose(const session::Update& u) {
+        const PlayerId who = MadeBy(u.key);
+        return u.id() == MadeId(who, 0) && who != session::Self() ? who : kNobody;
+    }
+    void Look(const session::Update& u) {
+        const PlayerId who = Whose(u);
+        if (who == kNobody) return;
+        if (u.removed) { others_.erase(who); return; }
+        if (u.data.empty()) return;
+        const std::string model(u.data[0].begin(), u.data[0].end());
+        Remote& r = others_[who];
+        if (bodies::FindKind(model) && model != r.model) { r.model = model; r.body.reset(); }
+    }
+    bool Mine(Frame& f) {
+        f.ms = session::Up() ? session::Ms() : static_cast<double>(NowMs());
+        f.area = g_world.area;
+        // Who died lies there for the others too, until he is in the Seam (25 m above the ground) or in a scene of his own.
+        const bool lies = g_world.phase == Phase::dead && !g_world.bit(6) && !g_world.bit(10) && !g_world.bit(20);
+        f.flags = g_world.in && (g_world.phase == Phase::world || lies) && (transfer::InSession() || !session::Up()) ? 1 : 0;
+        if (!g_world.in || !bodies::Usable(g_world.entity)) { f.flags = 0; f.pose = pose_; return true; }
+        const Transform t = At<Transform>(g_world.entity, 0xE8);
+        std::copy(t.pos, t.pos + 3, f.pos);
+        f.rot = pose::FromMatrix(t.rot);
+        // Just before the Seam the game moves him to where he will come back: nobody carried the body there. A real fall is slower.
+        if (!lies) lay_ms_ = 0, taken_ = false;
+        else if (lay_ms_ > 0 && Distance(f.pos, lay_) > std::max(2.0, 0.04 * (f.ms - lay_ms_))) taken_ = true;
+        if (lies) { lay_ms_ = f.ms; std::copy(f.pos, f.pos + 3, lay_); }
+        if (taken_) f.flags = 0;
+        if (bodies::OnFoot()) f.flags |= 2;
+        if (const u8* on = At<u8*>(g_world.entity, 0x80)) ToSeat(f, t, At<Transform>(on, 0xE8));
+        if (!bodies::Local(pose_, serial_) && serial_ == 0) return false;
+        f.pose = pose_;
+        return true;
+    }
+    int Draw(PlayerId id, Remote& r) {
+        Frame f;
+        const bool have = session::Up() && Acting() && !r.frames.empty() && session::Ms() - r.frames.back().ms < kSilent && r.At(session::Ms() - r.delay, f);
+        const double away = have ? Distance(f.pos, g_world.pos) : 0;
+        // A terminal puts everybody at the same place: who uses it too would stand inside the local player, in the pictures of a delivery as well.
+        const bool inside = g_world.bit(0) && away < 1;
+        if (!have || !(f.flags & 1) || f.area != g_world.area || away > kDrawDistance || inside) { r.body.reset(); return 0; }
+        return Put(r, f, id);
+    }
+    // On a vehicle he belongs into the seat of the copy that is drawn here: that one follows its own table, a little ahead of his poses.
+    static Transform Where(Remote& r, const Frame& f, PlayerId id) {
+        Transform t = ToTransform(f);
+        const u8* v = f.flags & 4 ? VehicleOf(id) : nullptr;
+        const Transform* on = v ? &At<Transform>(v, 0xE8) : nullptr;
+        if (!on || Distance(on->pos, f.pos) > 15) { r.ride = nullptr; return t; }
+        float seat[9];
+        pose::ToMatrix(f.seat_rot, seat);
+        // Its physics move it once more before the picture is made: as far as last time.
+        const bool same = std::exchange(r.ride, v) == v && Distance(on->pos, r.ride_pos) < 5;
+        for (int i = 0; i < 3; ++i) {
+            t.pos[i] = on->pos[i] + (same ? on->pos[i] - r.ride_pos[i] : 0);
+            for (int k = 0; k < 3; ++k) t.pos[i] += f.seat[k] * on->rot[3 * k + i];
+        }
+        for (int i = 0; i < 3; ++i) for (int k = 0; k < 3; ++k) t.rot[3 * i + k] = seat[3 * i] * on->rot[k] + seat[3 * i + 1] * on->rot[3 + k] + seat[3 * i + 2] * on->rot[6 + k];
+        std::copy(on->pos, on->pos + 3, r.ride_pos);
+        return t;
+    }
+    int Put(Remote& r, const Frame& f, PlayerId id) {
+        const bodies::Kind* k = bodies::FindKind(r.model);
+        if (k && bodies::Want(*k) == bodies::Load::failed) k = bodies::FindKind("sam");   // better the wrong face than nobody
+        if (!k) return 0;
+        if (!r.body || &r.body->kind != k) {
+            const u64 who = static_cast<u64>(id) + 1;
+            // An identity is never used twice: the engine ends itself when two entities share one.
+            r.body = std::make_unique<Body>(*k, Guid{0x5354320000000000ull | who << 16 | (++r.made & 0xFFFF), NowMs() << 8 | who});
+            std::copy(f.pos, f.pos + 3, r.last_pos);
+        }
+        r.body->Show(f.pose);
+        const Transform t = Where(r, f, id);
+        const bool jump = Distance(t.pos, r.last_pos) > kJump;
+        std::copy(t.pos, t.pos + 3, r.last_pos);
+        if (!r.body->Place(t, jump, f.flags & 2)) return 0;
+        players::Drawn d;
+        d.id = id;
+        d.serial = r.body->serial();
+        d.entity = r.body->entity();
+        d.model = k->name;
+        std::copy(t.pos, t.pos + 3, d.pos);
+        if (!r.body->Head(d.head)) { std::copy(t.pos, t.pos + 3, d.head); d.head[2] += 1.7; }
+        g_drawn.push_back(std::move(d));
+        return 1;
+    }
+    // Test: the own Sam of a second ago, a step to the side.
+    void Echo() {
+        if (!echo_) return;
+        if (!g_world.in) { echo_->body.reset(); echo_->frames.clear(); return; }
+        Frame f;
+        if (!Mine(f)) return;
+        const double now = static_cast<double>(NowMs());
+        f.ms = now;
+        const Transform t = ToTransform(f);
+        for (int i = 0; i < 3; ++i) f.pos[i] += t.rot[i] * 1.5;
+        if (echo_->frames.empty() || f.ms - echo_->frames.back().ms >= 33) echo_->Add(f, now);
+        Frame old;
+        if (echo_->At(now - 1000, old)) Put(*echo_, old, players::kEcho);
+    }
+    // Far players are sent less often, never not at all: with eight, the host passes on 49 of these streams. Network thread.
+    float Relevance(PlayerId to, ObjKey key) {
+        std::lock_guard l(places_mutex_);
+        const auto a = places_.find(to), b = places_.find(MadeBy(key));
+        if (a == places_.end() || b == places_.end()) return 1;
+        if (a->second.area != b->second.area) return 0.1f;
+        const double d = Distance(a->second.pos, b->second.pos);
+        return static_cast<float>(std::clamp(50.0 / std::max(d, 1.0), 0.1, 1.0));
+    }
+    struct Spot { u16 area = 0; double pos[3]{}; };
+    void Keep(PlayerId id, const Frame& f) {
+        if (!session::Host()) return;
+        std::lock_guard l(places_mutex_);
+        Spot& s = places_[id];
+        s.area = f.area;
+        std::copy(f.pos, f.pos + 3, s.pos);
+    }
+    std::mutex places_mutex_;
+    std::map<PlayerId, Spot> places_;
+
+    std::map<PlayerId, Remote> others_;
+    std::unique_ptr<Remote> echo_;
+    pose::Pose pose_;
+    u32 serial_ = 0;
+    u64 next_ = 0;
+    double lay_[3]{}, lay_ms_ = 0;      // where the own body lay when it was last looked at; 0: he lives
+    bool taken_ = false;                // and it lies there no more
+} g_players;
+}  // namespace
+
+const std::vector<players::Drawn>& players::Bodies() { return g_drawn; }
+} // namespace st2

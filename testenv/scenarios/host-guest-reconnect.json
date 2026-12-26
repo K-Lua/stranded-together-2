@@ -1,0 +1,27 @@
+{
+ "text": "The guest's game dies, comes back, leaves and comes back again",
+ "user_settings": true,
+ "timeout": 3600,
+ "hang": 60,
+ "leave_cpus": 4,
+ "games": [
+  {"name": "host", "save": "complete-100", "set": {"game": {"start": "continue"}}},
+  {"name": "g1", "set": {"game": {"start": "join"}}}
+ ],
+ "steps": [
+  {"wait": "game_state.phase == world", "timeout": 900, "text": "both in the world"},
+  {"wait": ["session.players == 2", "players.*.state == here"], "timeout": 120, "text": "they see each other"},
+  {"kill": "g1", "text": "guest's game dies"},
+  {"wait": ["session.players == 2", "players.0.state == away"], "game": "host", "timeout": 60, "text": "host notices, and keeps his place"},
+  {"start": "g1", "text": "guest starts again"},
+  {"wait": "game_state.phase == world", "timeout": 720, "text": "guest is back in the world"},
+  {"wait": ["session.players == 2", "players.*.state == here"], "timeout": 120, "text": "they see each other again"},
+  {"wait": "players.*.synced == true", "game": "host", "timeout": 120, "text": "guest has everything again"},
+  {"shot": "back"},
+  {"quit": "g1", "timeout": 60, "text": "guest leaves properly"},
+  {"wait": "session.players == 1", "game": "host", "timeout": 60, "text": "host notices"},
+  {"start": "g1", "text": "guest starts a third time"},
+  {"wait": ["game_state.phase == world", "session.players == 2", "players.*.state == here"], "timeout": 720, "text": "together once more"},
+  {"check": "errors.# == 0", "text": "no errors"}
+ ]
+}

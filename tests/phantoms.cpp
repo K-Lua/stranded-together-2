@@ -1,0 +1,277 @@
+// Players without a game: they join a running test game's session over UDP, hold the whole shared table like any guest, walk beside a real
+// player as his double, and do when told to what a guest's game would tell the host: carry, take on orders, pay, drive. A PC has the memory
+// for two or three real games; this fills the session up to eight.
+//
+//   st2_phantoms <st2.ini of a guest of the run> <how many>
+// Commands on stdin, one JSON line each back, <n> is the phantom, ids in hex:
+//   status | stand <0|1> (all stay where they are: their bodies are solid) | leave <n> | crash <n> | join <n> | take <n> <piece> | drop <n> <piece>
+//   start <n> <order> | cancel <n> <order> | pay <n> <building> <its category> <crystals> | seat <n> <vehicle> (drives in a circle) | left <n> <vehicle>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <random>
+#include <thread>
+
+#include "mod/features/cargo_rules.hpp"
+#include "mod/types.hpp"
+#include "net/udp_transport.hpp"
+
+using namespace st2;
+
+static bool g_stand = false;
+static void Random(u8* p, std::size_t n) { static std::random_device rd; while (n--) *p++ = static_cast<u8>(rd()); }
+static u64 NowMs() { return static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); }
+
+// As the features define them: how many fields, and whether players make such objects. The host refuses to work with a guest who differs.
+struct Shape { u8 type; unsigned fields; bool made; };
+constexpr Shape kShapes[] = {{kPresence, 1, true}, {kBody, 1, true}, {kLook, 1, true}, {kGear, 64, true}, {kSession, 1, false},
+    {kCargo, 2, false}, {cargo::kCargoHead, 1, false}, {kMission, 2, false}, {kFact, 2, false}, {kQpid, 1, false}, {kHousehold, 1, false}, {kScene, 1, true},
+    {kEnemy, 4, false}, {kCamp, 1, false}, {kBoss, 1, false}, {33, 8, true}, {kStructure, 3, false}, {kVehicle, 3, false}, {kWeather, 5, true}, {kRoad, 1, false}};
+
+// Questions to the host, laid out as in campaign.hpp and campaign_missions.hpp, world_structures.cpp and world_vehicles.cpp.
+#pragma pack(push, 1)
+struct MissionAsk { u8 kind = 0; u64 world = 0; u32 no = 0; u64 id = 0; u8 op = 0, by = kNobody; u32 arg = 0; i32 arg2 = -1; u8 section[16]{}; };
+struct PayAsk { u64 world = 0; u32 run = 0, seq = 0; u8 what = 2; u32 id = 0; u8 category = 0; i32 amount[6]{}; };
+struct SeatAsk { u8 what = 0; u64 key = 0; };
+struct PoseWire { double ms = 0, pos[3]{}; float vel[3]{}; i16 r0[3]{}, r1[3]{}; u16 area = 0; u8 driver = kNobody, moving = 0; };
+#pragma pack(pop)
+
+constexpr u8 kDoubled[] = {kPresence, kBody, kLook, kGear};
+
+class Phantom {
+public:
+    Phantom(int n, NodeConfig c) : n_(n), config_(std::move(c)) {
+        config_.name = "p" + std::to_string(n);
+        config_.token = 9000 + static_cast<u64>(n);
+        Join();
+    }
+    void Join() {
+        node_.reset();
+        udp_ = std::make_unique<UdpTransport>(u16{0}, true);
+        node_ = std::make_unique<Node>(*udp_, config_, Random, [](const std::string&) {});
+        for (const Shape& s : kShapes) {
+            TypeInfo t;
+            t.fields = s.fields;
+            t.players_create = t.dies_with_owner = s.made;
+            t.interval_ms = 50;
+            node_->replica().Register(s.type, t);
+        }
+        refused_ = asked_ = 0;
+    }
+    void Leave(bool goodbye) { if (goodbye && node_) node_->Close(NowMs()); node_.reset(); }
+    void Tick(u64 now) {
+        if (!node_) return;
+        node_->Tick(now);
+        node_->replica().TakeChanges();
+        for (const Event& e : node_->TakeEvents()) {
+            cargo::Answer a;
+            if (e.id != kEvCargo || e.data.size() != sizeof a) continue;
+            std::memcpy(&a, e.data.data(), sizeof a);
+            refused_ += !a.ok;
+        }
+        if (node_->state() == Node::State::up && now >= next_) { next_ = now + 33; Double(); Drive(); }
+    }
+    bool Order(u64 id, u8 op) {
+        MissionAsk a;
+        a.world = World();
+        a.no = ++asked_;
+        a.id = id;
+        a.op = op;
+        return Tell(kEvMission, a);
+    }
+    bool Pay(u32 id, u8 category, int crystals) {
+        PayAsk a;
+        a.world = World();
+        a.run = run_;
+        a.seq = ++paid_;
+        a.id = id;
+        a.category = category;
+        a.amount[1] = crystals;
+        return Tell(kEvStructure, a);
+    }
+    bool Seat(u64 key, bool on) {
+        ride_ = on ? key : 0;
+        start_ = {};
+        return Tell(kEvVehicle, SeatAsk{static_cast<u8>(on ? 2 : 3), key});
+    }
+    bool Cargo(u64 id, bool take) {
+        const Object* o = node_ ? node_->replica().Find(MakeKey(kCargo, id)) : nullptr;
+        cargo::Op op;
+        if (!o || o->at(0).size() != sizeof op.st || o->at(1).size() != sizeof op.kind) return false;
+        std::memcpy(&op.st, o->at(0).data(), sizeof op.st);
+        std::memcpy(&op.kind, o->at(1).data(), sizeof op.kind);
+        op.op = cargo::kOpSet;
+        op.seq = ++asked_;
+        op.net = id;
+        op.base = op.st.rev;
+        op.st.where = take ? cargo::kPlayer : cargo::kGround;
+        op.st.holder = take ? node_->self() : 0;
+        op.st.slot = take;
+        op.st.ctype = 0;
+        op.st.carrier = 0;
+        op.st.order = 0;
+        for (int i = 0; i < 3; ++i) op.st.pos[i] = take ? 0 : at_.pos[i] + (i == 2 ? 0.3 : 0);
+        if (!take) { op.st.area = at_.area; std::fill_n(op.st.rot, 9, i16{0}); }
+        return Tell(kEvCargo, op);
+    }
+    void Status() const {
+        std::printf("{\"n\":%d", n_);
+        if (node_) {
+            const Replica& r = node_->replica();
+            std::printf(",\"id\":%d,\"state\":%d,\"synced\":%s,\"players\":%zu,\"refused\":%u,\"types\":{", node_->self(), static_cast<int>(node_->state()),
+                r.baseline_done() ? "true" : "false", node_->Players().size(), refused_);
+            const char* comma = "";
+            for (const Shape& s : kShapes) {
+                u64 h = 0;                         // the same in every order
+                r.ForEach(s.type, [&](const Object& o) {
+                    u64 x = cargo::Hash(&o.key, sizeof o.key);
+                    for (const Field& f : o.fields) { const u64 size = f.data.size(); x = cargo::Hash(f.data.data(), f.data.size(), cargo::Hash(&size, sizeof size, x)); }
+                    h += x;
+                });
+                std::printf("%s\"%u\":[%zu,\"%016llx\"]", comma, s.type, r.Count(s.type), static_cast<unsigned long long>(h));
+                comma = ",";
+            }
+            std::printf("}");
+        }
+        std::printf("}");
+    }
+
+private:
+    template <class T> bool Tell(u16 event, const T& v) {
+        const u8* p = reinterpret_cast<const u8*>(&v);
+        return node_ && node_->Send(kHost, event, Bytes(p, p + sizeof v));
+    }
+    u64 World() const {
+        u64 w = 0;
+        if (const Object* o = node_ ? node_->replica().Find(MakeKey(kSession, 0)) : nullptr; o && o->at(0).size() == sizeof w) std::memcpy(&w, o->at(0).data(), sizeof w);
+        return w;
+    }
+    // Once the host has given him the seat: round and round, from where it stood.
+    void Drive() {
+        const ObjKey key = MakeKey(kVehicle, ride_);
+        const Object* o = ride_ ? node_->replica().Find(key) : nullptr;
+        if (!o || !node_->replica().Mine(key) || o->at(1).size() != sizeof(PoseWire)) return;
+        PoseWire p;
+        std::memcpy(&p, o->at(1).data(), sizeof p);
+        const double now = node_->SessionMs(NowMs());
+        if (!start_.ms) { start_ = p; start_.ms = now; }
+        const double r = 4, speed = 5, a = (now - start_.ms) / 1000 * speed / r;
+        p.ms = now;
+        p.pos[0] = start_.pos[0] + r * std::sin(a);
+        p.pos[1] = start_.pos[1] + r * (1 - std::cos(a));
+        p.vel[0] = static_cast<float>(speed * std::cos(a));
+        p.vel[1] = static_cast<float>(speed * std::sin(a));
+        p.driver = node_->self();
+        p.moving = 1;
+        node_->replica().Set(key, 1, &p, sizeof p);
+    }
+    // The double of the first real player: what that one is, some steps beside him.
+    void Double() {
+        if (g_stand) return;
+        Replica& r = node_->replica();
+        PlayerId who = kNobody;
+        r.ForEach(kPresence, [&](const Object& o) {
+            const PlayerId p = MadeBy(o.key);
+            PresenceWire w;
+            if (o.at(0).size() != sizeof w || node_->PlayerName(p).starts_with("p") || (who != kNobody && p > who)) return;
+            std::memcpy(&w, o.at(0).data(), sizeof w);
+            if (w.flags & 1) { who = p; at_ = w; }
+        });
+        if (who == kNobody) return;
+        const double a = 0.9 * n_, dx = 2.5 * std::cos(a), dy = 2.5 * std::sin(a);
+        at_.pos[0] += dx;
+        at_.pos[1] += dy;
+        for (const u8 type : kDoubled) {
+            const Object* o = r.Find(MakeKey(type, MadeId(who, 0)));
+            const ObjKey mine = MakeKey(type, MadeId(node_->self(), 0));
+            if (!o) continue;
+            std::vector<Bytes> data;
+            for (const Field& f : o->fields) data.push_back(f.data);
+            if (type == kPresence) std::memcpy(data[0].data(), &at_, sizeof at_);
+            if (type == kLook) { const std::string_view model = n_ % 2 ? "tomorrow" : "sam"; data[0].assign(model.begin(), model.end()); }
+            if (type == kBody && data[0].size() > 19) {      // time, area, flags, then the place in millimetres
+                for (int i = 0; i < 2; ++i) {
+                    i32 mm;
+                    std::memcpy(&mm, &data[0][11 + 4 * i], 4);
+                    mm += static_cast<i32>((i ? dy : dx) * 1000);
+                    std::memcpy(&data[0][11 + 4 * i], &mm, 4);
+                }
+            }
+            if (!r.Create(mine)) continue;
+            for (unsigned f = 0; f < data.size(); ++f) if (!data[f].empty() || !r.Find(mine)->at(f).empty()) r.Set(mine, f, data[f]);
+        }
+    }
+    int n_;
+    NodeConfig config_;
+    std::unique_ptr<UdpTransport> udp_;
+    std::unique_ptr<Node> node_;
+    PresenceWire at_;
+    u64 next_ = 0;
+    u32 asked_ = 0, refused_ = 0, paid_ = 0;
+    u32 run_ = static_cast<u32>(NowMs()) * 31 + static_cast<u32>(n_);
+    u64 ride_ = 0;
+    PoseWire start_;
+};
+
+int main(int argc, char** argv) {
+    if (argc != 3) return std::printf("st2_phantoms <st2.ini of a guest of the run> <how many>\n"), 2;
+    std::map<std::string, std::string> ini;
+    std::ifstream f(argv[1]);
+    for (std::string l; std::getline(f, l);) if (const auto at = l.find('='); at != l.npos) ini[l.substr(0, at)] = l.substr(at + 1, l.find('\r') - at - 1);
+    NodeConfig c;
+    c.secret = ini["secret"];
+    c.build = "0.1.0";
+    c.host_addr = UdpTransport::Parse(ini["host"]);
+    if (c.secret.empty() || !c.host_addr) return std::printf("no session in %s\n", argv[1]), 2;
+    std::vector<std::unique_ptr<Phantom>> all;
+    for (int i = 1; i <= std::atoi(argv[2]); ++i) all.push_back(std::make_unique<Phantom>(i, c));
+
+    std::mutex m;
+    bool run = true;
+    std::thread ticks([&] {
+        for (;; std::this_thread::sleep_for(std::chrono::milliseconds(3))) {
+            std::lock_guard l(m);
+            if (!run) return;
+            for (auto& p : all) p->Tick(NowMs());
+        }
+    });
+    for (std::string what; std::cin >> what;) {
+        std::size_t n = 0;
+        std::string id;
+        int category = 0, crystals = 0;
+        if (what != "status") std::cin >> n;
+        if (what != "status" && what != "stand" && what != "leave" && what != "crash" && what != "join") std::cin >> id;
+        if (what == "pay") std::cin >> category >> crystals;
+        const u64 key = std::strtoull(id.c_str(), nullptr, 16);
+        std::lock_guard l(m);
+        if (what == "stand") {
+            g_stand = n != 0;
+            std::printf("{\"ok\":true}\n");
+        } else if (what == "status") {
+            std::printf("{\"ok\":true,\"phantoms\":[");
+            for (std::size_t i = 0; i < all.size(); ++i) { if (i) std::printf(","); all[i]->Status(); }
+            std::printf("]}\n");
+        } else {
+            bool ok = n >= 1 && n <= all.size();
+            if (ok) {
+                Phantom& p = *all[n - 1];
+                if (what == "leave" || what == "crash") p.Leave(what == "leave");
+                else if (what == "join") p.Join();
+                else if (what == "take" || what == "drop") ok = p.Cargo(key, what == "take");
+                else if (what == "start" || what == "cancel") ok = p.Order(key, what == "start" ? 1 : 3);
+                else if (what == "pay") ok = p.Pay(static_cast<u32>(key), static_cast<u8>(category), crystals);
+                else if (what == "seat" || what == "left") ok = p.Seat(key, what == "seat");
+                else ok = false;
+            }
+            std::printf("{\"ok\":%s}\n", ok ? "true" : "false");
+        }
+        std::fflush(stdout);
+    }
+    { std::lock_guard l(m); run = false; }
+    ticks.join();
+    for (auto& p : all) p->Leave(true);
+}

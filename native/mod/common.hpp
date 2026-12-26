@@ -1,0 +1,75 @@
+#pragma once
+// What every part of the mod uses: the log, the settings, guarded calls into the game.
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "../core/bytes.hpp"
+
+#define ST2_VERSION "0.1.0"
+
+namespace st2 {
+
+// ---- text and log
+std::string Fmt(_Printf_format_string_ const char* f, ...);
+void Log(_Printf_format_string_ const char* f, ...);
+void LogError(_Printf_format_string_ const char* f, ...);  // also shown in status.json
+std::wstring Wide(const std::string& s);
+std::string Utf8(const std::wstring& s);
+u64 NowMs();       // steady
+u64 UnixMs();
+void Random(u8* p, std::size_t n);
+
+struct ErrorLine { u64 t; std::string text; };
+std::vector<ErrorLine> RecentErrors();
+
+// ---- where things are
+extern HMODULE g_self;
+const std::wstring& Dir();            // the instance folder (ST2_DIR), without a trailing backslash
+void LogOpen(const std::wstring& dir);
+
+// ---- st2.ini
+struct Settings {
+    // [session]
+    std::string role = "off", transport = "steam", secret, host, name, model = "sam", version;
+    int port = 27020, max_players = 8;
+    bool loopback = false;
+    u64 token = 0;
+    // [game]
+    bool redirect = false, offline = true;
+    std::string start = "menu";
+    // [test]
+    bool hidden = false, mute = false, low = false, pad = false;
+    int width = 1280, height = 720, fps = 0;
+    std::string pipe, shots;
+    std::map<std::string, std::string> all;  // "section.key", for features and experiments
+    bool on(const char* key, bool def) const;
+};
+extern Settings g_set;
+void LoadSettings();
+
+// ---- guarded calls
+// Runs f; a crash inside is caught, logged with its place and returned as false. Destructors run (/EHa).
+bool Guarded(const char* what, const std::function<void()>& f);
+
+// ---- the game's memory
+template <class T> T& At(void* p, std::size_t off) { return *reinterpret_cast<T*>(static_cast<u8*>(p) + off); }
+template <class T> const T& At(const void* p, std::size_t off) { return *reinterpret_cast<const T*>(static_cast<const u8*>(p) + off); }
+bool Readable(const void* p, std::size_t n);  // slow: for probes, not for every frame
+std::string Where(const void* code);          // "DS2.exe+0x1234"
+
+struct Guid {
+    u64 a = 0, b = 0;
+    bool operator==(const Guid&) const = default;
+    auto operator<=>(const Guid&) const = default;
+    explicit operator bool() const { return a || b; }
+};
+std::string Str(const Guid& g);
+
+} // namespace st2

@@ -1,0 +1,626 @@
+[
+ {
+  "name": "PlayerManagerPtr",
+  "kind": "global",
+  "va": "0x14623df40",
+  "proto": "PlayerManagerGame*",
+  "confidence": "proven",
+  "note": "all players: count +0x38, Player** +0x40; index 0 (+0x70) is the local player"
+ },
+ {
+  "name": "EntityManagerPtr",
+  "kind": "global",
+  "va": "0x14623deb0",
+  "proto": "EntityManagerGame*",
+  "confidence": "proven",
+  "note": "GUID map +0x398, SRW lock +0x3A8, deferred call queue +0x1FE8"
+ },
+ {
+  "name": "MovableSceneManagerPtr",
+  "kind": "global",
+  "va": "0x14623df58",
+  "proto": "DSMovableSceneManagerGame*",
+  "confidence": "proven",
+  "note": "used by the GUID to position lookup"
+ },
+ {
+  "name": "GameModulePtr",
+  "kind": "global",
+  "va": "0x14623e338",
+  "proto": "GameModule*",
+  "confidence": "proven",
+  "note": "fast travel system at +0x5A0"
+ },
+ {
+  "name": "GameStatePtr",
+  "kind": "global",
+  "va": "0x14623e4c0",
+  "proto": "DSGameState*",
+  "confidence": "proven",
+  "note": "128 state bits: current +0x160/+0x168, pending +0x170/+0x178, SRW lock +0x180"
+ },
+ {
+  "name": "PlayerSystemPtr",
+  "kind": "global",
+  "va": "0x14623e9c8",
+  "proto": "DSPlayerSystem*",
+  "confidence": "proven",
+  "note": "size 0x2266C0; damage block +0x2264B8 (byte) and +0x2264F8 (counter)"
+ },
+ {
+  "name": "PBDManagerPtr",
+  "kind": "global",
+  "va": "0x14623e638",
+  "proto": "DSPBDManager*",
+  "confidence": "likely",
+  "note": "a new DSPlayerEntity overwrites its player index +0x75A0"
+ },
+ {
+  "name": "UIControllerPtr",
+  "kind": "global",
+  "va": "0x14a1ded00",
+  "proto": "DSUIController*",
+  "confidence": "proven",
+  "note": "health gauge at +0x210"
+ },
+ {
+  "name": "GetLocalPlayer",
+  "kind": "func",
+  "va": "0x140268d90",
+  "proto": "Player* (int index)",
+  "confidence": "proven",
+  "note": "export wrapper; pass 0"
+ },
+ {
+  "name": "GetLocalPlayerEntity",
+  "kind": "func",
+  "va": "0x140ac48a0",
+  "proto": "Entity* ()",
+  "confidence": "proven",
+  "note": "scans the manager list for index 0; null in menus and loading"
+ },
+ {
+  "name": "FindPlayerWithID",
+  "kind": "func",
+  "va": "0x1402563f0",
+  "proto": "Player* (PlayerManager*, id)",
+  "confidence": "likely",
+  "note": "body behind the FindPlayerWithID export"
+ },
+ {
+  "name": "PlayerManagerAdd",
+  "kind": "func",
+  "va": "0x140754770",
+  "proto": "void (PlayerManagerGame*, Player*)",
+  "confidence": "proven",
+  "note": "vt+0x08; raises MsgRemotePlayerJoined; do not call for partners"
+ },
+ {
+  "name": "PlayerManagerRemove",
+  "kind": "func",
+  "va": "0x1407549f0",
+  "proto": "void (PlayerManagerGame*, Player*)",
+  "confidence": "proven",
+  "note": "vt+0x10; raises MsgRemotePlayerLeft"
+ },
+ {
+  "name": "PlayerRequestSpawn",
+  "kind": "func",
+  "va": "0x140751bc0",
+  "proto": "void (Player*, ...)",
+  "confidence": "proven",
+  "note": "vt+0x40; stores the request, spawns when the setup is loaded"
+ },
+ {
+  "name": "PlayerSpawn",
+  "kind": "func",
+  "va": "0x140751cc0",
+  "proto": "void (Player*, ...)",
+  "confidence": "proven",
+  "note": "makes a random entity GUID each time"
+ },
+ {
+  "name": "PlayerTeleport",
+  "kind": "func",
+  "va": "0x140752560",
+  "proto": "void (Player*, WorldTransform*, int mode, void*, bool)",
+  "confidence": "proven",
+  "note": "PlayerGame vt+0x70; dismounts first, then places; mode 0 exact, 1 and 2 ground snap"
+ },
+ {
+  "name": "PlayerSwitchCharacter",
+  "kind": "func",
+  "va": "0x140752da0",
+  "proto": "void (Player*, ...)",
+  "confidence": "likely",
+  "note": "deferred character switch"
+ },
+ {
+  "name": "FastTravelToWorldTransform",
+  "kind": "func",
+  "va": "0x14071fea0",
+  "proto": "void (void* nonnull, WorldTransform*, bool)",
+  "confidence": "likely",
+  "note": "export; reads GameModule+0x5A0; whether DS2 still runs this path needs a probe"
+ },
+ {
+  "name": "FastTravelStart",
+  "kind": "func",
+  "va": "0x140703280",
+  "proto": "bool (FastTravelSystem*, WorldTransform*, ...)",
+  "confidence": "likely",
+  "note": "returns false without a player"
+ },
+ {
+  "name": "EntityGetPosition",
+  "kind": "func",
+  "va": "0x14014b7f0",
+  "proto": "void (WorldPosition* out, Entity*)",
+  "confidence": "proven",
+  "note": "3 doubles; takes the entity critical section"
+ },
+ {
+  "name": "EntityGetWorldTransform",
+  "kind": "func",
+  "va": "0x14014b890",
+  "proto": "void (WorldTransform* out, Entity*)",
+  "confidence": "proven",
+  "note": "0x40 bytes; takes the entity critical section"
+ },
+ {
+  "name": "EntitySetWorldTransform",
+  "kind": "func",
+  "va": "0x140120070",
+  "proto": "void (Entity*, WorldTransform*)",
+  "confidence": "proven",
+  "note": "follow with EntityPropagateTransform"
+ },
+ {
+  "name": "EntityPropagateTransform",
+  "kind": "func",
+  "va": "0x1401201a0",
+  "proto": "void (Entity*)",
+  "confidence": "proven",
+  "note": "pushes the transform to children and rep"
+ },
+ {
+  "name": "EntityPlace",
+  "kind": "func",
+  "va": "0x140132740",
+  "proto": "void (Entity*, WorldTransform*, bool placeOnGround, bool)",
+  "confidence": "proven",
+  "note": "teleport primitive; sends MsgEntityTeleported"
+ },
+ {
+  "name": "EntitySetVisible",
+  "kind": "func",
+  "va": "0x14013a5c0",
+  "proto": "void (Entity*, bool)",
+  "confidence": "proven",
+  "note": "message, then flag"
+ },
+ {
+  "name": "EntityRequestSleep",
+  "kind": "func",
+  "va": "0x140131200",
+  "proto": "void (Entity*, bool)",
+  "confidence": "proven",
+  "note": "deferred by pending bits"
+ },
+ {
+  "name": "EntityRequestWake",
+  "kind": "func",
+  "va": "0x1401312b0",
+  "proto": "void (Entity*, bool, bool)",
+  "confidence": "proven",
+  "note": "deferred by pending bits"
+ },
+ {
+  "name": "EntityIsDead",
+  "kind": "func",
+  "va": "0x14014b4b0",
+  "proto": "bool (Entity*)",
+  "confidence": "proven",
+  "note": "flag bit 8"
+ },
+ {
+  "name": "EntityKill",
+  "kind": "func",
+  "va": "0x14013bef0",
+  "proto": "void (Entity*, ...)",
+  "confidence": "proven",
+  "note": "body behind the Kill export"
+ },
+ {
+  "name": "EntityFindComponent",
+  "kind": "func",
+  "va": "0x14011ffa0",
+  "proto": "EntityComponent* (void* container = entity+0xA0, RTTI*)",
+  "confidence": "proven",
+  "note": "binary search by runtime type id"
+ },
+ {
+  "name": "EntitySetParent",
+  "kind": "func",
+  "va": "0x140130900",
+  "proto": "void (Entity*, Entity* parent, ...)",
+  "confidence": "proven",
+  "note": "body behind the SetParent export"
+ },
+ {
+  "name": "EntitySendMessage",
+  "kind": "func",
+  "va": "0x1401618c0",
+  "proto": "void (void* handler = entity+0x2D0, CRITICAL_SECTION* = entity+0x2A8, MsgBase*, int)",
+  "confidence": "proven",
+  "note": "synchronous"
+ },
+ {
+  "name": "EntityIsPlayer",
+  "kind": "func",
+  "va": "0x14013a0d0",
+  "proto": "bool (Entity*)",
+  "confidence": "proven",
+  "note": "body behind the IsPlayer export"
+ },
+ {
+  "name": "FindEntityByGuid",
+  "kind": "func",
+  "va": "0x140178320",
+  "proto": "Entity* (void*, GGUUID*)",
+  "confidence": "proven",
+  "note": "GUID in rdx; shared lock"
+ },
+ {
+  "name": "EntityManagerAdd",
+  "kind": "func",
+  "va": "0x1401754b0",
+  "proto": "void (EntityManager*, Entity*, bool)",
+  "confidence": "proven",
+  "note": "a duplicate GUID is a fatal error"
+ },
+ {
+  "name": "EntityManagerRemove",
+  "kind": "func",
+  "va": "0x140176a40",
+  "proto": "void (EntityManager*, Entity*, int action, int mode)",
+  "confidence": "proven",
+  "note": "direct removal"
+ },
+ {
+  "name": "EntityRemoveAsync",
+  "kind": "func",
+  "va": "0x140134d60",
+  "proto": "void (Entity*)",
+  "confidence": "likely",
+  "note": "safe deferred removal"
+ },
+ {
+  "name": "EntityManagerDefer",
+  "kind": "func",
+  "va": "0x14011d850",
+  "proto": "void (void* queue = manager+0x1FE8, void* call)",
+  "confidence": "likely",
+  "note": "run a call at the engine safe point"
+ },
+ {
+  "name": "CreateEntity",
+  "kind": "func",
+  "va": "0x140169e60",
+  "proto": "(EntityResource*, WorldPosition*, float rot[12], const char* unused, bool placeOnGround, ...)",
+  "confidence": "proven",
+  "note": "engine picks the GUID"
+ },
+ {
+  "name": "EntitySpawnInfoCtor",
+  "kind": "func",
+  "va": "0x14016b170",
+  "proto": "EntitySpawnInfo* (void* mem 0x1F8, WorldTransform*, EntityResource*, GGUUID*)",
+  "confidence": "proven",
+  "note": "takes a GUID of our choice"
+ },
+ {
+  "name": "EntitySpawnStart",
+  "kind": "func",
+  "va": "0x14016c0e0",
+  "proto": "void (EntitySpawnInfo*, void* source or 0)",
+  "confidence": "proven",
+  "note": "starts the spawn job"
+ },
+ {
+  "name": "EntitySpawnBody",
+  "kind": "func",
+  "va": "0x14016d350",
+  "proto": "(EntitySpawnInfo*)",
+  "confidence": "proven",
+  "note": "creates, places, inits and adds to the world"
+ },
+ {
+  "name": "PlayerEntityInit",
+  "kind": "func",
+  "va": "0x140dc5070",
+  "proto": "void (DSPlayerEntity*, ...)",
+  "confidence": "proven",
+  "note": "writes singletons: reason not to clone the player entity"
+ },
+ {
+  "name": "PlayerParamUpdate",
+  "kind": "func",
+  "va": "0x140e4e070",
+  "proto": "void (DSPlayerParamComponent*, ...)",
+  "confidence": "likely",
+  "note": "game thread update entry that leads to the snapshot"
+ },
+ {
+  "name": "PlayerSnapshotWrite",
+  "kind": "func",
+  "va": "0x140e56e10",
+  "proto": "void (DSPlayerParamComponent*, float dt)",
+  "confidence": "proven",
+  "note": "fills Player+0x290 once per frame; best observe hook"
+ },
+ {
+  "name": "PlayerLifeUpdate",
+  "kind": "func",
+  "va": "0x140e6e460",
+  "proto": "void (DSPlayerLifeComponent*, float dt)",
+  "confidence": "proven",
+  "note": "regeneration and timers"
+ },
+ {
+  "name": "PlayerLifeSetHealth",
+  "kind": "func",
+  "va": "0x140e6b970",
+  "proto": "void (life*, float health, int, int, u16 reason, ContentID*)",
+  "confidence": "proven",
+  "note": "at 0 raises the PlayerDied game state"
+ },
+ {
+  "name": "PlayerLifeAddHealth",
+  "kind": "func",
+  "va": "0x140e6bcc0",
+  "proto": "void (life*, float delta, int, int, u16 reason, ContentID*)",
+  "confidence": "proven",
+  "note": "respects the damage block; exports use reason 0x337 and id -1"
+ },
+ {
+  "name": "PlayerLifeAddStamina",
+  "kind": "func",
+  "va": "0x140e6c520",
+  "proto": "void (life*, float delta, int)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "PlayerDamageApply",
+  "kind": "func",
+  "va": "0x140e771f0",
+  "proto": "char (life*, DamageInfo*)",
+  "confidence": "proven",
+  "note": "returns EDSPlayerOnDamagedResult style codes; attack id u16 at info+0"
+ },
+ {
+  "name": "PlayerDamageHandler",
+  "kind": "func",
+  "va": "0x140e4f7f0",
+  "proto": "void (param*, MsgDamage*)",
+  "confidence": "proven",
+  "note": "only runs for the entity whose DSPlayerState is the active one"
+ },
+ {
+  "name": "GetCurrentWeaponEntity",
+  "kind": "func",
+  "va": "0x140dc9dc0",
+  "proto": "Entity* ()",
+  "confidence": "proven",
+  "note": "slot index inventory+0x18C0, slot array +0xE0, stride 0x40"
+ },
+ {
+  "name": "PlayerGetParameterBool",
+  "kind": "func",
+  "va": "0x140dc9350",
+  "proto": "bool (int id, bool default)",
+  "confidence": "proven",
+  "note": "local player only"
+ },
+ {
+  "name": "GameStateTest",
+  "kind": "func",
+  "va": "0x1406a59e0",
+  "proto": "bool (DSGameState*, u32 bit)",
+  "confidence": "proven",
+  "note": "bit = EDSGameStateForScript"
+ },
+ {
+  "name": "GameStateSetExport",
+  "kind": "func",
+  "va": "0x140b46c20",
+  "proto": "void (bool on, u32 nameHash)",
+  "confidence": "proven",
+  "note": "only 5 script states accepted"
+ },
+ {
+  "name": "GameStateRaise",
+  "kind": "func",
+  "va": "0x140b30270",
+  "proto": "void (DSGameState*, u32 bit)",
+  "confidence": "proven",
+  "note": "set one state bit"
+ },
+ {
+  "name": "GameStateClear",
+  "kind": "func",
+  "va": "0x140b30310",
+  "proto": "void (DSGameState*, u32 bit)",
+  "confidence": "proven",
+  "note": "clear one state bit"
+ },
+ {
+  "name": "RecoverFull",
+  "kind": "func",
+  "va": "0x140dc76c0",
+  "proto": "void (Entity*, int kind 0)",
+  "confidence": "proven",
+  "note": "body behind RecoverFullNormal"
+ },
+ {
+  "name": "PlayerSetVisible",
+  "kind": "func",
+  "va": "0x140d94d40",
+  "proto": "(DSPlayerSystem SetVisible body)",
+  "confidence": "likely",
+  "note": "local player only"
+ },
+ {
+  "name": "PlayerRequestMoveTo",
+  "kind": "func",
+  "va": "0x140d940a0",
+  "proto": "(WorldTransform*, ...)",
+  "confidence": "likely",
+  "note": "scripted walk of the local player"
+ },
+ {
+  "name": "RideOffVehicleForcibly",
+  "kind": "func",
+  "va": "0x140d9b7c0",
+  "proto": "export",
+  "confidence": "proven",
+  "note": "local player only"
+ },
+ {
+  "name": "PlayerGameVtbl",
+  "kind": "vtable",
+  "va": "0x143191b68",
+  "proto": "void**",
+  "confidence": "proven",
+  "note": "size 0x800; +0x40 RequestSpawn, +0x70 Teleport"
+ },
+ {
+  "name": "EntityVtbl",
+  "kind": "vtable",
+  "va": "0x143119bc8",
+  "proto": "void**",
+  "confidence": "proven",
+  "note": "base Entity"
+ },
+ {
+  "name": "DSPlayerEntityVtbl",
+  "kind": "vtable",
+  "va": "0x143233158",
+  "proto": "void**",
+  "confidence": "proven",
+  "note": "Sam; size 0x57C0"
+ },
+ {
+  "name": "EntityRtti",
+  "kind": "rtti",
+  "va": "0x1441c5a40",
+  "proto": "RTTI*",
+  "confidence": "proven",
+  "note": "size 0x330"
+ },
+ {
+  "name": "PlayerRtti",
+  "kind": "rtti",
+  "va": "0x1441ebe10",
+  "proto": "RTTI*",
+  "confidence": "proven",
+  "note": "base Player"
+ },
+ {
+  "name": "PlayerGameRtti",
+  "kind": "rtti",
+  "va": "0x144281b90",
+  "proto": "RTTI*",
+  "confidence": "proven",
+  "note": "size 0x800"
+ },
+ {
+  "name": "DSPlayerEntityRtti",
+  "kind": "rtti",
+  "va": "0x14434b600",
+  "proto": "RTTI*",
+  "confidence": "proven",
+  "note": "Humanoid, ControlledEntity, Entity"
+ },
+ {
+  "name": "DSPlayerLifeComponentRtti",
+  "kind": "rtti",
+  "va": "0x144351c90",
+  "proto": "RTTI*",
+  "confidence": "proven",
+  "note": "cached at entity+0x56E8"
+ },
+ {
+  "name": "DSPlayerParamComponentRtti",
+  "kind": "rtti",
+  "va": "0x1443515b0",
+  "proto": "RTTI*",
+  "confidence": "proven",
+  "note": "cached at entity+0x56C8"
+ },
+ {
+  "name": "DSPlayerMoverRtti",
+  "kind": "rtti",
+  "va": "0x144353fa0",
+  "proto": "RTTI*",
+  "confidence": "proven",
+  "note": "cached at entity+0x56B8"
+ },
+ {
+  "name": "DSPlayerInventoryComponentRtti",
+  "kind": "rtti",
+  "va": "0x1443543c0",
+  "proto": "RTTI*",
+  "confidence": "proven",
+  "note": "cached at entity+0x56D0"
+ },
+ {
+  "name": "DSBaggageCarrierComponentRtti",
+  "kind": "rtti",
+  "va": "0x14436e080",
+  "proto": "RTTI*",
+  "confidence": "proven",
+  "note": "cached at entity+0x56D8"
+ },
+ {
+  "name": "DSPlayerEquipmentManageComponentRtti",
+  "kind": "rtti",
+  "va": "0x14435ece0",
+  "proto": "RTTI*",
+  "confidence": "proven",
+  "note": "cached at entity+0x5718"
+ },
+ {
+  "name": "DSPlayerModelControlComponentRtti",
+  "kind": "rtti",
+  "va": "0x1443536b0",
+  "proto": "RTTI*",
+  "confidence": "proven",
+  "note": "cached at entity+0x5720"
+ },
+ {
+  "name": "DSPlayerControllerRtti",
+  "kind": "rtti",
+  "va": "0x14435ead0",
+  "proto": "RTTI*",
+  "confidence": "proven",
+  "note": "cached at entity+0x5658"
+ },
+ {
+  "name": "DSPlayerStateRtti",
+  "kind": "rtti",
+  "va": "0x14434e9f0",
+  "proto": "RTTI*",
+  "confidence": "proven",
+  "note": "DSPlayerComponent+0x1B8"
+ },
+ {
+  "name": "MsgEntityTeleportedRtti",
+  "kind": "rtti",
+  "va": "0x1441d3c20",
+  "proto": "RTTI*",
+  "confidence": "proven",
+  "note": ""
+ }
+]

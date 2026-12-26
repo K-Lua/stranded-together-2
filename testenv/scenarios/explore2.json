@@ -1,0 +1,12 @@
+{
+ "text": "Host and guest stay open for commands through their pipes (tools/ask.py -g host|g1); end it with: st2-testenv stop",
+ "user_settings": true,
+ "timeout": 3600,
+ "stagger": 3,
+ "leave_cpus": 4,
+ "games": [
+  {"name": "host", "save": "complete-100", "set": {"game": {"start": "continue"}}},
+  {"name": "g1", "set": {"session": {"model": "tomorrow"}, "game": {"start": "join"}}}
+ ],
+ "steps": [{"sleep": 3400}]
+}

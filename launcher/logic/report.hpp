@@ -1,0 +1,20 @@
+#pragma once
+// The problem report: one zip with the logs, the status and the settings. No saves, no secrets, no account numbers.
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "util.hpp"
+
+namespace st2 {
+
+// Removes join codes, the given secrets, account numbers (all but the last four digits) and the Windows user name in paths.
+std::string Redact(std::string text, const std::vector<std::string>& secrets);
+std::string RedactIni(std::string_view ini);                                         // also empties secret= and token=
+std::string MakeZip(const std::vector<std::pair<std::string, std::string>>& files);  // stored, not compressed
+
+// Writes <instance>\reports\st2-report-<stamp>.zip. `about` goes in as about.txt. Empty: it failed (LastErrorText).
+fs::path MakeReport(const fs::path& instance, const std::string& about, const std::vector<std::string>& secrets, const std::string& stamp);
+
+} // namespace st2

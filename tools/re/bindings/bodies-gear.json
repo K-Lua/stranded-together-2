@@ -1,0 +1,458 @@
+[
+ {
+  "name": "FindObjectByUUID",
+  "kind": "func",
+  "va": "0x1426db800",
+  "proto": "RTTIRefObject* (void* unused, const GGUUID*)",
+  "confidence": "proven",
+  "note": "Loaded objects of 22 base types (EntityResource, EntityComponentResource, SpawnSetupConcrete...). 0 = not loaded. No reference is added; check the type. Call site 0x141fc863e sets rdx only"
+ },
+ {
+  "name": "EngineAlloc",
+  "kind": "func",
+  "va": "0x1400a19d0",
+  "proto": "void* (size_t)",
+  "confidence": "proven",
+  "note": "rcx size"
+ },
+ {
+  "name": "EntityResource_Ctor",
+  "kind": "func",
+  "va": "0x140181a00",
+  "proto": "void (EntityResource*)",
+  "confidence": "proven",
+  "note": "Object size 0xB8. Sets vtable 0x14311b4f0 and defaults. Reference only: it has no signature, the mod makes the same stores itself"
+ },
+ {
+  "name": "EntityResource_Init",
+  "kind": "func",
+  "va": "0x140169930",
+  "proto": "void (EntityResource*)",
+  "confidence": "proven",
+  "note": "Builds the message tables +0x58 and +0x88 from the component list +0x48/+0x50. Call once on a private copy"
+ },
+ {
+  "name": "Entity_CreateFromResource",
+  "kind": "func",
+  "va": "0x140169cb0",
+  "proto": "Entity* (EntityResource*, const WorldTransform*, const GGUUID*)",
+  "confidence": "proven",
+  "note": "Not initialized, not in the manager yet. Call site 0x140f69c03"
+ },
+ {
+  "name": "GGUUID_Random",
+  "kind": "func",
+  "va": "0x142070190",
+  "proto": "GGUUID* (GGUUID* out)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Entity_Initialize",
+  "kind": "func",
+  "va": "0x14012de50",
+  "proto": "void (Entity*, void* overrideResource, int, uint8 , uint8)",
+  "confidence": "proven",
+  "note": "Game passes (e, 0, 0, 2, 0xff); the fifth is a byte at [rsp+0x20]"
+ },
+ {
+  "name": "EntityManager_Add",
+  "kind": "func",
+  "va": "0x1401754b0",
+  "proto": "void (void* unused, Entity*, int)",
+  "confidence": "proven",
+  "note": "r8d = 0. The same GUID twice is fatal. Turns collision on through vt+0x80"
+ },
+ {
+  "name": "Entity_SetParentAndAttachToHelperByUUID",
+  "kind": "func",
+  "va": "0x14013cb00",
+  "proto": "void (Entity* child, Entity* parent, const GGUUID* helperOrJoint, bool removeWithParent)",
+  "confidence": "proven",
+  "note": "Export thunk 0x14014a700. Drops the old mover, SetParent mode 0, flag bit 10, new AttachToHelperMover with identity offset, MsgEntityTeleported"
+ },
+ {
+  "name": "Entity_SetParent",
+  "kind": "func",
+  "va": "0x140130900",
+  "proto": "void (Entity* child, Entity* parent, int mode)",
+  "confidence": "proven",
+  "note": "mode 0; the game also uses 1 (sets flag bit 16, the child is updated with its parent: NPC backpack, cover models). Parent 0 detaches. Takes the tree lock itself. An entity as its own parent is fatal, a ring of parents never returns: check before calling"
+ },
+ {
+  "name": "Entity_AttachWithLink",
+  "kind": "func",
+  "va": "0x1402867c0",
+  "proto": "Mover* (Entity*, const OrientationHelperLink*)",
+  "confidence": "proven",
+  "note": "Creates the default AttachToHelperMover with a copy of the 0x50 byte link. Call site 0x14013cba5"
+ },
+ {
+  "name": "Entity_ReattachWithLink",
+  "kind": "func",
+  "va": "0x140286870",
+  "proto": "Mover* (Entity*, const OrientationHelperLink*)",
+  "confidence": "proven",
+  "note": "Reuses an existing mover"
+ },
+ {
+  "name": "AttachToHelperMover_SetLink",
+  "kind": "func",
+  "va": "0x140285cf0",
+  "proto": "void (AttachToHelperMover*, const OrientationHelperLink*)",
+  "confidence": "proven",
+  "note": "Writes mover+0xD0. More than 60 callers"
+ },
+ {
+  "name": "CustomizedMover_SetOwnLink",
+  "kind": "func",
+  "va": "0x140f01d30",
+  "proto": "void (CustomizedAttachToHelperMover*, const OrientationHelperLink*)",
+  "confidence": "proven",
+  "note": "Writes mover+0x280, the helper of the piece itself"
+ },
+ {
+  "name": "CustomizedMover_ComputeTransform",
+  "kind": "func",
+  "va": "0x141c8f570",
+  "proto": "bool (CustomizedAttachToHelperMover*, bool)",
+  "confidence": "proven",
+  "note": "vt+0x158. World = joint * helper * Link.Offset * inverse(Own) * Local(+0x60). Reference only"
+ },
+ {
+  "name": "SkinnedModelResource_ResolveLink",
+  "kind": "func",
+  "va": "0x140283b10",
+  "proto": "bool (SkinnedModelResource*, const OrientationHelperLink*, Skeleton*, int* joint, Mat44* out)",
+  "confidence": "proven",
+  "note": "out is the fifth argument, [rsp+0x20]. False = unknown name. All five set at 0x14028a35f"
+ },
+ {
+  "name": "ArtPartsMainModel_ResolveLink",
+  "kind": "func",
+  "va": "0x1403475c0",
+  "proto": "bool (MainModelResource*, Skeleton*, const OrientationHelperLink*, int* joint, Mat44* out)",
+  "confidence": "proven",
+  "note": "The same for a model built from ArtParts: its helpers are in MainModelResource (SkinnedModelResource+0x60 -> +0x20). Skeleton comes second here. All five set at 0x1410730c8"
+ },
+ {
+  "name": "Entity_SetUpdateFrequency",
+  "kind": "func",
+  "va": "0x140131890",
+  "proto": "void (Entity*, uint8)",
+  "confidence": "proven",
+  "note": "6 for pieces, same as the body"
+ },
+ {
+  "name": "Entity_SetVisible",
+  "kind": "func",
+  "va": "0x14013a5c0",
+  "proto": "void (Entity*, uint8)",
+  "confidence": "proven",
+  "note": "Flag bit 1 of entity+0x98"
+ },
+ {
+  "name": "Entity_SetCollision",
+  "kind": "func",
+  "va": "0x140135340",
+  "proto": "void (Entity*, bool, bool)",
+  "confidence": "proven",
+  "note": "Entity vt+0x80, flag bit 14. It is not visibility"
+ },
+ {
+  "name": "Entity_Remove",
+  "kind": "func",
+  "va": "0x140134d60",
+  "proto": "void (Entity*)",
+  "confidence": "proven",
+  "note": "Deferred. Children with flag bit 10 are removed too (0x140176f30)"
+ },
+ {
+  "name": "Entity_RemoveComponent",
+  "kind": "func",
+  "va": "0x140136e90",
+  "proto": "void (Entity*, EntityComponent*, bool)",
+  "confidence": "proven",
+  "note": "r8b = 1. Undoes an ArtPartsVariation"
+ },
+ {
+  "name": "Entity_AddVariation",
+  "kind": "func",
+  "va": "0x140b468e0",
+  "proto": "EntityComponent* (Entity*, ArtPartsVariationResource*)",
+  "confidence": "proven",
+  "note": "Textures and parts. Also reaches the children of the entity. Call site 0x1411b5100"
+ },
+ {
+  "name": "ArtPartController_SetVisible",
+  "kind": "func",
+  "va": "0x1403478e0",
+  "proto": "void (PartController*, bool)",
+  "confidence": "proven",
+  "note": "controller = *(ArtPartsDataComponent+0x58) + 0x30*index. Call site 0x140349d6a"
+ },
+ {
+  "name": "GetCurrentWeaponEntity",
+  "kind": "func",
+  "va": "0x140dc9dc0",
+  "proto": "Entity* ()",
+  "confidence": "proven",
+  "note": "Local player only"
+ },
+ {
+  "name": "Weapon_AttachTo",
+  "kind": "func",
+  "va": "0x141de4d20",
+  "proto": "bool (DSAbstractEquipmentEntity*, const GGUUID*, Entity* parent, const Mat44* local, int mode)",
+  "confidence": "proven",
+  "note": "Reference only: do not call it on a passive copy"
+ },
+ {
+  "name": "Slot_GetLinkOfBag",
+  "kind": "func",
+  "va": "0x1411953f0",
+  "proto": "OrientationHelperLink* (Slot*, DSBaggage*)",
+  "confidence": "proven",
+  "note": "stack+0xD8, else slot+0xC0, else slot+0x60"
+ },
+ {
+  "name": "Stack_GetLocalTransform",
+  "kind": "func",
+  "va": "0x1411860b0",
+  "proto": "WorldTransform* (Stack*, WorldTransform* out, DSBaggage*)",
+  "confidence": "proven",
+  "note": "Place of the piece relative to the slot helper; the game writes it to mover+0x60"
+ },
+ {
+  "name": "Slot_UpdateStacks",
+  "kind": "func",
+  "va": "0x141196670",
+  "proto": "void (Slot*, const WorldTransform*, float dt)",
+  "confidence": "proven",
+  "note": "Smooths the stacks: +0x10 target, +0x50 current, +0x90 world. Reference only"
+ },
+ {
+  "name": "RealizedBaggage_Update",
+  "kind": "func",
+  "va": "0x1411b9220",
+  "proto": "void (DSRealizedBaggageComponent*, ...)",
+  "confidence": "likely",
+  "note": "Attaches carried pieces. Reference only; arguments after rcx not read"
+ },
+ {
+  "name": "BaggageManager_PickEntityResource",
+  "kind": "func",
+  "va": "0x1411dcb00",
+  "proto": "EntityResource* (DSBaggageManager*, DSGameBaggageListItem*)",
+  "confidence": "proven",
+  "note": "Call site 0x141236cc6"
+ },
+ {
+  "name": "BaggageManager_PickVariation",
+  "kind": "func",
+  "va": "0x1411dcdc0",
+  "proto": "ArtPartsVariationResource* (void* unused, DSBaggage*)",
+  "confidence": "proven",
+  "note": "Call site 0x1411b50f0 sets rdx only"
+ },
+ {
+  "name": "Boots_CopyParentPose",
+  "kind": "func",
+  "va": "0x140f438e0",
+  "proto": "void (DSPlayerBootsComponent*, MsgModifyAnimatedPose*)",
+  "confidence": "proven",
+  "note": "Copies model matrices of equal JointIDs from the parent entity. Reference only"
+ },
+ {
+  "name": "Glove_CopyParentPose",
+  "kind": "func",
+  "va": "0x140f46180",
+  "proto": "void (DSPlayerGloveComponent*, MsgModifyAnimatedPose*)",
+  "confidence": "proven",
+  "note": "Same for gloves. Reference only"
+ },
+ {
+  "name": "NpcBackpack_Init",
+  "kind": "func",
+  "va": "0x140f35220",
+  "proto": "void (DSBackpackCarriedByNpc*)",
+  "confidence": "proven",
+  "note": "Proof that a non-player entity gets a backpack with the same calls. Reference only"
+ },
+ {
+  "name": "g_StreamingManager",
+  "kind": "global",
+  "va": "0x146266938",
+  "proto": "StreamingManager*",
+  "confidence": "proven",
+  "note": "+0x5A8 set of objects by UUID, +0x5B8 lock"
+ },
+ {
+  "name": "g_BaggageManager",
+  "kind": "global",
+  "va": "0x14623ea48",
+  "proto": "DSBaggageManager*",
+  "confidence": "proven",
+  "note": "+0x20 count and +0x28 array of DSBaggageResource*"
+ },
+ {
+  "name": "g_EntityTreeLock",
+  "kind": "global",
+  "va": "0x14626e098",
+  "proto": "SRWLOCK",
+  "confidence": "proven",
+  "note": "Guards parent and child links"
+ },
+ {
+  "name": "RTTI_CustomizedAttachToHelperMover",
+  "kind": "rtti",
+  "va": "0x1444826a0",
+  "proto": "",
+  "confidence": "proven",
+  "note": "Only this mover has the own link at +0x280"
+ },
+ {
+  "name": "RTTI_AttachToHelperMover",
+  "kind": "rtti",
+  "va": "0x1441ef360",
+  "proto": "",
+  "confidence": "proven",
+  "note": "Base: link at +0xD0, local matrix at +0x60"
+ },
+ {
+  "name": "RTTI_EntityResource",
+  "kind": "rtti",
+  "va": "0x1441d4460",
+  "proto": "",
+  "confidence": "proven",
+  "note": "Size 0xB8"
+ },
+ {
+  "name": "RTTI_DSWeaponEntityResource",
+  "kind": "rtti",
+  "va": "0x1444c02e0",
+  "proto": "",
+  "confidence": "proven",
+  "note": "Derived from EntityResource"
+ },
+ {
+  "name": "RTTI_DSWeaponParameter",
+  "kind": "rtti",
+  "va": "0x1444c6540",
+  "proto": "",
+  "confidence": "proven",
+  "note": "+0x264 EntityResource UUID, +0x136 right hand helpers"
+ },
+ {
+  "name": "RTTI_DSBaggageResource",
+  "kind": "rtti",
+  "va": "0x1443691c0",
+  "proto": "",
+  "confidence": "proven",
+  "note": "+0x20 model type, +0x28 EntityResource, +0x30 variation"
+ },
+ {
+  "name": "RTTI_ArtPartsVariationComponent",
+  "kind": "rtti",
+  "va": "0x144207190",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "VT_EntityResource",
+  "kind": "vtable",
+  "va": "0x14311b4f0",
+  "proto": "",
+  "confidence": "proven",
+  "note": "No signature: the mod takes it from a loaded plain EntityResource"
+ },
+ {
+  "name": "RTTI_SkinnedModelResource",
+  "kind": "rtti",
+  "va": "0x1441efc50",
+  "proto": "",
+  "confidence": "proven",
+  "note": "Kept in a passive copy; a copy without it is refused"
+ },
+ {
+  "name": "RTTI_ArtPartsDataResource",
+  "kind": "rtti",
+  "va": "0x144205c00",
+  "proto": "",
+  "confidence": "proven",
+  "note": "Kept in a passive copy. +0x88 count, +0x90 part name hashes"
+ },
+ {
+  "name": "RTTI_ArtPartsVariationResource",
+  "kind": "rtti",
+  "va": "0x1442067f0",
+  "proto": "",
+  "confidence": "proven",
+  "note": "Kept in a passive copy"
+ },
+ {
+  "name": "RTTI_StencilBufferComponentResource",
+  "kind": "rtti",
+  "va": "0x1441c58a0",
+  "proto": "",
+  "confidence": "proven",
+  "note": "Kept in a passive copy"
+ },
+ {
+  "name": "RTTI_ExternalAnimationComponentResource",
+  "kind": "rtti",
+  "va": "0x144203d50",
+  "proto": "",
+  "confidence": "proven",
+  "note": "Kept in a passive copy"
+ },
+ {
+  "name": "RTTI_DSAbstractEquipmentEntityResource",
+  "kind": "rtti",
+  "va": "0x1444a4180",
+  "proto": "",
+  "confidence": "proven",
+  "note": "Base of DSWeaponEntityResource and DSEquipmentEntityResource: what can be held"
+ },
+ {
+  "name": "RTTI_ThrowableResource",
+  "kind": "rtti",
+  "va": "0x1442dd2e0",
+  "proto": "",
+  "confidence": "proven",
+  "note": "Base of DSThrowableResource: grenades and the like"
+ },
+ {
+  "name": "RTTI_DSRealizedBaggageComponent",
+  "kind": "rtti",
+  "va": "0x14436c5d0",
+  "proto": "",
+  "confidence": "proven",
+  "note": "Only entities of cargo pieces have it"
+ },
+ {
+  "name": "RTTI_WieldStowMover",
+  "kind": "rtti",
+  "va": "0x144307240",
+  "proto": "",
+  "confidence": "proven",
+  "note": "Derived from AttachToHelperMover, link and local matrix at the same places"
+ },
+ {
+  "name": "RTTI_ProceduralHelpersComponent",
+  "kind": "data",
+  "va": "0x1442057e0",
+  "proto": "RTTI",
+  "confidence": "proven",
+  "note": "Mounts that follow the pose (hips, shoulders, holster, Dollman). Resource at +0x30, its table at resource+0x20: count i32 +0x30, entries +0x38, stride 0x28 {UUID, joint UUID +0x10}"
+ },
+ {
+  "name": "ProceduralHelpers_Evaluate",
+  "kind": "func",
+  "va": "0x140332fc0",
+  "proto": "Mat44* (ProceduralHelpersComponent*, Mat44* out, const Mat44* link, i32 joint, i32 entry, u32 which)",
+  "confidence": "proven",
+  "note": "out = joint * helper * link, seen from the entity. which 0 = the pose of now. Call site 0x1403332a3"
+ }
+]

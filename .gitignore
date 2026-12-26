@@ -1,0 +1,29 @@
+# build output
+/build/
+/build-*/
+**/build/
+/out/
+/dist/
+*.user
+*.log
+__pycache__/
+
+# devdash (the dev dashboard and its phone app) stays on this PC: never published
+/devdash/
+/devdash-app/
+/devdash.bat
+devdash*
+**/devdash*
+
+# reverse-engineering caches (derived from the game's own files)
+/tools/re/.cache/
+
+# personal saves and test sandboxes
+/testenv-saves/
+/testenv-runs/
+/testenv-local/
+
+# secrets
+.env
+*.keystore
+*.jks

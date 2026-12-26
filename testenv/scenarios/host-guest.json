@@ -1,0 +1,22 @@
+{
+ "text": "A host and one guest meet in the host's world",
+ "user_settings": true,
+ "timeout": 400,
+ "hang": 60,
+ "leave_cpus": 4,
+ "games": [
+  {"name": "host", "save": "complete-100", "set": {"game": {"start": "continue"}}},
+  {"name": "g1", "set": {"session": {"model": "tomorrow"}, "game": {"start": "join"}}}
+ ],
+ "steps": [
+  {"wait": ["state == up", "game_state.phase == world"], "game": "host", "timeout": 100, "text": "host in the world"},
+  {"wait": ["state == up", "game_state.phase == world"], "game": "g1", "timeout": 100, "text": "guest in the world"},
+  {"wait": ["session.players == 2", "players.*.state == here"], "timeout": 60, "text": "they see each other"},
+  {"wait": "players.*.synced == true", "game": "host", "timeout": 120, "text": "guest has everything"},
+  {"same": "game_state.area", "timeout": 30, "text": "same area"},
+  {"shot": "together"},
+  {"sleep": 20},
+  {"check": ["session.players == 2", "players.*.state == here", "game_state.phase == world", "errors.# == 0"], "text": "still together, no errors"},
+  {"shot": "later"}
+ ]
+}

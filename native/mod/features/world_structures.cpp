@@ -1,0 +1,967 @@
+// Structures: ladders, ropes, bridges, generators, postboxes, zip-lines, auto-pavers, monorail rebuilders, mines ... docs/re/world.md 3, 4.
+//
+// The game keeps every structure of the save as an object, near or far, under a number. Structures of the level have the same number in
+// every game; a player's own get "11000 + a counter", and each player's counter runs in a range of its own, so nobody has to wait for a
+// number and two builders never get the same one. The table holds only what became different since the host's save was loaded: whoever
+// joins loads that save and then brings it to the table. Nothing is ever removed because it is missing from the table: a removed
+// structure stays in it, marked as gone.
+//   host:   writes the table: its own builds and what the others tell. A structure is copied the way the game's save does it.
+//   guests: tell what their player built, paid, repaired and took down; time and disasters wear structures down only on the host.
+//           Each word but "built", which the table answers, is kept until the host confirms it, and said again after a lost line.
+#include <array>
+#include <deque>
+#include <unordered_map>
+
+#include "../transfer.hpp"
+#include "world_common.hpp"
+#include "world_rules.hpp"
+
+namespace st2 {
+namespace {
+using namespace shared_world;
+
+constexpr u32 kFirstMade = 11000, kRange = 8000000;     // numbers per player
+constexpr std::size_t kRecord = 400, kRope = 0x1E8;
+constexpr unsigned kCategories = 35;
+constexpr u8 kLadder = 10, kRopeCat = 11, kPaver = 13, kShell = 14, kMine = 17, kMineStation = 18, kMonorail = 25;
+constexpr const char* kNames[kCategories] = {"base", "prepper", "safehouse", "postbox", "watchtower", "catapult", "generator", "shelter", "enemypost", "zipline", "ladder", "rope",
+    "bridge", "paver", "shell", "chiralbridge", "jumpramp", "mine", "minestation", "jammer", "transponder", "electricwall", "shield", "gun", "turretterminal", "monorail", "hotspring",
+    "miningshelf", "searchlight", "weaponfactory", "mechfactory", "factoryterminal", "watergun", "shockcannon", "light"};
+
+bind::Var<u8*> Mgr{"structures", "ConstructionManagerPtr"};
+bind::Var<u8*> Roads{"structures", "RoadManagerPtr"};
+bind::Var<u8*> Rails{"structures", "MonorailManagerPtr"};
+bind::Fn<u8*(u8* mgr, u32 id)> FindById{"structures", "Construction_FindObjectById"};
+bind::Fn<u8*(u8* mgr, u8 category)> CreateDescriptor{"structures", "Construction_CreateDescriptor"};
+bind::Fn<void(u8* desc, const u8* transform, u8 net, i32 id)> InitDescriptor{"structures", "Construction_InitDescriptor"};
+bind::Fn<u8*(u8* mgr, const u8* record)> FromRecord{"structures", "Construction_DescriptorFromRecord"};
+bind::Fn<void(u8* mgr, u8* desc)> RequestCreate{"structures", "Construction_RequestCreate"};
+bind::Fn<void(void* array)> FreeUsers{"structures", "Construction_FreeUserArray"};
+bind::Fn<u64(u8* mgr, u8* reader)> LoadSave{"structures", "Construction_LoadSave"};
+bind::Fn<void(u8* o, const i32* m, u8 silent)> AddMaterials{"structures", "ConstructionObject_AddOwnMaterials"};
+bind::Fn<void(u8* o)> MarkMaterials{"structures", "ConstructionObject_MarkMaterials"};
+bind::Fn<void(u8* o, float delta, u8 reason)> AddDamage{"structures", "ConstructionObject_AddDamage"};
+bind::Fn<void(u8* o, u8 reason, u8 b, u8 c)> RemoveInternal{"structures", "ConstructionObject_RemoveInternal"};
+bind::Fn<u8*(u8* mgr, u32 hash, u32 area)> FindRoad{"structures", "Road_FindSection"};
+bind::Fn<void(u8* mgr, u32 hash)> CompleteRoad{"structures", "Road_SetCompleted"};
+bind::Fn<void(void* unused, u32 id, float delta)> AddRailCondition{"structures", "Monorail_AddCondition"};
+bind::Fn<void(u32 from, u32 to, u8 wait, u8 hotspring)> RequestTravel{"structures", "FastTravel_Request"};
+
+#pragma pack(push, 1)
+struct StateWire {
+    u8 gone = 0, level = 0, category = 0, reason = 0, creator = kNobody;
+    u8 worn = 0;                     // nothing but its durability changed since the load: transfer.cpp does not save for that
+    u8 pad[2]{};
+    i32 materials[6]{};
+    float durability = 0;
+    float pos[3]{};
+};
+struct RoadWire { u8 done = 0; u8 rail = 0; float condition = 0; };
+#pragma pack(pop)
+enum Field : unsigned { kRecordField, kStateField, kRopeField, kFields };
+enum Ask : u8 { kBuilt = 1, kPaid, kRepaired, kRemoved, kHeard, kRoadDone, kLaid };
+struct AskHead { u64 world = 0; u32 run = 0, seq = 0; };   // the world it was done in; which game says it, and its how manieth word: 0 needs no answer
+
+struct Thing {                       // one row of the table, as known here
+    bool has_state = false;
+    StateWire st;
+    Bytes record, rope;
+    u64 next_ms = 0;                 // not before: the next attempt to create or remove it
+    u8 tries = 0;
+    u64 wear_ms = 0;
+    bool laid = false;               // a rope whose course in the table may be another than here
+    bool comes_back = false;         // taken away here only to be made again
+};
+struct Seen { StateWire st; u64 first_ms = 0, asked_ms = 0, paid_ms = 0, repaired_ms = 0, moved_ms = 0; u8 place[60]{}; bool held = false; };
+struct Open { u32 seq, id; u8 what; Bytes data; };        // a guest's word the host has not confirmed
+struct Note1 { u32 id; u8 what, category, reason, net; i32 m[6]; double pos[3]; u16 area; };
+
+// ---- the detours
+std::atomic<int> g_mode{0};          // 0 not in a session's world, 1 host, 2 guest
+std::atomic<u32> g_mine_lo{0};       // this player's numbers start here
+std::atomic<u32> g_loaded{0};        // saves loaded
+std::atomic<i32> g_saved_count{0};   // the save's own counter: lower numbers are from the save
+thread_local bool g_applying = false;
+std::mutex g_mutex;
+std::vector<Note1> g_notes;
+std::vector<u32> g_saved_guest_ids;  // numbers of guests' ranges in the save just loaded: their objects come some frames later
+u64 (*o_load)(u8*, u8*) = nullptr;
+void (*o_add)(u8*, const i32*, u8) = nullptr;
+void (*o_damage)(u8*, float, u8) = nullptr;
+void (*o_remove)(u8*, u8, u8, u8) = nullptr;
+
+u32 IdOf(const u8* o) { return At<u32>(o, 0x70); }
+u8 CatOf(const u8* o) { return At<u8>(o, 0x28); }
+u8 NetOf(const u8* o) { return At<u8>(o, 0x30); }
+const double* PosOf(const u8* o) { return &At<double>(o, 0x130); }
+bool Made(u32 id) { return id >= kFirstMade; }
+u32 RangeOf(u32 id) { return (id - kFirstMade) / kRange; }
+bool InMyRange(u32 id) { return Made(id) && RangeOf(id) == g_mine_lo / kRange; }
+constexpr u8 kByCrater = 17;
+// 1 dismantled, 2 decayed, 3 and 13 disasters, 6 and 19 destroyed, 17 a crater opened under it. Others are the game tidying up.
+bool Meant(u8 reason, u8 net) { return reason == 1 || reason == 2 || reason == 3 || reason == 6 || reason == 13 || reason == kByCrater || reason == 19 || (reason == 0x12 && net == 1); }
+
+// Host: no crater of the table that reaches there is open yet.
+bool TooEarly(u8 reason, u16 area, const double* pos) {
+    if (reason != kByCrater) return false;
+    std::vector<CraterWire> craters;
+    CraterWire c;
+    for (const session::Update& u : session::All(kCrater)) if (!u.data.empty() && Load(u.data[0], c)) craters.push_back(c);
+    return TakenTooEarly(craters, area, pos);
+}
+
+void Push(const Note1& n) {
+    std::lock_guard l(g_mutex);
+    if (g_notes.size() < 4096) g_notes.push_back(n);
+}
+u64 OnLoad(u8* unset, u8* reader) {      // the game calls it without its first argument
+    const u64 r = o_load(unset, reader);
+    u8* mgr = Mgr ? *Mgr : nullptr;
+    if (!mgr) return r;
+    std::vector<u32> ids;
+    {
+        Srw l(mgr + 0x60, false);          // what the save holds waits here to be built
+        u8** p = At<u8**>(mgr, 0x378);
+        for (i32 i = 0; p && i < At<i32>(mgr, 0x370) && i < 20000; ++i)
+            if (p[i]) if (const u32 id = At<u32>(p[i], 0x6C); id >= kFirstMade + kRange && id < 0x7FFFFFFF) ids.push_back(id);
+    }
+    { std::lock_guard l(g_mutex); g_saved_guest_ids.swap(ids); }
+    g_saved_count = At<i32>(mgr, 0xB0);
+    ++g_loaded;
+    return r;
+}
+void OnAdd(u8* o, const i32* m, u8 silent) {
+    if (g_mode == 2 && !g_applying && !silent) {      // silent: a mission's gift, every game gives it
+        Note1 n{IdOf(o), kPaid, CatOf(o), 0, NetOf(o), {}, {}, At<u16>(o, 0x32)};
+        std::memcpy(n.m, m, sizeof n.m);
+        Push(n);
+    }
+    o_add(o, m, silent);
+}
+void OnDamage(u8* o, float delta, u8 reason) {
+    if (g_mode == 2 && !g_applying && reason != 4 && (!Made(IdOf(o)) || NetOf(o) != 0)) return;    // 4: it destroys itself
+    o_damage(o, delta, reason);
+}
+void OnRemove(u8* o, u8 reason, u8 b, u8 c) {
+    if (g_mode && !g_applying) {
+        const u32 id = IdOf(o);
+        // A full list throws out the oldest own build. The save's builds are the host's: on a guest they stay.
+        if (g_mode == 2 && reason == 0x12 && !InMyRange(id)) return;
+        const double* p = PosOf(o);        // the object is gone when the note is read
+        Push({id, kRemoved, CatOf(o), reason, NetOf(o), {}, {p[0], p[1], p[2]}, At<u16>(o, 0x32)});
+    }
+    o_remove(o, reason, b, c);
+}
+
+template <class R, class... A> R Virt(u8* o, unsigned off, A... a) { return reinterpret_cast<R (*)(u8*, A...)>(At<u8*>(At<u8*>(o, 0), off))(o, a...); }
+
+// The course of a rope: how many points, whether this player has its end in his hand or it still falls, then 16 bytes for each point.
+Bytes ReadRope(u8* o) {
+    alignas(16) u8 b[1024]{};
+    if (Virt<i32>(o, 0x138) != static_cast<i32>(kRope)) return {};
+    Virt<void>(o, 0x128, static_cast<u8*>(b), static_cast<i32>(kRope));
+    return Bytes(b, b + kRope);
+}
+bool Held(const Bytes& rope) { return !rope.empty() && At<float>(rope.data(), 4) != 0; }
+bool SaneRope(const Bytes& rope) {
+    if (rope.size() != kRope) return false;
+    const float points = At<float>(rope.data(), 0);
+    if (!(points >= 0 && points <= 30)) return false;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(points) * 4; ++i) { const float v = At<float>(rope.data(), 8 + i * 4); if (!std::isfinite(v) || std::fabs(v) > 1e6f) return false; }
+    return true;
+}
+bool SameCourse(const Bytes& a, const Bytes& b) {
+    if (a.size() != kRope || b.size() != kRope || At<float>(a.data(), 0) != At<float>(b.data(), 0)) return false;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(At<float>(a.data(), 0)); ++i) {
+        for (std::size_t k = 0; k < 3; ++k) if (std::fabs(At<float>(a.data(), 8 + i * 16 + k * 4) - At<float>(b.data(), 8 + i * 16 + k * 4)) > 0.05f) return false;
+    }
+    return true;
+}
+// Everything the game's save keeps of it, without what is only true on this machine.
+bool ReadRecord(u8* o, Bytes& rec, Bytes& rope) {
+    alignas(16) u8 r[kRecord + 64]{};
+    struct { i32 n = 0, cap = 0; void* p = nullptr; } users;
+    Virt<void>(o, 0x118, static_cast<u8*>(r), static_cast<void*>(&users));
+    FreeUsers(&users);
+    std::memset(r + 0x50, 0, 24);                     // ContentID, locator
+    std::memset(r + 0xA4, 0, 18);                     // the online service's id
+    r[5] &= static_cast<u8>(~0x10);                   // "was visible": the other games find out by themselves
+    r[2] = 2;                                         // somebody else's, for everybody but its builder
+    rec.assign(r, r + kRecord);
+    rope.clear();
+    if (CatOf(o) == kRopeCat) rope = ReadRope(o);
+    return true;
+}
+bool SaneRecord(const Bytes& rec, const Bytes& rope, u32 id) {
+    if (rec.size() != kRecord || At<u32>(rec.data(), 12) != id || !Made(id)) return false;
+    const u8 cat = rec[0];
+    if (cat >= kCategories || cat == kShell || rec[1] > 10 || rec[2] != 2) return false;
+    for (int i = 0; i < 3; ++i) { const double v = At<double>(rec.data(), 0x10 + i * 8u); if (!std::isfinite(v) || std::fabs(v) > 1e6) return false; }
+    for (int i = 0; i < 9; ++i) { const float v = At<float>(rec.data(), 0x28 + i * 4u); if (!std::isfinite(v) || std::fabs(v) > 1000) return false; }
+    return cat != kRopeCat || SaneRope(rope);
+}
+StateWire ReadState(u8* o) {
+    StateWire s;
+    s.level = At<u8>(o, 0x3F5);
+    s.category = CatOf(o);
+    std::memcpy(s.materials, o + 0x280, sizeof s.materials);
+    s.durability = At<float>(o, 0x218);
+    for (int i = 0; i < 3; ++i) s.pos[i] = static_cast<float>(PosOf(o)[i]);
+    return s;
+}
+bool Wears(u8 cat) { return cat != kPaver && cat != kMonorail && cat != kMine && cat != kMineStation; }   // those count wear in their own way
+bool DurabilityMoved(float a, float b) { return std::fabs(a - b) >= std::max(1.f, 0.02f * std::fabs(b)) || (a <= 0) != (b <= 0); }
+bool SameThing(const u8* o, const StateWire& s) {
+    const double p[3] = {s.pos[0], s.pos[1], s.pos[2]};
+    return CatOf(o) == s.category && Dist(PosOf(o), p) < 3;
+}
+
+class Structures : public Feature {
+public:
+    Structures() : Feature("structures", 41) {}
+    void Types() override {
+        TypeInfo t;
+        t.fields = kFields;
+        t.interval_ms = 250;
+        t.priority = 0.8f;
+        session::Define(kStructure, "structures", t);
+        TypeInfo r;
+        r.fields = 1;
+        r.interval_ms = 1000;
+        r.priority = 0.5f;
+        session::Define(kRoad, "roads", r);
+        session::OnEvent(kEvStructure, false, [this](PlayerId from, Reader& rd) {
+            const std::size_t n = rd.left();
+            const u8* p = rd.Take(n);
+            if (session::Host()) { if (n && inbox_.size() < 4096) inbox_.push_back({from, Bytes(p, p + n)}); }
+            else if (from == kHost && n) Heard(Bytes(p, p + n));
+        });
+    }
+    void Setup() override {
+        const bool all = hook::Install(LoadSave, &OnLoad, &o_load) & hook::Install(AddMaterials, &OnAdd, &o_add) & hook::Install(AddDamage, &OnDamage, &o_damage) &
+                         hook::Install(RemoveInternal, &OnRemove, &o_remove);
+        ready_ = all;
+        if (!all) { state = FeatureState::failed; Note("a hook is missing: structures stay as each game has them"); }
+    }
+    void SessionStart() override {
+        inbox_.clear();
+        if (session::Host()) {     // the table is this game's: a new session gets it again
+            seen_.clear();
+            for (auto& [id, t] : table_) Write(id, t);
+            for (auto& [k, r] : roads_) { session::Create(MakeKey(kRoad, k)); session::Put(MakeKey(kRoad, k), 0, r); }
+            return;
+        }
+        table_.clear();
+        order_.clear();
+        roads_.clear();
+        for (const session::Update& u : session::All(kStructure)) Take(u);
+        for (const session::Update& u : session::All(kRoad)) TakeRoad(u);
+        for (const Open& o : open_) session::Send(kHost, kEvStructure, o.data);
+    }
+
+    void Before(float) override {
+        if (!ready_) return;
+        if (loaded_ != g_loaded) Loaded();
+        if (!session::Host()) {
+            for (const session::Update& u : session::Updates(kStructure)) Take(u);
+            for (const session::Update& u : session::Updates(kRoad)) TakeRoad(u);
+        }
+        u8* m = Mgr ? *Mgr : nullptr;
+        if (!Acting() || !m) {
+            // A guest whose line is down still stands in the session's world: what is done there now is told when it is back.
+            if (GuestSide() && m && g_world.in && transfer::World() && g_mine_lo) { g_mode = 2; return; }
+            g_mode = 0;
+            settled_since_ = 0;
+            settled_ = false;
+            return;
+        }
+        g_mode = session::Host() ? 1 : 2;
+        g_mine_lo = session::Self() * kRange;
+        const u64 now = NowMs();
+        if (session::Guest()) KeepNumbers(m);              // before this player can build anything
+        if (serial_ != g_world.serial) {                   // another area, or the same one again: what failed before may work now
+            serial_ = g_world.serial;
+            for (auto& [id, t] : table_) t.tries = 0, t.next_ms = 0;
+        }
+        if (!settled_) {                                   // until what the save holds is built; later builds do not stop the others
+            if (Pending(m)) settled_since_ = 0;
+            else if (!settled_since_) settled_since_ = now;
+            if (!settled_since_ || now - settled_since_ < 2000) return;
+            settled_ = true;
+        }
+        for (auto& [from, b] : inbox_) Guarded("structure request", [&] { Hear(m, from, b); });
+        inbox_.clear();
+        Reconcile(m, now);
+    }
+
+    void After(float) override {
+        if (!ready_) return;
+        std::vector<Note1> notes;
+        { std::lock_guard l(g_mutex); notes.swap(g_notes); }
+        u8* m = Mgr ? *Mgr : nullptr;
+        if (!m || !g_mode) return;
+        const u64 now = NowMs();
+        for (const Note1& n : notes) Local(n, now);
+        if (!Acting() || !settled_) return;
+        Census(m, now);
+        if (now >= next_roads_) { next_roads_ = now + 2000; CensusRoads(now); }
+    }
+
+    std::string Command(const std::vector<std::string>& a) override {
+        const std::string c = a.empty() ? "state" : a[0];
+        u8* m = Mgr ? *Mgr : nullptr;
+        if (!m || !g_world.in) return Fail("no world");
+        const u32 id = a.size() > 1 ? static_cast<u32>(std::strtoul(a[1].c_str(), nullptr, 10)) : 0;
+        if (c == "state" || c == "hash") return Ok(State(m, c == "state"));
+        if (c == "near" || c == "list") return Ok("\"near\":" + Near(m, a.size() > 1 ? std::strtoul(a[1].c_str(), nullptr, 10) : 20));
+        if (c == "table") {
+            std::string s;
+            for (const u32 k : order_) {
+                const Thing& t = table_[k];
+                s += (s.empty() ? "" : ",") + Json().Int("id", k).Str("kind", Name(t.st.category)).Bool("gone", t.st.gone).Int("level", t.st.level).Num("durability", t.st.durability, 0)
+                    .Int("by", t.st.creator == kNobody ? -1 : t.st.creator).Bool("record", !t.record.empty()).Bool("here", FindById(m, k) != nullptr).Int("tries", t.tries).Object();
+            }
+            return Ok("\"table\":[" + s + "]");
+        }
+        if (c == "roads") return Ok(RoadState());
+        if (c == "build") {                       // build <kind|number> [metres ahead]: what the game does for a finished build
+            int cat = -1;
+            for (unsigned i = 0; a.size() > 1 && i < kCategories; ++i) if (a[1] == kNames[i] || a[1] == std::to_string(i)) cat = static_cast<int>(i);
+            if (cat < 0 || cat == kShell || cat == kRopeCat) return Fail("build <kind> [metres]; not shell or rope: those need more than a place");
+            alignas(16) u8 at[64];
+            std::memcpy(at, g_world.entity + 0xE8, 64);
+            const double d = a.size() > 2 ? std::atof(a[2].c_str()) : 6;
+            for (int i = 0; i < 3; ++i) At<double>(at, i * 8u) += d * At<float>(at, 24 + 12 + i * 4u);
+            u8* desc = CreateDescriptor(m, static_cast<u8>(cat));
+            if (!desc) return Fail("the game makes no descriptor for it");
+            InitDescriptor(desc, at, 1, -1);
+            const u32 made = At<u32>(desc, 0x6C);
+            RequestCreate(m, desc);
+            return Ok(Json().Int("id", made).Str("kind", Name(static_cast<u8>(cat))).Fields());
+        }
+        if (c == "stations") {                    // stations [area]: where one can travel to
+            std::vector<u8*> v = Stations(m);
+            if (id) std::erase_if(v, [id](const u8* o) { return At<u16>(o, 0x32) != id; });
+            if (v.size() > 40) v.resize(40);
+            return Ok("\"stations\":" + JsonList(v, [&](u8* o) { return '{' + Show(o) + '}'; }));
+        }
+        u8* o = id ? FindById(m, id) : nullptr;
+        if (c == "travel") return Travel(m, o);
+        if (c == "pay" || c == "repair" || c == "damage" || c == "remove" || c == "show" || c == "copy") {
+            if (!o) return Fail("no structure with this number here");
+            if (c == "copy") {                    // copy <id> [metres east]: one of this player's own like it, a rope or a ladder with its length and course
+                Thing t;
+                if (!ReadRecord(o, t.record, t.rope)) return Fail("cannot be copied");
+                t.st = ReadState(o);
+                t.st.creator = session::Self();
+                const u32 made = static_cast<u32>(At<i32>(m, 0xB0)++) + kFirstMade;
+                At<u32>(t.record.data(), 12) = made;
+                At<double>(t.record.data(), 0x10) += a.size() > 2 ? std::atof(a[2].c_str()) : 3;
+                t.record[2] = 1;
+                Make(m, made, t);
+                return Ok(Json().Int("id", made).Str("kind", Name(t.st.category)).Fields());
+            }
+            if (c == "pay") {                     // pay <id> <six amounts>: what the terminal does
+                i32 v[6]{};
+                for (std::size_t i = 0; i < 6; ++i) v[i] = a.size() > 2 + i ? std::clamp(std::atoi(a[2 + i].c_str()), 0, 100000) : 0;
+                AddMaterials(o, v, 0);
+                MarkMaterials(o);
+            } else if (c == "repair") Virt<void>(o, 0xA0, a.size() > 2 ? std::strtof(a[2].c_str(), nullptr) : 1e6f);
+            else if (c == "damage") AddDamage(o, -std::fabs(a.size() > 2 ? std::strtof(a[2].c_str(), nullptr) : 100.f), 1);
+            else if (c == "remove") Virt<void>(o, 0x20, u8{1}, u8{1}, u8{1});
+            return Ok(Show(o));
+        }
+        return Fail("state | hash | near [n] | table | roads | show <id> | build <kind> [metres] | pay <id> <6 amounts> | repair <id> [amount] | damage <id> [amount] | remove <id> | copy <id> [metres] | stations [area] | travel <id>");
+    }
+
+private:
+    // Waiting to be built: requests, and entities whose spawn is ready. (Not +0x380, the online service's: those may wait for their cell.)
+    static i32 Pending(u8* m) { return At<i32>(m, 0x370) + At<i32>(m, 0x740); }
+    static const char* Name(u8 cat) { return cat < kCategories ? kNames[cat] : "?"; }
+
+    // ---- the table
+    void Take(const session::Update& u) {
+        const u32 id = static_cast<u32>(u.id());
+        if (u.removed) { table_.erase(id); std::erase(order_, id); return; }
+        if (u.data.size() != kFields) return;
+        const auto [it, fresh] = table_.try_emplace(id);
+        if (fresh) order_.push_back(id);
+        Thing& t = it->second;
+        StateWire s;
+        if (Load(u.data[kStateField], s) && std::isfinite(s.durability)) { if (s.gone != t.st.gone) t.next_ms = 0; t.st = s; t.has_state = true; }
+        if (!u.data[kRecordField].empty() && SaneRecord(u.data[kRecordField], u.data[kRopeField], id)) {
+            if (t.rope != u.data[kRopeField]) t.laid = true;
+            t.record = u.data[kRecordField];
+            t.rope = u.data[kRopeField];
+        }
+    }
+    void Write(u32 id, Thing& t) {
+        const ObjKey key = MakeKey(kStructure, id);
+        session::Create(key);
+        if (!t.record.empty()) session::Set(key, kRecordField, t.record);
+        if (!t.rope.empty()) session::Set(key, kRopeField, t.rope);
+        session::Put(key, kStateField, t.st);
+        t.has_state = true;
+    }
+    Thing& Row(u32 id) {
+        const auto [it, fresh] = table_.try_emplace(id);
+        if (fresh) order_.push_back(id);
+        return it->second;
+    }
+    void Loaded() {
+        loaded_ = g_loaded;
+        { std::lock_guard l(g_mutex); g_notes.clear(); }
+        inbox_.clear();
+        open_.clear();
+        seen_.clear();
+        road_seen_.clear();
+        road_wrong_.clear();
+        settled_since_ = 0;
+        settled_ = false;
+        cursor_ = 0;
+        if (GuestSide()) { for (auto& [id, t] : table_) t.tries = 0, t.next_ms = 0; return; }
+        // The host's own save came in: it is the new truth, and everybody gets it as a whole.
+        for (const u32 id : order_) session::Remove(MakeKey(kStructure, id));
+        for (auto& [k, r] : roads_) session::Remove(MakeKey(kRoad, k));
+        table_.clear();
+        order_.clear();
+        roads_.clear();
+    }
+    static bool GuestSide() { return session::GuestRole(); }
+
+    // A guest's new numbers come from its own range, above everything that is there already.
+    void KeepNumbers(u8* m) {
+        const i32 lo = static_cast<i32>(g_mine_lo.load()), n = At<i32>(m, 0xB0);
+        if (n >= lo && n < lo + static_cast<i32>(kRange)) return;
+        i32 next = lo;
+        auto see = [&](u32 id) { if (InMyRange(id)) next = std::max(next, static_cast<i32>(id - kFirstMade) + 1); };
+        for (const u32 id : order_) see(id);
+        for (u8* o : Objects(m, 0, ~0u)) see(IdOf(o));
+        { std::lock_guard l(g_mutex); for (const u32 id : g_saved_guest_ids) see(id); }
+        At<i32>(m, 0xB0) = next;
+        Log("structures: new numbers from %d", next + static_cast<i32>(kFirstMade));
+    }
+    static std::vector<u8*> Objects(u8* m, u32 from, u32 count) {
+        Srw l(m + 0x60, false);
+        const u32 n = At<u32>(m, 0xB8);
+        u8** p = At<u8**>(m, 0xC0);
+        std::vector<u8*> v;
+        if (p && n < 20000) for (u32 i = from; i < n && i - from < count; ++i) if (p[i]) v.push_back(p[i]);
+        return v;
+    }
+
+    // ---- others' changes to this game
+    void Reconcile(u8* m, u64 now) {
+        const std::size_t n = std::min<std::size_t>(order_.size(), 48);
+        int made = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (row_ >= order_.size()) row_ = 0;
+            const u32 id = order_[row_++];
+            Thing& t = table_[id];
+            if (!t.has_state) continue;
+            u8* o = FindById(m, id);
+            if (o && At<u8>(o, 0x3CC)) continue;          // on its way out
+            if (t.st.gone) {
+                if (!o || now < t.next_ms || !SameThing(o, t.st)) continue;
+                t.next_ms = now + 3000;
+                g_applying = true;
+                Guarded("remove structure", [&] { Virt<void>(o, 0x20, u8{1}, u8{1}, u8{0}); });
+                g_applying = false;
+                ++counters["removed_here"];
+            } else if (!o) {
+                if (Waits(id)) continue;                        // taken down here, and the host has not said yes yet
+                if (t.record.empty()) { ++missing_; continue; }
+                if (now < t.next_ms || t.tries >= 4 || made >= 4) continue;
+                t.next_ms = now + 60000 * ++t.tries;            // long: far away the game takes its time, and a second request is a second one
+                ++made;
+                Make(m, id, t);
+            } else {
+                if (t.tries && now > t.next_ms + 600000) t.tries = 0;      // it stood for a long time: should it get lost, it is made again
+                if (t.laid && LayAgain(o, id, t)) continue;
+                if (session::Guest()) Apply(o, id, t, now);
+            }
+        }
+    }
+    // Somebody used a rope and let go of it somewhere else. The game lays a rope only when it makes one: this copy goes and comes back from its record.
+    bool LayAgain(u8* o, u32 id, Thing& t) {
+        if (Waits(id) || t.record.empty()) return false;
+        const Bytes here = ReadRope(o);
+        if (Held(here)) return false;                      // he has it in his hand: what counts is where he lets go
+        t.laid = false;
+        if (SameCourse(here, t.rope)) return false;
+        t.comes_back = true;                               // one with an entity goes by a message, after this call
+        g_applying = true;
+        Guarded("lay a rope again", [&] { Virt<void>(o, 0x20, u8{1}, u8{1}, u8{0}); });
+        g_applying = false;
+        t.next_ms = 0;
+        t.tries = 0;
+        ++counters["laid_again"];
+        return true;
+    }
+    void Make(u8* m, u32 id, Thing& t) {
+        t.comes_back = false;
+        alignas(16) u8 r[kRecord + 64]{};
+        std::memcpy(r, t.record.data(), kRecord);
+        r[1] = t.st.level;                                 // as it is by now, not as it was built
+        if (r[0] == kRopeCat && t.st.creator == session::Self()) r[2] = 1;      // his own stays his own
+        std::memcpy(r + 0x84, t.st.materials, sizeof t.st.materials);
+        if (Wears(r[0])) At<float>(r, 0x68) = t.st.durability;
+        u8* d = FromRecord(m, r);
+        if (!d) { ++counters["create_refused"]; return; }
+        if (r[0] == kRopeCat) {
+            alignas(16) u8 b[1024]{};
+            std::memcpy(b, t.rope.data(), kRope);
+            Virt<void>(d, 0x10, static_cast<u8*>(b));
+        }
+        RequestCreate(m, d);
+        ++counters["created_here"];
+        Log("structures: %s %u of player %u", Name(r[0]), id, t.st.creator);
+    }
+    void Apply(u8* o, u32 id, Thing& t, u64 now) {
+        if (!SameThing(o, t.st)) { ++counters["mismatch"]; return; }
+        if (Waits(id)) return;                             // the table does not know yet what was done here
+        Seen& s = seen_[id];
+        if (std::memcmp(o + 0x280, t.st.materials, sizeof t.st.materials) != 0) {
+            // What this player paid a moment ago is on its way to the host.
+            if (now - s.paid_ms > 4000) {
+                { Srw l(o + 0x380, true); std::memcpy(o + 0x280, t.st.materials, sizeof t.st.materials); }
+                MarkMaterials(o);
+                ++counters["materials_applied"];
+            }
+        } else if (At<u8>(o, 0x3F5) != t.st.level && now - t.wear_ms > 10000) { t.wear_ms = now; MarkMaterials(o); ++counters["level_nudged"]; }
+        if (Repaired(o, id, s, now)) return;               // before the host's word undoes it
+        const float d = At<float>(o, 0x218);
+        if (Wears(t.st.category) && DurabilityMoved(d, t.st.durability) && now - s.repaired_ms > 3000 && now - s.asked_ms > 2000) {
+            s.asked_ms = now;
+            Virt<void>(o, 0xD8, t.st.durability);
+            s.st.durability = At<float>(o, 0x218);
+            ++counters["durability_applied"];
+        }
+    }
+
+    // ---- this game's changes to the others
+    bool Waits(u32 id) const { return std::any_of(open_.begin(), open_.end(), [id](const Open& o) { return o.id == id; }); }
+    template <class F> void Say(u8 what, u32 id, F more) {
+        const AskHead h{transfer::World(), run_, what == kBuilt ? 0 : ++said_};
+        Bytes b;
+        Writer w(b);
+        w.Raw(&h, sizeof h); w.U8(what); w.U32(id);
+        more(w);
+        if (h.seq && open_.size() < 1024) open_.push_back({h.seq, id, what, b});
+        session::Send(kHost, kEvStructure, std::move(b));
+    }
+    void Heard(const Bytes& b) {
+        Reader r(b);
+        const u8 what = r.U8();
+        const u32 run = r.U32(), seq = r.U32();
+        if (!r.done() || what != kHeard || run != run_) return;
+        const u64 now = NowMs();
+        for (; !open_.empty() && open_.front().seq <= seq; open_.pop_front()) {     // the table follows in a moment
+            const Open& o = open_.front();
+            if (o.what == kPaid) seen_[o.id].paid_ms = now;
+            else if (o.what == kRepaired) seen_[o.id].repaired_ms = now;
+            else if (const auto row = table_.find(o.id); row != table_.end()) row->second.next_ms = now + 10000;
+        }
+    }
+    void Local(const Note1& n, u64 now) {
+        const bool host = session::Host();
+        if (n.what == kPaid) {
+            if (host) return;                              // the census sees it
+            Say(kPaid, n.id, [&](Writer& w) { w.U8(n.category); w.Raw(n.m, sizeof n.m); });
+            ++counters["paid_told"];
+            return;
+        }
+        seen_.erase(n.id);
+        const auto row = table_.find(n.id);
+        if (row != table_.end() && (row->second.st.gone || row->second.comes_back)) return;
+        if (!Made(n.id) || n.net == 0 || n.category == kShell) return;
+        if (!Meant(n.reason, n.net) || (host && TooEarly(n.reason, n.area, n.pos))) {
+            if (row != table_.end()) row->second.next_ms = now + 30000;     // lost only here: made again later
+            ++counters[Fmt("tidied_reason_%u", n.reason)];
+            return;
+        }
+        if (host) { Gone(n.id, n.category, n.reason, n.pos); return; }
+        Say(kRemoved, n.id, [&](Writer& w) { w.U8(n.category); w.U8(n.reason); });
+        ++counters["removed_told"];
+    }
+    void Gone(u32 id, u8 category, u8 reason, const double* pos) {
+        Thing& t = Row(id);
+        t.st.gone = 1;
+        t.st.category = category;
+        t.st.reason = reason;
+        if (pos) for (int i = 0; i < 3; ++i) t.st.pos[i] = static_cast<float>(pos[i]);      // the others remove only what stands there
+        t.next_ms = 0;
+        Write(id, t);
+        ++counters["gone"];
+    }
+    // Host: it stands, but a guest's game took it away. With its record in the table that game makes it again.
+    void GiveBack(u8* o, u32 id) {
+        Thing& t = Row(id);
+        const u8 creator = t.st.creator;
+        if (t.record.empty() && (!ReadRecord(o, t.record, t.rope) || !SaneRecord(t.record, t.rope, id))) { t.record.clear(); t.rope.clear(); }
+        t.st = ReadState(o);
+        t.st.creator = creator;
+        Write(id, t);
+        ++counters["given_back"];
+    }
+    // Host: what a guest's player did.
+    void Hear(u8* m, PlayerId from, const Bytes& b) {
+        Reader r(b);
+        const AskHead h = r.Pod<AskHead>();
+        const u8 what = r.U8();
+        const u32 id = r.U32();
+        if (!r.ok()) { ++counters["bad_request"]; return; }
+        if (h.world != transfer::World()) { ++counters["of_another_world"]; return; }     // he gets this one in a moment
+        if (h.seq) {
+            Bytes a;
+            Writer w(a);
+            w.U8(kHeard); w.U32(h.run); w.U32(h.seq);
+            session::Send(from, kEvStructure, std::move(a));
+            u32& last = heard_[h.run];
+            if (h.seq <= last) { ++counters["said_twice"]; return; }
+            last = h.seq;
+        }
+        if (what == kBuilt) {
+            const Bytes rec = r.Blob(kRecord), rope = r.Blob(kRope);
+            if (!r.done() || !SaneRecord(rec, rope, id) || RangeOf(id) == 0) { ++counters["bad_request"]; return; }
+            if (table_.contains(id)) { Write(id, table_[id]); return; }
+            u8* here = FindById(m, id);                        // it came with the save: a row all the same, or the guest asks forever
+            if (here && CatOf(here) != rec[0]) { ++counters["bad_request"]; return; }
+            Thing& t = Row(id);
+            t.record = rec;
+            t.rope = rope;
+            t.st.level = rec[1];
+            t.st.category = rec[0];
+            t.st.creator = from;
+            std::memcpy(t.st.materials, rec.data() + 0x84, sizeof t.st.materials);
+            t.st.durability = At<float>(rec.data(), 0x68);
+            for (int i = 0; i < 3; ++i) t.st.pos[i] = static_cast<float>(At<double>(rec.data(), 0x10 + i * 8u));
+            if (here) { t.st = ReadState(here); t.st.creator = from; }
+            Write(id, t);
+            ++counters["built_by_guests"];
+            return;
+        }
+        if (what == kRoadDone) {
+            const u64 k = RoadKey(r.U32(), id);
+            const std::vector<Section> all = Sections();
+            if (!r.done() || std::none_of(all.begin(), all.end(), [k](const Section& s) { return RoadKey(s.area, s.hash) == k; })) { ++counters["bad_request"]; return; }
+            if (const auto w = roads_.find(k); w == roads_.end() || !w->second.done) { PutRoad(k, RoadWire{1, 0, 0}); ++counters["roads_by_guests"]; }
+            return;
+        }
+        if (what == kLaid) {
+            const Bytes rope = r.Blob(kRope);
+            u8* here = FindById(m, id);
+            if (!r.done() || !SaneRope(rope) || Held(rope) || !here || CatOf(here) != kRopeCat) { ++counters["bad_request"]; return; }
+            if (Lay(here, id, rope)) { table_[id].laid = true; ++counters["laid_by_guests"]; }
+            return;
+        }
+        const u8 category = r.U8();
+        u8* o = FindById(m, id);
+        const auto row = table_.find(id);
+        const bool known = o ? CatOf(o) == category : row != table_.end() && row->second.st.category == category;
+        if (!known || !r.ok()) { ++counters["bad_request"]; return; }
+        if (what == kRemoved) {
+            const u8 reason = r.U8();
+            if (r.done() && Made(id) && o && TooEarly(reason, At<u16>(o, 0x32), PosOf(o))) { GiveBack(o, id); return; }
+            if (r.done() && Made(id) && (row == table_.end() || !row->second.st.gone)) Gone(id, category, reason, o ? PosOf(o) : nullptr);
+        } else if (what == kPaid) {
+            i32 v[6];
+            for (i32& x : v) x = r.Pod<i32>();
+            if (!r.done() || !o || std::any_of(v, v + 6, [](i32 x) { return x < 0 || x > 1000000; })) { ++counters["bad_request"]; return; }
+            g_applying = true;
+            o_add(o, v, 1);
+            g_applying = false;
+            MarkMaterials(o);
+            ++counters["paid_by_guests"];
+        } else if (what == kRepaired) {
+            const float d = r.F32();
+            if (!r.done() || !o || !std::isfinite(d) || !Wears(category)) return;
+            if (d > At<float>(o, 0x218)) Virt<void>(o, 0xD8, d);
+            ++counters["repaired_by_guests"];
+        }
+    }
+
+    void Census(u8* m, u64 now) {
+        const u32 count = At<u32>(m, 0xB8), chunk = count / 30 + 1;      // everything about twice a second
+        if (cursor_ >= count) { cursor_ = 0; missing_shown_ = missing_; missing_ = 0; }
+        for (u8* o : Objects(m, cursor_, chunk)) if (!At<u8>(o, 0x3CC) && CatOf(o) != kShell) session::Host() ? LookHost(o, now) : LookGuest(o, now);
+        cursor_ += chunk;
+    }
+    // Host: another course for a rope that is known, or that came with the save and has no row or record yet.
+    bool Lay(u8* o, u32 id, const Bytes& rope) {
+        const auto row = table_.find(id);
+        if (row != table_.end() && row->second.st.gone) return false;
+        Bytes rec, old;
+        if ((row == table_.end() || row->second.record.empty()) && (!ReadRecord(o, rec, old) || !SaneRecord(rec, rope, id))) return false;
+        Thing& t = Row(id);
+        if (!rec.empty()) { const u8 creator = t.has_state ? t.st.creator : StateWire{}.creator; t.record = rec; t.st = ReadState(o); t.st.creator = creator; }
+        t.rope = rope;
+        Write(id, t);
+        return true;
+    }
+    // A rope this player had in his hand and let go: from now on it lies like this for all.
+    void LookRope(u8* o, u32 id, Seen& s) {
+        const Bytes rope = ReadRope(o);
+        if (Held(rope)) { s.held = true; return; }
+        if (!s.held) return;
+        s.held = false;
+        if (!SaneRope(rope)) return;
+        if (session::Host()) Lay(o, id, rope);
+        else Say(kLaid, id, [&](Writer& w) { w.Blob(rope); });
+        ++counters["laid_here"];
+    }
+    // Built, and at rest: a ladder put down by hand stands upright first and falls over. A copy taken on the way would keep that slant.
+    // A rope has its course and length only once its builder lets go of the end; he may walk and climb with it as long as he likes.
+    static bool Finished(u8* o, Seen& s, u64 now) {
+        if (CatOf(o) == kRopeCat && Held(ReadRope(o))) { s.first_ms = s.moved_ms = now; return false; }
+        if (!s.moved_ms || std::memcmp(s.place, o + 0xF0, sizeof s.place)) { std::memcpy(s.place, o + 0xF0, sizeof s.place); s.moved_ms = now; }
+        return (!At<u8>(o, 0x3B7) && now - s.moved_ms >= 1000) || now - s.first_ms > 15000;
+    }
+    void LookHost(u8* o, u64 now) {
+        const u32 id = IdOf(o);
+        const StateWire cur = ReadState(o);
+        const auto it = table_.find(id);
+        if (it != table_.end()) {
+            Thing& t = it->second;
+            if (t.st.gone || !SameThing(o, t.st)) return;
+            if (CatOf(o) == kRopeCat) LookRope(o, id, seen_[id]);
+            const bool same = cur.level == t.st.level && std::memcmp(cur.materials, t.st.materials, sizeof cur.materials) == 0;
+            if (same && !(Wears(cur.category) && DurabilityMoved(cur.durability, t.st.durability))) return;
+            if (!same) t.st.worn = 0;
+            t.st.level = cur.level;
+            std::memcpy(t.st.materials, cur.materials, sizeof cur.materials);
+            t.st.durability = cur.durability;
+            Write(id, t);
+            ++counters["changes_sent"];
+            return;
+        }
+        Seen& s = seen_[id];
+        if (!s.first_ms) { s.first_ms = now; s.st = cur; }
+        const i32 number = static_cast<i32>(id - kFirstMade);
+        const bool since_load = Made(id) && RangeOf(id) == 0 && number >= std::min(g_saved_count.load(), At<i32>(*Mgr, 0xB0));
+        if (since_load) {
+            if (NetOf(o) != 1 || !Finished(o, s, now)) return;            // 0: a mission's, which every game makes for itself
+            Thing t;
+            if (!ReadRecord(o, t.record, t.rope) || !SaneRecord(t.record, t.rope, id)) { if (!s.asked_ms) { s.asked_ms = now; ++counters["cannot_copy"]; } return; }
+            t.st = cur;
+            t.st.creator = kHost;
+            Write(id, Row(id) = std::move(t));
+            ++counters["built_here"];
+            return;
+        }
+        if (Made(id) && CatOf(o) == kRopeCat) LookRope(o, id, s);
+        const bool same = cur.level == s.st.level && std::memcmp(cur.materials, s.st.materials, sizeof cur.materials) == 0;
+        if (same && !(Wears(cur.category) && DurabilityMoved(cur.durability, s.st.durability))) return;
+        Thing& t = Row(id);                                               // of the save, changed since
+        t.st = cur;
+        t.st.worn = same;
+        Write(id, t);
+        ++counters["changes_sent"];
+    }
+    void LookGuest(u8* o, u64 now) {
+        const u32 id = IdOf(o);
+        const StateWire cur = ReadState(o);
+        Seen& s = seen_[id];
+        if (!s.first_ms) { s.first_ms = now; s.st = cur; }
+        if (Made(id) && NetOf(o) == 1 && RangeOf(id) != 0 && !table_.contains(id)) {
+            if (!Finished(o, s, now) || (s.asked_ms && now - s.asked_ms < 5000)) return;
+            s.asked_ms = now;
+            Bytes rec, rope;
+            if (!ReadRecord(o, rec, rope) || !SaneRecord(rec, rope, id)) { ++counters["cannot_copy"]; return; }
+            Say(kBuilt, id, [&](Writer& w) { w.Blob(rec); w.Blob(rope); });
+            ++counters["built_told"];
+        } else {
+            if (Made(id) && CatOf(o) == kRopeCat) LookRope(o, id, s);
+            Repaired(o, id, s, now);
+        }
+        s.st = cur;
+    }
+    // Guest: nothing but this player's repair raises the durability; wear and what the host says are written down in Seen.
+    bool Repaired(u8* o, u32 id, Seen& s, u64 now) {
+        const float d = At<float>(o, 0x218);
+        if (!s.first_ms || !Wears(CatOf(o)) || d <= s.st.durability || !DurabilityMoved(d, s.st.durability) || (NetOf(o) == 0 && Made(id))) return false;
+        s.repaired_ms = now;
+        s.st.durability = d;
+        Say(kRepaired, id, [&](Writer& w) { w.U8(CatOf(o)); w.F32(d); });
+        ++counters["repaired_told"];
+        return true;
+    }
+
+    // ---- the game's own journey between its stations
+    static double Way(const u8* o) { return Apart(At<u16>(o, 0x32), PosOf(o), g_world.area, g_world.pos); }
+    static bool IsStation(const u8* o) { const u8 c = CatOf(o); return c <= 2 || c == 20; }    // base, prepper, safehouse, transponder
+    static std::vector<u8*> Stations(u8* m) {      // of both areas, the nearest of this one first
+        std::vector<u8*> v = Objects(m, 0, ~0u);
+        std::erase_if(v, [](const u8* o) { return !IsStation(o) || At<u8>(o, 0x3CC); });
+        std::sort(v.begin(), v.end(), [](u8* a, u8* b) { return Way(a) < Way(b); });
+        return v;
+    }
+    // What a terminal does: the picture goes dark first and the player is put aside. The bare area change crashes (docs/re/world.md 12).
+    std::string Travel(u8* m, u8* to) {
+        if (!RequestTravel) return Fail("the function is missing");
+        if (!to || !IsStation(to)) return Fail("travel <number of a station>: see 'structures stations'");
+        if (g_world.phase != Phase::world || g_world.bit(10) || g_world.bit(13) || g_world.bit(31)) return Fail("not now: he is not free, or on the way already");
+        const std::vector<u8*> v = Stations(m);
+        const auto from = std::find_if(v.begin(), v.end(), [&](u8* o) { return o != to && At<u16>(o, 0x32) == g_world.area; });
+        if (from == v.end()) return Fail("no station in this area to leave from");     // without one the game's travel state never ends
+        RequestTravel(IdOf(*from), IdOf(to), 0, 0);
+        return Ok(Json().Int("from", IdOf(*from)).Int("to", IdOf(to)).Int("area", At<u16>(to, 0x32)).Fields());
+    }
+
+    // ---- roads and rails: they follow their auto-paver or rebuilder; this is for the case that one did not
+    struct Section { u32 area, hash; bool building, done; };
+    static std::vector<Section> Sections() {
+        std::vector<Section> v;
+        u8* m = Roads ? *Roads : nullptr;
+        if (!m) return v;
+        Srw l(m + 0x28, false);
+        const i32 n = At<i32>(m, 0xC0);
+        const u8* p = At<u8*>(m, 0xC8);
+        for (i32 i = 0; p && i < n && i < 4096; ++i, p += 0x1C) v.push_back({At<u32>(p, 4), At<u32>(p, 8), At<u8>(p, 0x14) != 0, At<u8>(p, 0x15) != 0});
+        return v;
+    }
+    template <class F> static void EachRail(F f) {
+        u8* m = Rails ? *Rails : nullptr;
+        if (!m) return;
+        u8* line = At<u8*>(m, 0x20);
+        for (i32 i = 0; line && i < At<i32>(m, 0x18) && i < 256; ++i, line += 0x3B8) {
+            u8* e = At<u8*>(line, 0x328);
+            for (i32 k = 0; e && k < At<i32>(line, 0x320) && k < 256; ++k, e += 0x40) f(At<u32>(e, 0x38), At<float>(e, 8));
+        }
+    }
+    static u64 RoadKey(u32 area, u32 hash) { return static_cast<u64>(area & 0xFFFF) << 32 | hash; }
+    static constexpr u64 kRailBit = 1ull << 50;
+    void TakeRoad(const session::Update& u) {
+        if (u.removed) { roads_.erase(u.id()); return; }
+        RoadWire w;
+        if (!u.data.empty() && Load(u.data[0], w) && std::isfinite(w.condition)) roads_[u.id()] = w;
+    }
+    void PutRoad(u64 k, const RoadWire& w) { roads_[k] = w; session::Create(MakeKey(kRoad, k)); session::Put(MakeKey(kRoad, k), 0, w); ++counters["roads_sent"]; }
+    void CensusRoads(u64 now) {
+        const std::vector<Section> all = Sections();
+        if (session::Host()) {
+            for (const Section& s : all) {
+                const u64 k = RoadKey(s.area, s.hash);
+                const auto [it, fresh] = road_seen_.try_emplace(k, RoadWire{s.done, 0, 0});
+                if (!fresh && (it->second.done != 0) != s.done) { it->second.done = s.done; PutRoad(k, it->second); }
+            }
+            FinishRoads(all, now);
+            EachRail([&](u32 id, float condition) {
+                const auto [it, fresh] = road_seen_.try_emplace(kRailBit | id, RoadWire{0, 1, condition});
+                if (!fresh && std::fabs(it->second.condition - condition) >= 2) { it->second.condition = condition; PutRoad(kRailBit | id, it->second); }
+            });
+            return;
+        }
+        // A road finished here while the host is in the other area is not finished in his game: he has to be told.
+        for (const Section& s : all) {
+            const u64 k = RoadKey(s.area, s.hash);
+            const auto [it, fresh] = road_seen_.try_emplace(k, RoadWire{s.done, 0, 0});
+            if (fresh || (it->second.done != 0) == s.done) continue;
+            it->second.done = s.done;
+            const auto w = roads_.find(k);
+            if (!s.done || (w != roads_.end() && w->second.done)) continue;
+            Say(kRoadDone, s.hash, [&](Writer& o) { o.U32(s.area); });
+            ++counters["roads_told"];
+        }
+        if (roads_.empty()) return;
+        FinishRoads(all, now);
+        std::vector<std::pair<u32, float>> fix;
+        EachRail([&](u32 id, float condition) {
+            const auto w = roads_.find(kRailBit | id);
+            if (w != roads_.end() && std::fabs(w->second.condition - condition) > 1) fix.push_back({id, (w->second.condition - condition) / 100});
+        });
+        for (const auto& [id, d] : fix) { AddRailCondition(nullptr, id, d); ++counters["rails_applied"]; }
+    }
+    // What is done in the table and not here.
+    void FinishRoads(const std::vector<Section>& all, u64 now) {
+        for (const Section& s : all) {
+            const u64 k = RoadKey(s.area, s.hash);
+            const auto w = roads_.find(k);
+            if (w == roads_.end() || !w->second.done || s.done || s.building) { road_wrong_.erase(k); continue; }
+            u64& since = road_wrong_[k];
+            if (!since) since = now;
+            if (now - since < 10000) continue;
+            since = now;
+            bool here = false;                             // the game's function only knows the area we are in
+            { Srw l(*Roads + 0x28, false); if (const u8* e = FindRoad(*Roads, s.hash, 0)) here = At<u32>(e, 4) == s.area; }
+            if (here) { CompleteRoad(*Roads, s.hash); ++counters["roads_completed"]; }
+        }
+    }
+
+    // ---- looking
+    static u64 LocalHash(u8* m, bool made, int& n) {
+        std::vector<std::array<i32, 9>> v;
+        for (u8* o : Objects(m, 0, ~0u)) {
+            const u32 id = IdOf(o);
+            if (Made(id) != made || (made && NetOf(o) == 0) || At<u8>(o, 0x3CC) || CatOf(o) == kShell) continue;
+            const StateWire s = ReadState(o);
+            v.push_back({static_cast<i32>(id), s.category, s.level, s.materials[0], s.materials[1], s.materials[2], s.materials[3], s.materials[4], s.materials[5]});
+        }
+        std::sort(v.begin(), v.end());
+        n = static_cast<int>(v.size());
+        return Hash(v.data(), v.size() * sizeof v[0]);
+    }
+    u64 TableHash() const {
+        std::vector<u32> ids = order_;
+        std::sort(ids.begin(), ids.end());
+        u64 h = 0;
+        for (const u32 id : ids) { const Thing& t = table_.at(id); h = Hash(t.record.data(), t.record.size(), Hash(&t.st, sizeof t.st, Hash(&id, 4, h))); }
+        return h;
+    }
+    std::string State(u8* m, bool full) {
+        int made = 0, stage = 0, gone = 0, records = 0, here = 0;
+        const u64 h = LocalHash(m, true, made), hs = LocalHash(m, false, stage);
+        for (const auto& [id, t] : table_) { gone += t.st.gone; records += !t.record.empty(); here += FindById(m, id) != nullptr; }
+        Json j;
+        j.Raw("hash", Hex(h)).Raw("stage_hash", Hex(hs)).Raw("table_hash", Hex(TableHash())).Int("made", made).Int("stage", stage);
+        j.Int("rows", static_cast<long long>(table_.size())).Int("gone", gone).Int("built", records).Int("rows_here", here);
+        if (full) {
+            j.Int("unconfirmed", static_cast<long long>(open_.size())).Int("missing", missing_shown_).Bool("settled", settled_).Int("creating", Pending(m)).Int("online_waiting", At<i32>(m, 0x380));
+            j.Int("next_number", At<i32>(m, 0xB0) + static_cast<i32>(kFirstMade)).Int("saves_loaded", g_loaded.load()).Int("roads", static_cast<long long>(roads_.size()));
+        }
+        return j.Fields();
+    }
+    std::string Show(u8* o) {
+        const StateWire s = ReadState(o);
+        std::string mats;
+        for (i32 v : s.materials) mats += (mats.empty() ? "" : ",") + std::to_string(v);
+        const auto t = table_.find(IdOf(o));
+        return Json().Int("id", IdOf(o)).Str("kind", Name(s.category)).Int("net", NetOf(o)).Int("level", s.level).Num("durability", s.durability, 1).Raw("materials", '[' + mats + ']')
+            .Int("state", At<u8>(o, 0x34)).Bool("building", At<u8>(o, 0x3B7)).Bool("usable", At<u8>(o, 0x3BC)).Bool("removing", At<u8>(o, 0x3CC)).Int("area", At<u16>(o, 0x32))
+            .Num("m", Dist(PosOf(o), g_world.pos), 1).Num("x", PosOf(o)[0], 1).Num("y", PosOf(o)[1], 1).Num("z", PosOf(o)[2], 1).Bool("in_table", t != table_.end()).Fields();
+    }
+    std::string Near(u8* m, std::size_t n) {
+        std::vector<u8*> v = Objects(m, 0, ~0u);
+        std::sort(v.begin(), v.end(), [](u8* a, u8* b) { return Way(a) < Way(b); });
+        if (v.size() > n) v.resize(n);
+        return JsonList(v, [&](u8* o) { return '{' + Show(o) + '}'; });
+    }
+    std::string RoadState() {
+        int done = 0, building = 0, rails = 0;
+        u64 h = 0;
+        const std::vector<Section> all = Sections();
+        for (const Section& s : all) { done += s.done; building += s.building; const u64 k = RoadKey(s.area, s.hash) << 1 | (s.done ? 1u : 0u); h = Hash(&k, 8, h); }
+        std::string c;
+        EachRail([&](u32 id, float v) { ++rails; c += (c.empty() ? "" : ",") + Fmt("[%u,%.0f]", id, v); });
+        return Json().Int("sections", static_cast<long long>(all.size())).Int("done", done).Int("building", building).Raw("hash", Hex(h)).Int("rails", rails).Raw("rail_condition", '[' + c + ']')
+            .Int("rows", static_cast<long long>(roads_.size())).Fields();
+    }
+
+    bool ready_ = false, settled_ = false;
+    u32 loaded_ = 0, cursor_ = 0, serial_ = 0;
+    int missing_ = 0, missing_shown_ = 0;
+    u64 settled_since_ = 0, next_roads_ = 0;
+    std::size_t row_ = 0;
+    std::unordered_map<u32, Thing> table_;
+    std::vector<u32> order_;                       // the rows' numbers, to walk them in slices
+    std::unordered_map<u32, Seen> seen_;
+    std::map<u64, RoadWire> roads_, road_seen_;
+    std::map<u64, u64> road_wrong_;
+    std::vector<std::pair<PlayerId, Bytes>> inbox_;
+    std::deque<Open> open_;                        // guest: said, and not confirmed
+    u32 said_ = 0;
+    const u32 run_ = static_cast<u32>(GetTickCount64() * 2654435761u ^ GetCurrentProcessId());   // this run of this game
+    std::unordered_map<u32, u32> heard_;           // host: by run, the last word carried out
+} g_structures;
+}  // namespace
+} // namespace st2

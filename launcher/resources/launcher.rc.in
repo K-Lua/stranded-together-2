@@ -1,0 +1,30 @@
+#include <windows.h>
+#include "resource.h"
+
+IDI_APP ICON "launcher.ico"
+IDR_LOGO RCDATA "logo.png"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION @ST2_VERSION_COMMAS@
+ PRODUCTVERSION @ST2_VERSION_COMMAS@
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Stranded Together"
+            VALUE "FileDescription", "Stranded Together 2"
+            VALUE "FileVersion", "@ST2_VERSION@"
+            VALUE "LegalCopyright", "A fan-made co-op mod. Not affiliated with Kojima Productions or Sony."
+            VALUE "OriginalFilename", "StrandedTogether2.exe"
+            VALUE "ProductName", "Stranded Together 2"
+            VALUE "ProductVersion", "@ST2_VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

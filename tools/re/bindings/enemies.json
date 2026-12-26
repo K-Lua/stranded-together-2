@@ -1,0 +1,578 @@
+[
+ {
+  "name": "WorldPtr",
+  "kind": "global",
+  "va": "0x14623deb0",
+  "proto": "World*",
+  "confidence": "proven",
+  "note": "entity manager; damage queue +0x18/+0x20, CS +0x30; id tables +0x20e0+type*0xe8"
+ },
+ {
+  "name": "BanditManagerPtr",
+  "kind": "global",
+  "va": "0x14623f348",
+  "proto": "DSBanditManager*",
+  "confidence": "proven",
+  "note": "SRW lock +0x98; maps +0xa0 hash->id, +0x148 hash->info, +0x158 guid->info; infos +0x180/+0x188 stride 0x1e0"
+ },
+ {
+  "name": "GhostMechManagerPtr",
+  "kind": "global",
+  "va": "0x14623f130",
+  "proto": "DSGhostMechManager*",
+  "confidence": "proven",
+  "note": "same base layout as the bandit manager"
+ },
+ {
+  "name": "GazerManagerPtr",
+  "kind": "global",
+  "va": "0x14623f058",
+  "proto": "void*",
+  "confidence": "likely",
+  "note": "SRW lock +0; gazer infos +0x18 stride 0x100; active list +0x20/+0x28"
+ },
+ {
+  "name": "CatcherManagerPtr",
+  "kind": "global",
+  "va": "0x14623f020",
+  "proto": "DSCatcherManager*",
+  "confidence": "proven",
+  "note": "territories +0x10/+0x18, active territory +0x20, SRW lock +0x70"
+ },
+ {
+  "name": "NpcManagerPtr",
+  "kind": "global",
+  "va": "0x14623ec28",
+  "proto": "DSNpcManager*",
+  "confidence": "proven",
+  "note": "Higgs, RedSamurai, Neil/EwMine, RescuedNpc; SRW lock +0x68"
+ },
+ {
+  "name": "AIManagerPtr",
+  "kind": "global",
+  "va": "0x14623e010",
+  "proto": "AIManagerGame*",
+  "confidence": "proven",
+  "note": "stimulus manager at +0xb8"
+ },
+ {
+  "name": "PlayerListPtr",
+  "kind": "global",
+  "va": "0x14623df40",
+  "proto": "void*",
+  "confidence": "proven",
+  "note": "+0x38 count, +0x40 PlayerGame*[]"
+ },
+ {
+  "name": "ContentInfoService",
+  "kind": "global",
+  "va": "0x143fd8f50",
+  "proto": "DSEntityContentInfoServiceGame (static object)",
+  "confidence": "proven",
+  "note": "pass its address as first argument of GetContentInfo"
+ },
+ {
+  "name": "GetContentInfo",
+  "kind": "func",
+  "va": "0x141cbbae0",
+  "proto": "DSEntityContentInfo* (void* service, const uint64_t* contentId)",
+  "confidence": "proven",
+  "note": "first argument is never read; type 0 always returns the local player, slot and serial ignored; 510 direct callers"
+ },
+ {
+  "name": "EntityFromContentId",
+  "kind": "func",
+  "va": "0x1401783c0",
+  "proto": "Entity* (void* unused, const uint64_t* contentId)",
+  "confidence": "proven",
+  "note": "null when not realized; compares entity+0x320"
+ },
+ {
+  "name": "AssignContentId",
+  "kind": "func",
+  "va": "0x140171b30",
+  "proto": "void (void* typeTable, Entity*, uint8_t type)",
+  "confidence": "proven",
+  "note": "fatal error when the type table is full"
+ },
+ {
+  "name": "SneakingNpcManager_GetInfo",
+  "kind": "func",
+  "va": "0x141bd5c40",
+  "proto": "DSSneakingNpcInfo* (void* mgr, const uint64_t* contentId)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "SneakingNpcManager_RegisterMember",
+  "kind": "func",
+  "va": "0x141bd45b0",
+  "proto": "void (void* mgr, const uint64_t* id, const GUID* uuid, const uint64_t* cpId)",
+  "confidence": "proven",
+  "note": "queues deferred work 0x141bd4720"
+ },
+ {
+  "name": "Entity_FindComponent",
+  "kind": "func",
+  "va": "0x14011ffa0",
+  "proto": "void* (void* container /*entity+0xa0*/, const void* rtti)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Entity_SendMessage",
+  "kind": "func",
+  "va": "0x140130c60",
+  "proto": "void (Entity*, void* msg, uint8_t)",
+  "confidence": "proven",
+  "note": "message = vtable, u8 0 at +8, payload from +0x10"
+ },
+ {
+  "name": "Entity_SetWorldTransform",
+  "kind": "func",
+  "va": "0x140132740",
+  "proto": "void (Entity*, const WorldTransform*, uint8_t, uint8_t)",
+  "confidence": "likely",
+  "note": "game calls it with 1, 0; 0x40-byte transform as at entity+0xe8"
+ },
+ {
+  "name": "Entity_Die",
+  "kind": "func",
+  "va": "0x1401347e0",
+  "proto": "void (Entity*, DamageInfo*)",
+  "confidence": "proven",
+  "note": "low-level kill, Entity vtable slot +0x60"
+ },
+ {
+  "name": "Entity_DoDamage",
+  "kind": "func",
+  "va": "0x1401336d0",
+  "proto": "void (Entity*, DamageInfo*, ...)",
+  "confidence": "proven",
+  "note": "sends MsgDamage; returns when entity flags bit 29 or 31 set"
+ },
+ {
+  "name": "World_QueueDamage",
+  "kind": "func",
+  "va": "0x1401792e0",
+  "proto": "void (void* unused, Entity*, const DamageInfo*)",
+  "confidence": "proven",
+  "note": "takes the world critical section; flushed by 0x140178ab0"
+ },
+ {
+  "name": "World_FlushDamage",
+  "kind": "func",
+  "va": "0x140178ab0",
+  "proto": "void (World*, void*, char)",
+  "confidence": "proven",
+  "note": "drains the heal and damage queues"
+ },
+ {
+  "name": "DamageInfo_ctor",
+  "kind": "func",
+  "va": "0x1401c5120",
+  "proto": "DamageInfo* (DamageInfo*, Entity* source, vec4* dir, float damage, vec4* impulse, float severity, int partIndex)",
+  "confidence": "proven",
+  "note": "size 0xc0; holds weak pointers"
+ },
+ {
+  "name": "Low_IsSuspended",
+  "kind": "func",
+  "va": "0x1403873c0",
+  "proto": "bool (DSNpcLowComponent*)",
+  "confidence": "proven",
+  "note": "low+0x68 bit 2; low vtable +0xd0"
+ },
+ {
+  "name": "Low_SuspendAI",
+  "kind": "func",
+  "va": "0x141bccb40",
+  "proto": "void (DSSimpleSneakingNpcLowComponent*)",
+  "confidence": "proven",
+  "note": "low vtable +0xd8; the game undoes it with its next update and puts the entity to sleep: do not use it to hold a copy"
+ },
+ {
+  "name": "Low_ResumeAI",
+  "kind": "func",
+  "va": "0x141bccc60",
+  "proto": "void (DSSimpleSneakingNpcLowComponent*)",
+  "confidence": "proven",
+  "note": "low vtable +0xe0"
+ },
+ {
+  "name": "DSAIIndividual_OnSuspend",
+  "kind": "func",
+  "va": "0x1418ca240",
+  "proto": "void (DSAIIndividual*, MsgDSAISuspend*)",
+  "confidence": "proven",
+  "note": "sets +0x4f40 = 1 and knowledge off; the individual is AI component (DSAIIndividualComponent_rtti) +0x50"
+ },
+ {
+  "name": "DSAIIndividual_OnActive",
+  "kind": "func",
+  "va": "0x1418ca220",
+  "proto": "void (DSAIIndividual*, MsgDSAIActive*)",
+  "confidence": "proven",
+  "note": "clears +0x4f40"
+ },
+ {
+  "name": "AIIndividual_ClearOff",
+  "kind": "func",
+  "va": "0x1405772b0",
+  "proto": "void (AIIndividual*)",
+  "confidence": "proven",
+  "note": "clears +0x4f40; every behaviour that ends calls it (7 callers), on any AI thread"
+ },
+ {
+  "name": "DSAIIndividual_OnGetAimTarget",
+  "kind": "func",
+  "va": "0x1418c9d10",
+  "proto": "void (DSAIIndividual*, MsgDSGetAimTarget*)",
+  "confidence": "proven",
+  "note": "fills target ContentID msg+0x10 and position msg+0x18"
+ },
+ {
+  "name": "Bandit_SetCondition",
+  "kind": "func",
+  "va": "0x141af27f0",
+  "proto": "void (DSBanditLowComponent*, int cond)",
+  "confidence": "likely",
+  "note": "clear = 0x141af2930"
+ },
+ {
+  "name": "Bandit_ClearCondition",
+  "kind": "func",
+  "va": "0x141af2930",
+  "proto": "void (DSBanditLowComponent*, int cond)",
+  "confidence": "likely",
+  "note": ""
+ },
+ {
+  "name": "GhostMech_SetState",
+  "kind": "func",
+  "va": "0x141907c90",
+  "proto": "void (DSGhostMechLowComponent*, int state)",
+  "confidence": "likely",
+  "note": ""
+ },
+ {
+  "name": "NpcOnMsgDamage",
+  "kind": "func",
+  "va": "0x1418b2370",
+  "proto": "void (DSNpcDamageComponentBase*, MsgDamage*)",
+  "confidence": "proven",
+  "note": "every NPC enemy hit; DamageInfo at msg+0x20"
+ },
+ {
+  "name": "NpcQueueDamageResult",
+  "kind": "func",
+  "va": "0x1418b5c30",
+  "proto": "void (void* queue /*comp+0x60*/, const NpcDamageResult*)",
+  "confidence": "proven",
+  "note": "result is 0x100 bytes"
+ },
+ {
+  "name": "NpcOnDefeated",
+  "kind": "func",
+  "va": "0x1418afb40",
+  "proto": "void (DSNpcDamageComponent*, const NpcDamageResult*)",
+  "confidence": "proven",
+  "note": "vtable +0x308; returns at once when result +0xfa (counts as a hit) is 0; +0xb0 attacker id; type stored at comp+0x290"
+ },
+ {
+  "name": "NpcGetDefeatType",
+  "kind": "func",
+  "va": "0x1418afad0",
+  "proto": "uint8_t (DSNpcDamageComponent*)",
+  "confidence": "proven",
+  "note": "from the life plugin gauges: 0 dead 1 faint 2 sleep 3 restrained"
+ },
+ {
+  "name": "NpcSendMissionDefeat",
+  "kind": "func",
+  "va": "0x1418afee0",
+  "proto": "void (Entity*, const NpcDamageResult*, int defeatType)",
+  "confidence": "proven",
+  "note": "broadcasts MsgMissionNpcDefeat"
+ },
+ {
+  "name": "NpcLife_Set",
+  "kind": "func",
+  "va": "0x141887f20",
+  "proto": "void (void* lifePlugin, int, int, float amount, int)",
+  "confidence": "likely",
+  "note": "used by MsgNpcLifeRecover"
+ },
+ {
+  "name": "CP_SetForceAlert",
+  "kind": "func",
+  "va": "0x141babda0",
+  "proto": "void (const GUID* cpGuid)",
+  "confidence": "proven",
+  "note": "phase 4 with the local player position, written as f64[3] to CP component +0x1a8"
+ },
+ {
+  "name": "CP_ResetAndResurrect",
+  "kind": "func",
+  "va": "0x141bac3e0",
+  "proto": "void (const GUID* cpGuid)",
+  "confidence": "proven",
+  "note": "script export target"
+ },
+ {
+  "name": "CP_Reset",
+  "kind": "func",
+  "va": "0x141bac2b0",
+  "proto": "void (const GUID* cpGuid, uint8_t)",
+  "confidence": "proven",
+  "note": "script export target"
+ },
+ {
+  "name": "Npc_ResetAllSneaking",
+  "kind": "func",
+  "va": "0x141bac250",
+  "proto": "void ()",
+  "confidence": "proven",
+  "note": "script export target"
+ },
+ {
+  "name": "Npc_ResetAndResurrectAllSneaking",
+  "kind": "func",
+  "va": "0x141bac0c0",
+  "proto": "void ()",
+  "confidence": "proven",
+  "note": "also resets some baggage"
+ },
+ {
+  "name": "Bandit_RemoveDead",
+  "kind": "func",
+  "va": "0x141a63ba0",
+  "proto": "void ()",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "CatcherManager_Activate",
+  "kind": "func",
+  "va": "0x1418e1300",
+  "proto": "void (DSCatcherManager*, void* territory, uint8_t byProximity)",
+  "confidence": "proven",
+  "note": "every BT boss area start; takes SRW lock +0x70"
+ },
+ {
+  "name": "CatcherManager_ActivateByGuid",
+  "kind": "func",
+  "va": "0x1418e1610",
+  "proto": "void (const GUID* territoryGuid)",
+  "confidence": "proven",
+  "note": "script export target; no-op when an area is active"
+ },
+ {
+  "name": "CatcherManager_IsActive",
+  "kind": "func",
+  "va": "0x1418e1060",
+  "proto": "bool (DSCatcherManager*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "CatcherManager_Update",
+  "kind": "func",
+  "va": "0x1418e07a0",
+  "proto": "void (float dt)",
+  "confidence": "proven",
+  "note": "starts a territory from the local player position and ends the active one"
+ },
+ {
+  "name": "GazerAnim_OnAnimationEvent",
+  "kind": "func",
+  "va": "0x1419cacf0",
+  "proto": "void (DSGazerAnimationComponent*, MsgAnimationEventStarts*)",
+  "confidence": "proven",
+  "note": "one matching event starts the boss area"
+ },
+ {
+  "name": "Gazer_IsEligible",
+  "kind": "func",
+  "va": "0x1419be8d0",
+  "proto": "bool (DSGazerComponent*, char* available)",
+  "confidence": "proven",
+  "note": "distance test against player id 0 in 0x1419be9a0"
+ },
+ {
+  "name": "StimulusMgr_CreateVisual",
+  "kind": "func",
+  "va": "0x1404f0800",
+  "proto": "void* (void* mgr, AIAgent*, void* resource, const WorldTransform*, const float* velocity, AIAgent*)",
+  "confidence": "proven",
+  "note": "mgr = AIManager+0xb8; owner id at stim+0x98; locks itself"
+ },
+ {
+  "name": "StimulusMgr_CreateAural",
+  "kind": "func",
+  "va": "0x1404f09f0",
+  "proto": "void* (void* mgr, void*, void*, void*, void*)",
+  "confidence": "likely",
+  "note": ""
+ },
+ {
+  "name": "StimulusMgr_Remove",
+  "kind": "func",
+  "va": "0x1404f0ed0",
+  "proto": "void (void* mgr, void* stim)",
+  "confidence": "proven",
+  "note": "locks itself"
+ },
+ {
+  "name": "Humanoid_UpdateStimulus",
+  "kind": "func",
+  "va": "0x1407f11c0",
+  "proto": "void (HumanoidComponent*, float dt)",
+  "confidence": "proven",
+  "note": "player stimulus at +0x148; writes owner id 0 on creation"
+ },
+ {
+  "name": "KnowledgePlayerVisual_Accepts",
+  "kind": "func",
+  "va": "0x141c0bb50",
+  "proto": "bool (void* def, void* stim, const uint64_t* perceiver)",
+  "confidence": "proven",
+  "note": "owner type 0 any slot, or occupied vehicles"
+ },
+ {
+  "name": "MsgDSAISuspend_vtable",
+  "kind": "vtable",
+  "va": "0x14311a708",
+  "proto": "void*[]",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "MsgDSAIActive_vtable",
+  "kind": "vtable",
+  "va": "0x14311cf80",
+  "proto": "void*[]",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSNpcDamageComponent_vtable",
+  "kind": "vtable",
+  "va": "0x143203220",
+  "proto": "void*[]",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSNpcLowComponent_rtti",
+  "kind": "rtti",
+  "va": "0x14443f3e0",
+  "proto": "RTTI",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSSimpleSneakingNpcLowComponent_rtti",
+  "kind": "rtti",
+  "va": "0x1444748b0",
+  "proto": "RTTI",
+  "confidence": "proven",
+  "note": "cast to this before using the suspend slots"
+ },
+ {
+  "name": "DSBanditLowComponent_rtti",
+  "kind": "rtti",
+  "va": "0x1444642d0",
+  "proto": "RTTI",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSAIIndividualComponent_rtti",
+  "kind": "rtti",
+  "va": "0x1444479a0",
+  "proto": "RTTI",
+  "confidence": "proven",
+  "note": "+0x50 DSAIIndividual*"
+ },
+ {
+  "name": "DSNpcDamageComponentBase_rtti",
+  "kind": "rtti",
+  "va": "0x1444327a0",
+  "proto": "RTTI",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSNpcDamageComponent_rtti",
+  "kind": "rtti",
+  "va": "0x144432850",
+  "proto": "RTTI",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSSneakingNpcCPComponent_rtti",
+  "kind": "rtti",
+  "va": "0x144475510",
+  "proto": "RTTI",
+  "confidence": "proven",
+  "note": "phase at +0x110"
+ },
+ {
+  "name": "DSGazerComponent_rtti",
+  "kind": "rtti",
+  "va": "0x14444d340",
+  "proto": "RTTI",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSCatcherComponent_rtti",
+  "kind": "rtti",
+  "va": "0x144452e80",
+  "proto": "RTTI",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSCatcherDragComponent_rtti",
+  "kind": "rtti",
+  "va": "0x144437de0",
+  "proto": "RTTI",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Npc_ResetCore",
+  "kind": "func",
+  "va": "0x1418a3580",
+  "proto": "void (uint64_t cpId, const WorldPosition* from, const WorldPosition* to, uint8_t mode, uint8_t, uint8_t, const uint64_t* cpId, uint8_t)",
+  "confidence": "likely",
+  "note": "14 callers: all camp reset exports and the mission code 0x1413be..0x14142a; single place to observe resets"
+ },
+ {
+  "name": "CP_IsExtinction",
+  "kind": "func",
+  "va": "0x141babbc0",
+  "proto": "bool (const GUID* cpGuid)",
+  "confidence": "likely",
+  "note": "target of the IsExtinctionCP script export, body not read"
+ },
+ {
+  "name": "NpcDamageResult_ctor",
+  "kind": "func",
+  "va": "0x140bafa10",
+  "proto": "NpcDamageResult* (void* mem /*0x100 bytes*/)",
+  "confidence": "proven",
+  "note": "empty damage result: attacker -1, part none, weak pointers null; plain ranges [0,0x38) [0x40,0x78) [0x98,0x9c) [0xa0,0xaa) [0xd8,0xfd)"
+ },
+ {
+  "name": "Npc_ResurrectCore",
+  "kind": "func",
+  "va": "0x1418a3b40",
+  "proto": "void (uint64_t cpId, const uint64_t* cpId)",
+  "confidence": "proven",
+  "note": "brings the members of a camp back to life and resets it; -1 = every camp; its only caller is CP_ResetAndResurrect"
+ }
+]

@@ -1,0 +1,23 @@
+{
+ "text": "What players get: host and guest with the st2.ini the launcher writes, the guest's game started by the launcher's own code (tools/launcherrun.sh)",
+ "user_settings": true,
+ "timeout": 600,
+ "hang": 60,
+ "leave_cpus": 4,
+ "games": [
+  {"name": "host", "save": "complete-100", "ini": "../../testenv-local/launcher/host/st2.ini"},
+  {"name": "g1", "ini": "../../testenv-local/launcher/g1/st2.ini", "launcher": true}
+ ],
+ "steps": [
+  {"wait": ["state == up", "game_state.phase == world"], "game": "host", "timeout": 150, "text": "host in the world"},
+  {"wait": ["state == up", "game_state.phase == world"], "game": "g1", "timeout": 200, "text": "guest in the world"},
+  {"wait": ["session.players == 2", "players.*.state == here"], "timeout": 60, "text": "they see each other"},
+  {"wait": "players.*.synced == true", "game": "host", "timeout": 120, "text": "guest has everything"},
+  {"same": "game_state.area", "timeout": 30, "text": "same area"},
+  {"sleep": 20},
+  {"check": ["session.players == 2", "players.*.state == here", "game_state.phase == world", "errors.# == 0", "features.*.state == ok"], "text": "still together, no errors, every feature works"},
+  {"shot": "together"},
+  {"quit": "g1", "timeout": 60, "text": "guest leaves"},
+  {"wait": "session.players == 1", "game": "host", "timeout": 60, "text": "host notices"}
+ ]
+}

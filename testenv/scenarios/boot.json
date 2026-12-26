@@ -1,0 +1,13 @@
+{
+ "text": "One game reaches the title and stays there",
+ "user_settings": true,
+ "timeout": 600,
+ "games": [{"name": "solo", "save": "complete-100", "set": {"game": {"start": "menu"}}}],
+ "steps": [
+  {"wait": "game_state.phase == title", "timeout": 240, "text": "at the title"},
+  {"send": "ping"},
+  {"shot": "title"},
+  {"sleep": 20},
+  {"check": ["game_state.phase == title", "errors.# == 0"], "text": "still there, no errors"}
+ ]
+}

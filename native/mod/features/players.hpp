@@ -1,0 +1,22 @@
+#pragma once
+// The bodies of the other players as they stand in this world now, for what hangs on them (names, gear).
+#include "../types.hpp"
+
+namespace st2::players {
+
+inline constexpr PlayerId kEcho = 0xFE;   // no player gets this number. The test body ("players echo <model>"): the own Sam of a second ago
+
+struct Drawn {
+    PlayerId id = 0;
+    u32 serial = 0;           // another one when the body was made anew: whatever hung on the old one is gone
+    u8* entity = nullptr;     // valid until the next Players::Before
+    double pos[3]{};          // smoothed, on the ground
+    double head[3]{};         // the head joint
+    std::string model;
+};
+// Game thread, features with an order above 10. Only bodies that are in the world.
+const std::vector<Drawn>& Bodies();
+// Metres above the head joint, where the hat or the load of that player ends (0: nothing reaches above the head). After feature gear.
+float Top(PlayerId id);
+
+} // namespace st2::players

@@ -1,0 +1,60 @@
+#pragma once
+// The line to the other players, as the features see it. The network runs on its own thread; everything here is for the game's thread.
+#include "common.hpp"
+#include "types.hpp"
+
+namespace st2::session {
+
+// One changed object, copied out of the replica, so that acting on it never holds up the network.
+struct Update {
+    ObjKey key = 0;
+    PlayerId owner = kNobody;
+    u64 fields = 0;                    // which ones are new
+    bool added = false, removed = false, owner_changed = false;
+    std::vector<Bytes> data;           // all fields (empty when removed)
+    u64 id() const { return KeyId(key); }
+    bool has(unsigned f) const { return fields >> f & 1; }
+};
+
+void Start();                          // by the settings; returns at once
+void Stop();                           // says goodbye
+void Pump();                           // once a frame, before the features: collects updates and events
+
+bool Up();
+bool Host();                           // role host and up
+bool Guest();                          // role guest and up
+bool HostRole();                       // by the settings, up or not
+bool GuestRole();
+PlayerId Self();
+bool Synced();                         // the whole table is here: on a guest false from every (re)join until the host has told everything
+u32 Epoch();                           // one more with every session start
+std::vector<PlayerId> Players();       // everybody, this game included
+std::string Name(PlayerId id);
+double Ms();                           // the session's clock, the same in all games
+
+void Define(u8 type, const char* name, TypeInfo info);
+const std::vector<Update>& Updates(u8 type);   // of this frame
+
+bool Create(ObjKey key, PlayerId owner = kNobody);
+bool Set(ObjKey key, unsigned field, const Bytes& b);
+bool Set(ObjKey key, unsigned field, const void* p, std::size_t n);
+template <class T> bool Put(ObjKey key, unsigned field, const T& v) { return Set(key, field, &v, sizeof v); }
+bool Remove(ObjKey key);
+bool SetOwner(ObjKey key, PlayerId owner);
+bool Mine(ObjKey key);
+bool Get(ObjKey key, Update& out);     // a copy of the present state
+std::vector<Update> All(u8 type);
+std::size_t Count(u8 type);
+
+// Things that happen once. Reliable and in order. from = who sent it (the host vouches for it).
+using Handler = std::function<void(PlayerId from, Reader& r)>;
+void OnEvent(u16 id, bool host_only, Handler h);
+bool Send(PlayerId to, u16 id, Bytes data, Chan chan = Chan::events);   // to: kHost, a player, kEverybody
+std::size_t BulkLeft(PlayerId to);
+
+std::string StatusJson();              // the session part of status.json, any thread
+const char* StateName();
+std::string Invite();                  // the join code, on the host
+void OpenInvite();
+
+} // namespace st2::session

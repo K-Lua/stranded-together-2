@@ -1,0 +1,7 @@
+{
+ "text": "One game in the world stays open for commands through its pipe (tools/ask.py); end it with: st2-testenv stop",
+ "user_settings": true,
+ "timeout": 3600,
+ "games": [{"name": "solo", "save": "complete-100", "set": {"game": {"start": "continue"}}}],
+ "steps": [{"sleep": 3400}]
+}

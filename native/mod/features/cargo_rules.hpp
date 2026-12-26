@@ -1,0 +1,116 @@
+#pragma once
+// The decisions about cargo that need neither the game nor the line: tests/cargo_tests.cpp.
+#include <cmath>
+#include <unordered_map>
+#include <unordered_set>
+
+#include "../../core/replica.hpp"
+
+namespace st2::cargo {
+
+constexpr u8 kCargoHead = 11;   // object 0: how many pieces there are, so that a guest knows when he has them all
+enum Where : u8 { kGround, kPlayer, kCarrier, kGone, kParked, kAbsent };   // the last two only in a game's own view
+enum Reason : u8 { kNoReason, kVanished, kDelivered, kLeft };
+enum Flags : u8 { kGearCopy = 1 };       // a guest's own copy of the host's equipment: goes when he goes
+enum CarrierType : u8 { kGroundMenu = 15, kShelf = 16, kWarehouse = 17, kBackup = 18, kOtherAreaBandit = 26, kElevator = 28 };
+
+#pragma pack(push, 1)
+struct State {
+    u32 rev = 0;
+    u8 where = kAbsent, holder = 0, slot = 0, ctype = 0;
+    u16 area = 0;
+    u8 reason = 0, flags = 0;
+    u64 carrier = 0;         // the carrier's common name, see CarrierNames
+    double pos[3]{};         // ground: world; carrier: where the carrier stood; player: relative to the body
+    i16 rot[9]{};
+    u16 order = 0;
+    float cond[3]{};         // case, contents, amount
+};
+struct Kind { u32 name = 0; u64 mission = 0, second = 0, host_id = 0, look[2]{}; };   // look: the colour of its case, for games that have no record of it
+enum OpKind : u8 { kOpNew = 1, kOpSet = 2, kOpAnswer = 3 };     // kEvCargo: a guest's question, the host's answer
+struct Op { u8 op = 0; u32 seq = 0; u64 net = 0; u32 base = 0; State st; Kind kind; };
+struct Answer { u8 op = kOpAnswer; u32 seq = 0; u64 net = 0; u8 ok = 0; u32 rev = 0; };
+#pragma pack(pop)
+
+inline double Dist(const double* a, const double* b) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
+inline u64 Hash(const void* p, std::size_t n, u64 h = 14695981039346656037ull) {
+    for (const u8* b = static_cast<const u8*>(p); n--; ++b) h = (h ^ *b) * 1099511628211ull;
+    return h;
+}
+inline bool PlaceDiffers(const State& a, const State& b, double tolerance) {
+    if (a.where != b.where) return true;
+    switch (a.where) {
+        case kGround: return a.area != b.area || Dist(a.pos, b.pos) > tolerance;
+        case kPlayer: return a.holder != b.holder || a.slot != b.slot;
+        case kCarrier: return a.ctype != b.ctype || a.slot != b.slot || a.carrier != b.carrier;
+        default: return false;
+    }
+}
+inline bool Npc(u8 ctype) { return ctype == 2 || ctype == 3 || ctype == 9 || ctype == 13 || ctype == 22; }
+inline bool Wheels(u8 ctype) { return ctype >= 4 && ctype <= 6; }
+inline bool Global(u8 ctype) { return ctype >= kShelf && ctype <= kBackup; }    // one per game
+// Every game makes loads of its own for its porters and bandits and deletes the ones it finds there: that says nothing about the host's.
+inline bool NpcLoad(const State& s) { return s.where == kCarrier && Npc(s.ctype); }
+
+// Host: does a change of place take the piece away from where others see it? One that still falls or rolls near `at` (where it was put)
+// does not: who picks it up meanwhile is not late.
+inline bool Moved(const State& was, const State& now, const double* at) {
+    return !(was.where == kGround && now.where == kGround && was.area == now.area && Dist(at, now.pos) < 2);
+}
+
+// The table has news of a piece (where it came to rest, its condition), but the player here picked it up since this game last looked at it.
+// He keeps it; putting it back would undo his grab before anybody heard of it.
+inline bool JustTaken(const State& want, const State& had, const State& now) {
+    if (now.where != kPlayer || had.where != want.where) return false;
+    return had.where == kGround ? !Moved(had, want, had.pos) : had.where == kCarrier && !PlaceDiffers(had, want, 0);
+}
+
+// A guest looks at his world for the first time in a session. His copies of the equipment ended in the table with his place there, or
+// with the host's old session, but may still be on him.
+inline bool CopyEnded(const State& want, bool listed, bool removed) {
+    return (want.flags & kGearCopy) && (listed ? want.where == kGone && want.reason == kLeft : removed);
+}
+inline bool CopyStands(const State& want, bool listed, u64 net, PlayerId self) {
+    return (want.flags & kGearCopy) && listed && want.where != kGone && MadeBy(net) == self;
+}
+inline bool EndsWithPlayer(const State& want, u64 net, PlayerId who) { return (want.flags & kGearCopy) && want.where != kGone && IsMade(net) && MadeBy(net) == who; }
+
+// What a carrier is called in the table. A number that came with the host's save means the same in every game, and so do the host's own.
+// What was built or driven up since has another number in each game, and equal numbers can mean two different trucks: a guest calls his
+// by a name of his own (`salt`: any random number), and every game remembers which of its carriers a name turned out to be.
+class CarrierNames {
+public:
+    void Reset(bool host, u64 salt) { host_ = host; salt_ = salt; common_.clear(); here_.clear(); name_.clear(); }
+    void Common(u64 id) { if (!name_.contains(id)) common_.insert(id); }
+    u64 NameOf(u64 id, u8 type) {
+        if (const auto it = name_.find(id); it != name_.end()) return it->second;
+        if (Plain(id, type)) return id;
+        const u64 name = Own(id);
+        Learn(name, id);
+        return name;
+    }
+    u64 HereOf(u64 name, u8 type) const {        // its number in this game, 0: not known yet
+        const auto it = here_.find(name);
+        return it != here_.end() ? it->second : Plain(name, type) ? name : 0;
+    }
+    void Learn(u64 name, u64 id) {
+        here_[name] = id;
+        name_.try_emplace(id, name);
+    }
+    // Two games may have named one carrier at the same time. A piece keeps the name the table has for it as long as it stays there.
+    void Keep(const State& table, State& now) const {
+        if (now.where != kCarrier || table.where != kCarrier || now.ctype != table.ctype || now.carrier == table.carrier) return;
+        const u64 a = HereOf(now.carrier, now.ctype);
+        if (a && a == HereOf(table.carrier, table.ctype)) now.carrier = table.carrier;
+    }
+    bool Mine(u64 name, u8 type) const { const u64 id = HereOf(name, type); return id && name == Own(id); }
+private:
+    u64 Own(u64 id) const { return Hash(&salt_, sizeof salt_, Hash(&id, sizeof id)); }
+    bool Plain(u64 id, u8 type) const { return host_ || Npc(type) || Global(type) || common_.contains(id); }
+    bool host_ = false;
+    u64 salt_ = 0;
+    std::unordered_set<u64> common_;
+    std::unordered_map<u64, u64> here_, name_;
+};
+
+} // namespace st2::cargo

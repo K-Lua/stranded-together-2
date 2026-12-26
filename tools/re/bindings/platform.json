@@ -1,0 +1,682 @@
+[
+ {
+  "name": "FrameTick",
+  "kind": "func",
+  "va": "0x140676900",
+  "proto": "bool(App*)",
+  "confidence": "proven",
+  "note": "one frame, primary thread; best mod tick"
+ },
+ {
+  "name": "RunLoop",
+  "kind": "func",
+  "va": "0x140676460",
+  "proto": "void(void)",
+  "confidence": "proven",
+  "note": "calls FrameTick until AppQuitFlag; busy-wait fps limiter"
+ },
+ {
+  "name": "FpsLimitImmediate",
+  "kind": "code",
+  "va": "0x1406764d9",
+  "proto": "mov ebx,0x168",
+  "confidence": "proven",
+  "note": "360 fps limit constant"
+ },
+ {
+  "name": "MainUpdate",
+  "kind": "func",
+  "va": "0x1406774d0",
+  "proto": "void(App*)",
+  "confidence": "proven",
+  "note": "simulation part of the frame; apply before, capture after"
+ },
+ {
+  "name": "InputUpdateFrame",
+  "kind": "func",
+  "va": "0x14067a160",
+  "proto": "void(...)",
+  "confidence": "proven",
+  "note": "calls NxInput Update with the active flag"
+ },
+ {
+  "name": "NetJob",
+  "kind": "func",
+  "va": "0x14067a150",
+  "proto": "void(...)",
+  "confidence": "proven",
+  "note": "job that ticks NetSystemManager"
+ },
+ {
+  "name": "FocusAudioUpdate",
+  "kind": "func",
+  "va": "0x140679060",
+  "proto": "void(this)",
+  "confidence": "proven",
+  "note": "suspends or wakes Wwise on focus change when option 0x7a is set"
+ },
+ {
+  "name": "GameInit",
+  "kind": "func",
+  "va": "0x1406740c0",
+  "proto": "bool(App*)",
+  "confidence": "proven",
+  "note": "engine init called from GameMainProg"
+ },
+ {
+  "name": "MainProg",
+  "kind": "func",
+  "va": "0x1400a10f0",
+  "proto": "export",
+  "confidence": "proven",
+  "note": "resolved by name from WinMain"
+ },
+ {
+  "name": "GameMainProg",
+  "kind": "func",
+  "va": "0x1400a1610",
+  "proto": "export",
+  "confidence": "proven",
+  "note": "init, run loop, shutdown"
+ },
+ {
+  "name": "EarlyNxInit",
+  "kind": "func",
+  "va": "0x1400f45b0",
+  "proto": "(HINSTANCE, cmdline)",
+  "confidence": "proven",
+  "note": "creates nx singletons, starts Steam"
+ },
+ {
+  "name": "AppObject",
+  "kind": "global",
+  "va": "0x146281c10",
+  "proto": "App",
+  "confidence": "proven",
+  "note": "argument of FrameTick"
+ },
+ {
+  "name": "AppQuitFlag",
+  "kind": "global",
+  "va": "0x146281c40",
+  "proto": "u8",
+  "confidence": "proven",
+  "note": "run loop ends when set"
+ },
+ {
+  "name": "CutsceneActiveCount",
+  "kind": "global",
+  "va": "0x14623e308",
+  "proto": "i32",
+  "confidence": "likely",
+  "note": "above 0 limits to 60 fps"
+ },
+ {
+  "name": "GameModulePtr",
+  "kind": "global",
+  "va": "0x146281f40",
+  "proto": "GameModule*",
+  "confidence": "proven",
+  "note": "also at 0x14623e338"
+ },
+ {
+  "name": "MenuModulePtr",
+  "kind": "global",
+  "va": "0x146281f48",
+  "proto": "MenuModule*",
+  "confidence": "proven",
+  "note": "updated each frame before GameModule"
+ },
+ {
+  "name": "PlayerProfilePtr",
+  "kind": "global",
+  "va": "0x146281f68",
+  "proto": "PlayerProfile*",
+  "confidence": "proven",
+  "note": "+0xa0 option bytes by option id"
+ },
+ {
+  "name": "NetManagerGamePtr",
+  "kind": "global",
+  "va": "0x146281f78",
+  "proto": "NetManagerGame*",
+  "confidence": "proven",
+  "note": "updated in MainUpdate"
+ },
+ {
+  "name": "NetSystemManagerPtr",
+  "kind": "global",
+  "va": "0x14a1de688",
+  "proto": "NetSystemManager*",
+  "confidence": "proven",
+  "note": "ticked by NetJob"
+ },
+ {
+  "name": "GameModuleVtable",
+  "kind": "vtable",
+  "va": "0x14318a6e0",
+  "proto": "GameModule",
+  "confidence": "proven",
+  "note": "slot 6 Update, 8 Pause, 9 Resume"
+ },
+ {
+  "name": "GameModuleUpdate",
+  "kind": "func",
+  "va": "0x14070c180",
+  "proto": "void(GameModule*)",
+  "confidence": "proven",
+  "note": "slot 6"
+ },
+ {
+  "name": "GameModulePause",
+  "kind": "func",
+  "va": "0x14070bdc0",
+  "proto": "void(GameModule*, reason)",
+  "confidence": "proven",
+  "note": "slot 8; filter in co-op"
+ },
+ {
+  "name": "GameModuleResume",
+  "kind": "func",
+  "va": "0x14070bee0",
+  "proto": "void(GameModule*, reason)",
+  "confidence": "proven",
+  "note": "slot 9"
+ },
+ {
+  "name": "NxAppPtr",
+  "kind": "global",
+  "va": "0x14a1bb550",
+  "proto": "NxAppImpl*",
+  "confidence": "proven",
+  "note": "+0x808 display settings"
+ },
+ {
+  "name": "NxAppVtable",
+  "kind": "vtable",
+  "va": "0x143223d30",
+  "proto": "NxAppImpl",
+  "confidence": "proven",
+  "note": "slot 10 Update, 34 not-active-or-overlay, 36 settings"
+ },
+ {
+  "name": "NxAppUpdate",
+  "kind": "func",
+  "va": "0x140d0e800",
+  "proto": "bool(this, dt, token)",
+  "confidence": "proven",
+  "note": "returns 0 to quit"
+ },
+ {
+  "name": "NxAppInactiveOrOverlay",
+  "kind": "func",
+  "va": "0x140d0f440",
+  "proto": "bool(this)",
+  "confidence": "proven",
+  "note": "slot 34, used by all PauseOnFocusLost sites but one"
+ },
+ {
+  "name": "NxAppGetDisplaySettings",
+  "kind": "func",
+  "va": "0x140d0f110",
+  "proto": "Settings*(this)",
+  "confidence": "proven",
+  "note": "slot 36"
+ },
+ {
+  "name": "NxLogPtr",
+  "kind": "global",
+  "va": "0x14a1bb578",
+  "proto": "NxLogImpl*",
+  "confidence": "proven",
+  "note": "slot +0x48 printf(this, category, fmt, ...)"
+ },
+ {
+  "name": "NxLogPrintf",
+  "kind": "func",
+  "va": "0x140d43a40",
+  "proto": "void(this, category, fmt, ...)",
+  "confidence": "proven",
+  "note": "slot 9"
+ },
+ {
+  "name": "NxSettingsPtr",
+  "kind": "global",
+  "va": "0x14a1bb580",
+  "proto": "NxSettingsImpl*",
+  "confidence": "proven",
+  "note": "registry backed settings"
+ },
+ {
+  "name": "NxSettingsLoadDisplay",
+  "kind": "func",
+  "va": "0x140cff620",
+  "proto": "bool(this, Settings*, defaults)",
+  "confidence": "proven",
+  "note": "needs registry value Version = 6"
+ },
+ {
+  "name": "NxSettingsTable",
+  "kind": "func",
+  "va": "0x140cff9c0",
+  "proto": "void(this)",
+  "confidence": "proven",
+  "note": "registers names and struct offsets"
+ },
+ {
+  "name": "NxSteamPtr",
+  "kind": "global",
+  "va": "0x14a1bb5d8",
+  "proto": "NxSteamImpl*",
+  "confidence": "proven",
+  "note": "+0x14c initialised, +0x148 failure code, +0x168 steamid"
+ },
+ {
+  "name": "NxSteamVtable",
+  "kind": "vtable",
+  "va": "0x143221200",
+  "proto": "NxSteamImpl",
+  "confidence": "proven",
+  "note": "slot 4 Init, 8 Update, 9 GetSteamID"
+ },
+ {
+  "name": "NxSteamInit",
+  "kind": "func",
+  "va": "0x140d03e00",
+  "proto": "bool(this, appId)",
+  "confidence": "proven",
+  "note": "restart check, init, ownership"
+ },
+ {
+  "name": "NxSteamUpdate",
+  "kind": "func",
+  "va": "0x140d048b0",
+  "proto": "void(this)",
+  "confidence": "proven",
+  "note": "main thread, wakes the callback thread"
+ },
+ {
+  "name": "SteamCallbackThread",
+  "kind": "func",
+  "va": "0x140d03050",
+  "proto": "void(NxSteamImpl*)",
+  "confidence": "proven",
+  "note": "only caller of SteamAPI_RunCallbacks"
+ },
+ {
+  "name": "NxExceptionsPtr",
+  "kind": "global",
+  "va": "0x14a1bb568",
+  "proto": "NxExceptionsImpl*",
+  "confidence": "proven",
+  "note": "slot 1 Init, slot 4 report"
+ },
+ {
+  "name": "NxExceptionsInit",
+  "kind": "func",
+  "va": "0x140d2c040",
+  "proto": "bool(this)",
+  "confidence": "proven",
+  "note": "CRS start, VEH, UEF"
+ },
+ {
+  "name": "CrsStart",
+  "kind": "func",
+  "va": "0x140d2c0b0",
+  "proto": "void(this)",
+  "confidence": "proven",
+  "note": "calls crs_start_handler at 0x140d2c4f3"
+ },
+ {
+  "name": "CrashVeh",
+  "kind": "func",
+  "va": "0x140d2be60",
+  "proto": "LONG(EXCEPTION_POINTERS*)",
+  "confidence": "proven",
+  "note": "reports first chance only for stack overflow or when flag is set"
+ },
+ {
+  "name": "CrashUef",
+  "kind": "func",
+  "va": "0x140d2bb80",
+  "proto": "LONG(EXCEPTION_POINTERS*)",
+  "confidence": "proven",
+  "note": "unhandled filter"
+ },
+ {
+  "name": "ReportFirstChanceFlag",
+  "kind": "global",
+  "va": "0x14623dce4",
+  "proto": "u8",
+  "confidence": "proven",
+  "note": "0 in the image; nonzero makes the VEH report everything"
+ },
+ {
+  "name": "AlreadyReportedLatch",
+  "kind": "global",
+  "va": "0x14a1defb5",
+  "proto": "u8",
+  "confidence": "proven",
+  "note": "set after a report"
+ },
+ {
+  "name": "IatCrsStartHandler",
+  "kind": "global",
+  "va": "0x142c17b18",
+  "proto": "IAT slot",
+  "confidence": "proven",
+  "note": "patch to a stub returning 0"
+ },
+ {
+  "name": "IatSHGetFolderPathW",
+  "kind": "global",
+  "va": "0x142c16730",
+  "proto": "IAT slot",
+  "confidence": "proven",
+  "note": "redirect Documents and AppData"
+ },
+ {
+  "name": "IatSHGetKnownFolderPath",
+  "kind": "global",
+  "va": "0x142c16748",
+  "proto": "IAT slot",
+  "confidence": "proven",
+  "note": "redirect local AppData (likely)"
+ },
+ {
+  "name": "IatRegOpenKeyExA",
+  "kind": "global",
+  "va": "0x142c17310",
+  "proto": "IAT slot",
+  "confidence": "proven",
+  "note": "redirect the settings key"
+ },
+ {
+  "name": "IatRegCreateKeyExA",
+  "kind": "global",
+  "va": "0x142c17308",
+  "proto": "IAT slot",
+  "confidence": "proven",
+  "note": "redirect the settings key"
+ },
+ {
+  "name": "IatWinHttpConnect",
+  "kind": "global",
+  "va": "0x142c16c70",
+  "proto": "IAT slot",
+  "confidence": "proven",
+  "note": "two callers, both check for NULL"
+ },
+ {
+  "name": "SharedHeapTracker",
+  "kind": "func",
+  "va": "0x1400e3350",
+  "proto": "bool(this, name, size)",
+  "confidence": "proven",
+  "note": "only named mutex; failure falls back to another allocator"
+ },
+ {
+  "name": "HttpClientConnect",
+  "kind": "func",
+  "va": "0x14216fb50",
+  "proto": "(HTTPClientPC*, ...)",
+  "confidence": "proven",
+  "note": "slot 1 of HTTPClientPC"
+ },
+ {
+  "name": "PsnLinkRequest",
+  "kind": "func",
+  "va": "0x142059c40",
+  "proto": "(WinHTTPClient*, ...)",
+  "confidence": "proven",
+  "note": "account linking requests"
+ },
+ {
+  "name": "NxGameWindowPtr",
+  "kind": "global",
+  "va": "0x14a1bb5f8",
+  "proto": "NxGameWindowImpl*",
+  "confidence": "proven",
+  "note": "+0x10 HWND"
+ },
+ {
+  "name": "NxGameWindowVtable",
+  "kind": "vtable",
+  "va": "0x143226b68",
+  "proto": "NxGameWindowImpl",
+  "confidence": "proven",
+  "note": "slot 13 IsActive"
+ },
+ {
+  "name": "GameWindowIsActive",
+  "kind": "func",
+  "va": "0x140d304a0",
+  "proto": "bool(this)",
+  "confidence": "proven",
+  "note": "hook to return 1 for hidden instances"
+ },
+ {
+  "name": "GameWindowUpdate",
+  "kind": "func",
+  "va": "0x140d2fdc0",
+  "proto": "bool(this)",
+  "confidence": "proven",
+  "note": "main thread, drains window messages"
+ },
+ {
+  "name": "GameWindowUpdateState",
+  "kind": "func",
+  "va": "0x140d30240",
+  "proto": "void(this, Settings*, visible)",
+  "confidence": "proven",
+  "note": "style, placement, ShowWindow"
+ },
+ {
+  "name": "GameWindowProc",
+  "kind": "func",
+  "va": "0x140d30890",
+  "proto": "WNDPROC",
+  "confidence": "proven",
+  "note": "message thread"
+ },
+ {
+  "name": "NxDxgiPtr",
+  "kind": "global",
+  "va": "0x14a1bb598",
+  "proto": "NxDXGIImpl*",
+  "confidence": "proven",
+  "note": "+0x48 swapchain, +0x5d occluded"
+ },
+ {
+  "name": "NxDxgiVtable",
+  "kind": "vtable",
+  "va": "0x143229ca8",
+  "proto": "NxDXGIImpl",
+  "confidence": "proven",
+  "note": "slot 2 create, 4 resize, 10 present"
+ },
+ {
+  "name": "DxgiPresent",
+  "kind": "func",
+  "va": "0x140d47b70",
+  "proto": "bool(this, FrameInfo*)",
+  "confidence": "proven",
+  "note": "the Present call"
+ },
+ {
+  "name": "DxgiCreateSwapChain",
+  "kind": "func",
+  "va": "0x140d46480",
+  "proto": "bool(this, ..., Settings*, HWND)",
+  "confidence": "likely",
+  "note": "argument order not confirmed"
+ },
+ {
+  "name": "DxgiResize",
+  "kind": "func",
+  "va": "0x140d47290",
+  "proto": "bool(this, ...)",
+  "confidence": "proven",
+  "note": "logs Resized swapchain"
+ },
+ {
+  "name": "NxSwapChainVtable",
+  "kind": "vtable",
+  "va": "0x143228918",
+  "proto": "NxSwapChainImpl",
+  "confidence": "proven",
+  "note": "slot 7 decides recreate or resize"
+ },
+ {
+  "name": "NxInputPtr",
+  "kind": "global",
+  "va": "0x14a1bb600",
+  "proto": "NxInputImpl*",
+  "confidence": "proven",
+  "note": "pads at +0x598, 20 slots"
+ },
+ {
+  "name": "NxInputVtable",
+  "kind": "vtable",
+  "va": "0x143225b10",
+  "proto": "NxInputImpl",
+  "confidence": "proven",
+  "note": "slot 9 message, 10 SetActive, 11 Update"
+ },
+ {
+  "name": "NxInputUpdate",
+  "kind": "func",
+  "va": "0x140d27ed0",
+  "proto": "void(this, dt, active)",
+  "confidence": "proven",
+  "note": "polls devices"
+ },
+ {
+  "name": "NxInputPollPads",
+  "kind": "func",
+  "va": "0x140d25cf0",
+  "proto": "void(this, active)",
+  "confidence": "proven",
+  "note": "skips pads when inactive or overlay open"
+ },
+ {
+  "name": "NxInputSetActive",
+  "kind": "func",
+  "va": "0x140d27d50",
+  "proto": "void(this, active)",
+  "confidence": "proven",
+  "note": "clears states"
+ },
+ {
+  "name": "NxInputGetKeyState",
+  "kind": "func",
+  "va": "0x140d28350",
+  "proto": "u32(this, inputId, player)",
+  "confidence": "proven",
+  "note": "bits 2 pressed, 4 held, 8 released"
+ },
+ {
+  "name": "XInputPadUpdate",
+  "kind": "func",
+  "va": "0x140d6aaf0",
+  "proto": "bool(GamepadXInput*)",
+  "confidence": "proven",
+  "note": "ignores an unchanged packet number"
+ },
+ {
+  "name": "XInputGetStatePtr",
+  "kind": "global",
+  "va": "0x14623e990",
+  "proto": "DWORD(*)(DWORD, XINPUT_STATE*)",
+  "confidence": "proven",
+  "note": "replace for a virtual pad"
+ },
+ {
+  "name": "XInputAvailable",
+  "kind": "global",
+  "va": "0x14623dcea",
+  "proto": "u8",
+  "confidence": "proven",
+  "note": "must be 1"
+ },
+ {
+  "name": "XInputEnabled",
+  "kind": "global",
+  "va": "0x143b34d46",
+  "proto": "u8",
+  "confidence": "proven",
+  "note": "0 while a Steam Input pad is connected"
+ },
+ {
+  "name": "WwiseSetOutputVolume",
+  "kind": "func",
+  "va": "0x14286e4e0",
+  "proto": "AKRESULT(u64 outputId, float volume)",
+  "confidence": "proven",
+  "note": "exported; mute with (0, 0)"
+ },
+ {
+  "name": "WwiseIsInitialized",
+  "kind": "func",
+  "va": "0x142866780",
+  "proto": "bool(void)",
+  "confidence": "proven",
+  "note": "exported"
+ },
+ {
+  "name": "WwiseSuspend",
+  "kind": "func",
+  "va": "0x14286fac0",
+  "proto": "AKRESULT(bool, bool)",
+  "confidence": "proven",
+  "note": "used on focus loss"
+ },
+ {
+  "name": "WwiseWakeup",
+  "kind": "func",
+  "va": "0x142870ef0",
+  "proto": "AKRESULT(u32)",
+  "confidence": "proven",
+  "note": "used on focus gain"
+ },
+ {
+  "name": "ConfigSave",
+  "kind": "func",
+  "va": "0x140aef160",
+  "proto": "void(Config*)",
+  "confidence": "proven",
+  "note": "game_settings.cfg saver, pumped each frame"
+ },
+ {
+  "name": "ConfigLoad",
+  "kind": "func",
+  "va": "0x140aef7e0",
+  "proto": "(Config*, ...)",
+  "confidence": "proven",
+  "note": "game_settings.cfg loader"
+ },
+ {
+  "name": "ConfigObject",
+  "kind": "global",
+  "va": "0x146281ef0",
+  "proto": "Config*",
+  "confidence": "likely",
+  "note": "argument of ConfigSave"
+ },
+ {
+  "name": "ConfigNameTable",
+  "kind": "global",
+  "va": "0x142dd46b0",
+  "proto": "entry[], stride 0x30",
+  "confidence": "proven",
+  "note": "option id and name"
+ },
+ {
+  "name": "InputPtr",
+  "kind": "global",
+  "va": "0x14a1bb600",
+  "proto": "NxInputImpl*",
+  "confidence": "PROVEN",
+  "note": "+0x6a0 active device (1 keyboard and mouse, 2 gamepad), +0x6a4 locked to it when 2: live 2026-12-24"
+ }
+]

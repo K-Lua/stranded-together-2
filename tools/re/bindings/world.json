@@ -1,0 +1,1562 @@
+[
+ {
+  "name": "ConstructionManagerPtr",
+  "kind": "global",
+  "va": "0x14623ead8",
+  "proto": "DSConstructionManager*",
+  "confidence": "proven",
+  "note": "null until the world exists"
+ },
+ {
+  "name": "ConstructionDisasterManagerPtr",
+  "kind": "global",
+  "va": "0x14623ead0",
+  "proto": "DSConstructionDisasterManager*",
+  "confidence": "proven",
+  "note": "structure damage from quakes, floods, fires"
+ },
+ {
+  "name": "VehicleManagerPtr",
+  "kind": "global",
+  "va": "0x14623fa20",
+  "proto": "DSVehicleManager*",
+  "confidence": "proven",
+  "note": "+0x18/+0x20 spawn queue, +0x30 infos (114 x 0x110), +0x7950 count, +0x7ad8 vehicle driven by the local player"
+ },
+ {
+  "name": "WeatherManagerPtr",
+  "kind": "global",
+  "va": "0x14623fa10",
+  "proto": "DSWeatherManager*",
+  "confidence": "proven",
+  "note": "region table +0x8c0, layer +0x68c0, clock +0x68c8, next roll +0x68d0"
+ },
+ {
+  "name": "RoadManagerPtr",
+  "kind": "global",
+  "va": "0x14623f9f8",
+  "proto": "DSRoadManager*",
+  "confidence": "proven",
+  "note": "+0x28 SRWLOCK, +0x40 map"
+ },
+ {
+  "name": "MonorailManagerPtr",
+  "kind": "global",
+  "va": "0x14623f9c8",
+  "proto": "DSMonorailManager*",
+  "confidence": "proven",
+  "note": "+0x18/+0x20 lines (stride 0x3b8), +0x60/+0x68 saved conditions (12 bytes), +0x70 SRWLOCK"
+ },
+ {
+  "name": "TerraformingManagerPtr",
+  "kind": "global",
+  "va": "0x14623f9f0",
+  "proto": "DSTerraformingManager*",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "GimmickManagerPtr",
+  "kind": "global",
+  "va": "0x14623f9b0",
+  "proto": "DSGimmickManager*",
+  "confidence": "proven",
+  "note": "earthquake at +0x3590"
+ },
+ {
+  "name": "EnvironmentManagerPtr",
+  "kind": "global",
+  "va": "0x14623fa08",
+  "proto": "DSEnvironmentManager*",
+  "confidence": "proven",
+  "note": "craters: +0x12408 CRITICAL_SECTION of the new ones, +0x12430 SRW lock of the list, +0x12438 count / +0x12440 records of 0x78 bytes, +0x12448 count / +0x12450 the new ones (the next update moves them over), +0x12458 newest number, +0x1245d open all. docs/re/world.md 13"
+ },
+ {
+  "name": "WaterDeformationManagerPtr",
+  "kind": "global",
+  "va": "0x14623fa18",
+  "proto": "DSWaterDeformationManager*",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "CollectibleManagerPtr",
+  "kind": "global",
+  "va": "0x14623f960",
+  "proto": "DSCollectibleManager*",
+  "confidence": "proven",
+  "note": "item pool +0xca0 (0x800 x 0xa8), SRWLOCK +0x776f0, taken ids +0x77818/+0x77820"
+ },
+ {
+  "name": "RawMaterialSystemPtr",
+  "kind": "global",
+  "va": "0x14623e528",
+  "proto": "DSRawMaterialSystem*",
+  "confidence": "proven",
+  "note": "not studied"
+ },
+ {
+  "name": "GameStateFlagsPtr",
+  "kind": "global",
+  "va": "0x14623e4c0",
+  "proto": "void*",
+  "confidence": "proven",
+  "note": "+0x160 / +0x168 flag words"
+ },
+ {
+  "name": "PlayersPtr",
+  "kind": "global",
+  "va": "0x14623df40",
+  "proto": "void*",
+  "confidence": "proven",
+  "note": "+0x38 count, +0x40 player pointers"
+ },
+ {
+  "name": "OnlineUserRegistryPtr",
+  "kind": "global",
+  "va": "0x14623e670",
+  "proto": "void*",
+  "confidence": "proven",
+  "note": "own handle +0x1d4080, own user id string +0x1d4088"
+ },
+ {
+  "name": "VehicleResourceTablePtr",
+  "kind": "global",
+  "va": "0x14a1d5ce8",
+  "proto": "void*",
+  "confidence": "proven",
+  "note": "+0x28 entity resources by vehicle kind"
+ },
+ {
+  "name": "ParkingBusyCheckPtr",
+  "kind": "global",
+  "va": "0x14623ea00",
+  "proto": "DSPlayerSubspaceManager*",
+  "confidence": "likely",
+  "note": "+0x1c >= 3 blocks vehicle eviction"
+ },
+ {
+  "name": "RemoveEntity",
+  "kind": "func",
+  "va": "0x140176a40",
+  "proto": "void(EntityManager*, Entity*, 0, 0)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Construction_Update",
+  "kind": "func",
+  "va": "0x14125ed30",
+  "proto": "void(DSConstructionManager*, ...)",
+  "confidence": "proven",
+  "note": "game thread, once a frame: safe place for our work"
+ },
+ {
+  "name": "Construction_ConsumeQueue",
+  "kind": "func",
+  "va": "0x141266400",
+  "proto": "void(DSConstructionManager*)",
+  "confidence": "proven",
+  "note": "takes +0x378"
+ },
+ {
+  "name": "Construction_CheckLimit",
+  "kind": "func",
+  "va": "0x141265eb0",
+  "proto": "int(DSConstructionManager*, desc*)",
+  "confidence": "proven",
+  "note": "netType 1 over LimitOfPlayerCreation: removes oldest, or returns 2 = refused"
+ },
+ {
+  "name": "Construction_FindObject",
+  "kind": "func",
+  "va": "0x141269940",
+  "proto": "DSConstructionObject*(mgr, ContentID*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Construction_FindObjectById",
+  "kind": "func",
+  "va": "0x1412699d0",
+  "proto": "DSConstructionObject*(mgr, u32 instanceId)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Construction_FindInfoById",
+  "kind": "func",
+  "va": "0x141269580",
+  "proto": "DSConstructionInfo*(mgr, u32 instanceId)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Construction_ListByCategory",
+  "kind": "func",
+  "va": "0x1412697f0",
+  "proto": "list*(mgr, u8 category)",
+  "confidence": "proven",
+  "note": "returns mgr+0x100+category*0x10 {count, ptr}; leaf, hold +0x60 shared"
+ },
+ {
+  "name": "Construction_RequestCreate",
+  "kind": "func",
+  "va": "0x141263280",
+  "proto": "void(DSConstructionManager*, DSConstructionCreationDescriptor*)",
+  "confidence": "proven",
+  "note": "ANY thread; takes +0x60. Single gate of every new structure"
+ },
+ {
+  "name": "Construction_CreateDescriptor",
+  "kind": "func",
+  "va": "0x14125b570",
+  "proto": "desc*(mgr, u8 category)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Construction_InitDescriptor",
+  "kind": "func",
+  "va": "0x1412d8f50",
+  "proto": "void(desc*, WorldTransform*, u8 netType, u32 id)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Construction_NewPlayerInstanceId",
+  "kind": "func",
+  "va": "0x140c92670",
+  "proto": "u32()",
+  "confidence": "proven",
+  "note": "n + 11000"
+ },
+ {
+  "name": "Construction_NetQueue",
+  "kind": "func",
+  "va": "0x141264fd0",
+  "proto": "void(DSConstructionManager*)",
+  "confidence": "proven",
+  "note": "one per frame, loaded cells only, cap 2268"
+ },
+ {
+  "name": "Construction_NetValidate",
+  "kind": "func",
+  "va": "0x141264980",
+  "proto": "bool(mgr, desc*)",
+  "confidence": "proven",
+  "note": "buildability check for net objects"
+ },
+ {
+  "name": "Construction_DebugSpawnFinished",
+  "kind": "func",
+  "va": "0x1412df280",
+  "proto": "(u8 category, WorldTransform*, area, u8)",
+  "confidence": "proven",
+  "note": "the game's own \"make a finished one\": copy its steps"
+ },
+ {
+  "name": "Construction_LoadSave",
+  "kind": "func",
+  "va": "0x14125ce00",
+  "proto": "void(mgr, reader*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Construction_WriteSave",
+  "kind": "func",
+  "va": "0x14125bee0",
+  "proto": "void(mgr, writer*)",
+  "confidence": "proven",
+  "note": "called with the manager from the global save 0x140714be0"
+ },
+ {
+  "name": "Construction_RemoveByPlayer",
+  "kind": "func",
+  "va": "0x1412d9c80",
+  "proto": "void(u32 instanceId)",
+  "confidence": "proven",
+  "note": "sends MsgRequestConstructionRemove, reason 1"
+ },
+ {
+  "name": "Construction_BuildCommit",
+  "kind": "func",
+  "va": "0x14200c8c0",
+  "proto": "DSConstructionBehaviorComponent::CreateAttackRequest",
+  "confidence": "proven",
+  "note": "the local player's build, leads to RequestCreate"
+ },
+ {
+  "name": "ConstructionObject_RequestRemove",
+  "kind": "func",
+  "va": "0x14127f5f0",
+  "proto": "void(obj*, u8 reason, bool, bool)",
+  "confidence": "proven",
+  "note": "vt+0x20, overridden by some classes"
+ },
+ {
+  "name": "ConstructionObject_Repair",
+  "kind": "func",
+  "va": "0x14127fbc0",
+  "proto": "void(obj*, float)",
+  "confidence": "proven",
+  "note": "vt+0xa0"
+ },
+ {
+  "name": "ConstructionObject_SetDurability",
+  "kind": "func",
+  "va": "0x14127fd10",
+  "proto": "void(obj*, float)",
+  "confidence": "proven",
+  "note": "vt+0xd8"
+ },
+ {
+  "name": "ConstructionObject_AddDamage",
+  "kind": "func",
+  "va": "0x14128a5f0",
+  "proto": "void(obj*, float delta, u8 reason)",
+  "confidence": "proven",
+  "note": "1 timefall, 2/3 disaster, 5 wildfire"
+ },
+ {
+  "name": "ConstructionObject_AddOwnMaterials",
+  "kind": "func",
+  "va": "0x14128d010",
+  "proto": "void(obj*, int[6]*, bool silent)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "ConstructionObject_GetMaterialsTotal",
+  "kind": "func",
+  "va": "0x14128da60",
+  "proto": "(obj*, int[6]* out)",
+  "confidence": "proven",
+  "note": "own + others"
+ },
+ {
+  "name": "ConstructionObject_LevelFromMaterials",
+  "kind": "func",
+  "va": "0x14128dbd0",
+  "proto": "(obj*, ...)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "ConstructionObject_SnapLevelFromMaterials",
+  "kind": "func",
+  "va": "0x14128dfa0",
+  "proto": "(obj*, u8)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "ConstructionObject_StartLevelUp",
+  "kind": "func",
+  "va": "0x141287400",
+  "proto": "void(obj*, u8 level)",
+  "confidence": "proven",
+  "note": "vt+0x238"
+ },
+ {
+  "name": "ConstructionObject_FinishLevel",
+  "kind": "func",
+  "va": "0x141288260",
+  "proto": "void(obj*)",
+  "confidence": "proven",
+  "note": "vt+0x240"
+ },
+ {
+  "name": "ConstructionObject_Update",
+  "kind": "func",
+  "va": "0x141280950",
+  "proto": "void(obj*, float dt, bool)",
+  "confidence": "proven",
+  "note": "vt+0x140"
+ },
+ {
+  "name": "Construction_OnlineMaterialPush",
+  "kind": "func",
+  "va": "0x141350470",
+  "proto": "void(comp*, entry0x38*)",
+  "confidence": "proven",
+  "note": "materials paid by other users"
+ },
+ {
+  "name": "Construction_OnlineMaterialMerge",
+  "kind": "func",
+  "va": "0x140c92e20",
+  "proto": "(...)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "LevelUpCommand_OnCharge",
+  "kind": "func",
+  "va": "0x1412b12b0",
+  "proto": "void(cmd*)",
+  "confidence": "proven",
+  "note": "terminal: pay materials"
+ },
+ {
+  "name": "RepairCommand_OnCharge",
+  "kind": "func",
+  "va": "0x1412b10c0",
+  "proto": "void(cmd*)",
+  "confidence": "proven",
+  "note": "terminal: pay repair"
+ },
+ {
+  "name": "Msg_RequestConstructionRemove",
+  "kind": "func",
+  "va": "0x141376000",
+  "proto": "void(comp*, msg*)",
+  "confidence": "proven",
+  "note": "+0x10 reason, +0x11, +0x12"
+ },
+ {
+  "name": "Msg_ConstructionFlooding",
+  "kind": "func",
+  "va": "0x1413760a0",
+  "proto": "void(comp*, msg*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Msg_CustomizeHotSpring",
+  "kind": "func",
+  "va": "0x141328900",
+  "proto": "void(comp*, msg*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "ConstructionOnline_CreateFromServer",
+  "kind": "func",
+  "va": "0x140c957f0",
+  "proto": "void(handler*, object*)",
+  "confidence": "proven",
+  "note": "handler vt slot 16"
+ },
+ {
+  "name": "ConstructionOnline_Slot17",
+  "kind": "func",
+  "va": "0x140c96850",
+  "proto": "(handler*, ...)",
+  "confidence": "likely",
+  "note": "handler vt slot 17; first branch only handles hot springs (category 0x1a)"
+ },
+ {
+  "name": "ConstructionOnline_Serialize",
+  "kind": "func",
+  "va": "0x140c93fe0",
+  "proto": "(handler*, ...)",
+  "confidence": "proven",
+  "note": "handler vt slot 13"
+ },
+ {
+  "name": "VehicleOnline_CreateFromServer",
+  "kind": "func",
+  "va": "0x140c59040",
+  "proto": "void(handler*, object*)",
+  "confidence": "proven",
+  "note": "handler vt slot 16"
+ },
+ {
+  "name": "SignboardOnline_CreateFromServer",
+  "kind": "func",
+  "va": "0x140c471d0",
+  "proto": "void(handler*, object*)",
+  "confidence": "proven",
+  "note": "handler vt slot 16"
+ },
+ {
+  "name": "TracePointOnline_CreateFromServer",
+  "kind": "func",
+  "va": "0x140c3f5d0",
+  "proto": "void(handler*, object*)",
+  "confidence": "proven",
+  "note": "cairns; handler vt slot 16"
+ },
+ {
+  "name": "OnlineWrite_SetMaterials",
+  "kind": "func",
+  "va": "0x140ae31d0",
+  "proto": "(...)",
+  "confidence": "proven",
+  "note": "builds OTGCSetConstructionMaterialsBody; second site 0x140ae4d50"
+ },
+ {
+  "name": "OnlineWrite_UpdateObject",
+  "kind": "func",
+  "va": "0x140ae2fe0",
+  "proto": "(...)",
+  "confidence": "proven",
+  "note": "reaches both OTGCUpdateObjectBody builders"
+ },
+ {
+  "name": "OnlineWrite_ReCreateObject",
+  "kind": "func",
+  "va": "0x140ae1f90",
+  "proto": "(...)",
+  "confidence": "proven",
+  "note": "second site 0x140c8a8b0"
+ },
+ {
+  "name": "OnlineWrite_DeleteObject",
+  "kind": "func",
+  "va": "0x140adb4d0",
+  "proto": "(...)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Vehicle_Update",
+  "kind": "func",
+  "va": "0x141f27980",
+  "proto": "void(mgr*, float dt, char)",
+  "confidence": "proven",
+  "note": "game thread"
+ },
+ {
+  "name": "Vehicle_MakeRoom",
+  "kind": "func",
+  "va": "0x141f25bb0",
+  "proto": "void(mgr*, int kind)",
+  "confidence": "proven",
+  "note": "EVICTS the best candidate when bikes >= 64, trucks or coffins >= 16"
+ },
+ {
+  "name": "Vehicle_PickEviction",
+  "kind": "func",
+  "va": "0x141f259a0",
+  "proto": "info*(mgr*, int kind)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Vehicle_KeepOwn",
+  "kind": "func",
+  "va": "0x141f3afd0",
+  "proto": "void(OwnVehicles* = manager + 0x79e0, VehicleEntity*, u8)",
+  "confidence": "proven",
+  "note": "puts it on the player's list of 6 bikes and trucks or 3 coffin boards; the oldest one falls off and gets +0x504, and its update takes it apart"
+ },
+ {
+  "name": "Vehicle_ConsumeQueue",
+  "kind": "func",
+  "va": "0x141f26130",
+  "proto": "void(mgr*)",
+  "confidence": "proven",
+  "note": "takes +0x18/+0x20 under +0x10"
+ },
+ {
+  "name": "Vehicle_QueueSpawn",
+  "kind": "func",
+  "va": "0x141f25ed0",
+  "proto": "void(mgr*, record0x78*)",
+  "confidence": "proven",
+  "note": "ANY thread"
+ },
+ {
+  "name": "Vehicle_SpawnFromRecord",
+  "kind": "func",
+  "va": "0x141f25cb0",
+  "proto": "VehicleEntity*(mgr*, record0x78*, u64* contentId, savedRecord*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Vehicle_SpawnNow",
+  "kind": "func",
+  "va": "0x141f26af0",
+  "proto": "(mgr*, desc*, WorldTransform*, u8, IVehicleSpawned*)",
+  "confidence": "proven",
+  "note": "game thread"
+ },
+ {
+  "name": "Vehicle_MakeDesc",
+  "kind": "func",
+  "va": "0x141f209f0",
+  "proto": "desc*(out*, u16 kind, int origin)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Vehicle_SpawnFromLocator",
+  "kind": "func",
+  "va": "0x141f25dc0",
+  "proto": "void(mgr*, DSVehicleLocator*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Vehicle_SpawnFromSave",
+  "kind": "func",
+  "va": "0x141f264a0",
+  "proto": "void(mgr*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Vehicle_ApplySavedRecord",
+  "kind": "func",
+  "va": "0x141f68b80",
+  "proto": "void(VehicleEntity*, savedRecord*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Vehicle_FindByContentID",
+  "kind": "func",
+  "va": "0x141f282c0",
+  "proto": "info*(mgr*, u64*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Vehicle_FindByLocatorGuid",
+  "kind": "func",
+  "va": "0x141f283a0",
+  "proto": "(mgr*, u64* out, GGUUID*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Vehicle_FindNearest",
+  "kind": "func",
+  "va": "0x141f27fd0",
+  "proto": "(mgr*, ...)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Vehicle_WriteSave",
+  "kind": "func",
+  "va": "0x141f297c0",
+  "proto": "(mgr*, writer*)",
+  "confidence": "proven",
+  "note": "called from the global save 0x1406bd450; 0x141f68540 (vehicle) says what is saved"
+ },
+ {
+  "name": "Vehicle_LoadSave",
+  "kind": "func",
+  "va": "0x141f29a20",
+  "proto": "(mgr*, reader*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Vehicle_SetDriver",
+  "kind": "func",
+  "va": "0x141f6bde0",
+  "proto": "bool(VehicleEntity*, u64* rider, bool on, DrivingController*, bool keep)",
+  "confidence": "proven",
+  "note": "takes the entity lock +0x2a8"
+ },
+ {
+  "name": "Vehicle_UpdateInput",
+  "kind": "func",
+  "va": "0x141f66e10",
+  "proto": "void(VehicleEntity*, ...)",
+  "confidence": "proven",
+  "note": "vt+0x178, reads the controller"
+ },
+ {
+  "name": "Vehicle_Teleport",
+  "kind": "func",
+  "va": "0x141f5fa10",
+  "proto": "void(VehicleEntity*, WorldTransform*, u32 flags)",
+  "confidence": "proven",
+  "note": "clean physics reset"
+ },
+ {
+  "name": "Vehicle_SetParts",
+  "kind": "func",
+  "va": "0x141f5ae30",
+  "proto": "void(VehicleEntity*, u32 parts)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Vehicle_ApplyDamage",
+  "kind": "func",
+  "va": "0x141f24770",
+  "proto": "(...)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Vehicle_MsgDamage",
+  "kind": "func",
+  "va": "0x141f70d30",
+  "proto": "void(VehicleEntity*, MsgDamage*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Vehicle_FillMarker",
+  "kind": "func",
+  "va": "0x141f5e680",
+  "proto": "bool(VehicleEntity*, DSVehicleMarker*, double* camera)",
+  "confidence": "proven",
+  "note": "what the sign over a vehicle shows, each frame from Vehicle_Update; copies the user handle +0x1070 to marker +0x44, 0 = no name, title and likes"
+ },
+ {
+  "name": "Capsule_ContactValidate",
+  "kind": "func",
+  "va": "0x1402fd9c0",
+  "proto": "bool(CapsuleComponent+0x50, contact*)",
+  "confidence": "likely",
+  "note": "slot 1 of PhysicsCharacterMoverListener (vtable 0x143139520), asked by the character mover for each contact (0x14247dd90); false = the contact does not count. Listener-8 is the entity"
+ },
+ {
+  "name": "PlayerFall_LosesFooting",
+  "kind": "func",
+  "va": "0x140fd47f0",
+  "proto": "bool(DSPlayerFallActionPlugin*)",
+  "confidence": "proven",
+  "note": "looks at the ground under the player and asks for a fall (through 0x140fd4bd0 or 0x140fd4c80) when he can not stand on it; a vehicle that goes through him counts as ground. Plugin +0x30 is the entity"
+ },
+ {
+  "name": "PhysicsCollisionInstance_FromRef",
+  "kind": "func",
+  "va": "0x14011ea10",
+  "proto": "PhysicsCollisionInstance*(void** ref)",
+  "confidence": "proven",
+  "note": "null when it is something else; the entity is at +0x48. Contact: ref at +0x18"
+ },
+ {
+  "name": "Player_CanRideVehicle",
+  "kind": "func",
+  "va": "0x140edd4b0",
+  "proto": "bool(player's ride search*, VehicleEntity*)",
+  "confidence": "proven",
+  "note": "room above the seat; only caller is the search for the nearest vehicle 0x140edcfe0, which then clears bit 2 of its +0x218"
+ },
+ {
+  "name": "Vehicle_MsgGetUsability",
+  "kind": "func",
+  "va": "0x141f70b60",
+  "proto": "void(VehicleEntity*, msg*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Vehicle_MsgGetLockedUsability",
+  "kind": "func",
+  "va": "0x141f70a70",
+  "proto": "void(VehicleEntity*, msg*)",
+  "confidence": "proven",
+  "note": "not asked by the ride option of a bike or truck (live); that is Player_CanRideVehicle"
+ },
+ {
+  "name": "PlayerVehicleDriving_Update",
+  "kind": "func",
+  "va": "0x141f4e8b0",
+  "proto": "void(ctrl*, float dt)",
+  "confidence": "proven",
+  "note": "slot 1"
+ },
+ {
+  "name": "NpcVehicleDriving_Update",
+  "kind": "func",
+  "va": "0x141f40800",
+  "proto": "void(ctrl*, float dt)",
+  "confidence": "proven",
+  "note": "slot 1; example of a non-player driver"
+ },
+ {
+  "name": "NpcVehicle_AttachDriver",
+  "kind": "func",
+  "va": "0x141f41310",
+  "proto": "(helper*, VehicleEntity*, u64* rider, bool)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "PlayerDriveState_Enter",
+  "kind": "func",
+  "va": "0x140f8eb60",
+  "proto": "(state*, ...)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "PlayerDriveState_Exit",
+  "kind": "func",
+  "va": "0x140f8f400",
+  "proto": "(state*, ...)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Parking_MoveToField",
+  "kind": "func",
+  "va": "0x140c1ddf0",
+  "proto": "(...)",
+  "confidence": "proven",
+  "note": "garage: puts a parked vehicle in the world"
+ },
+ {
+  "name": "Weather_Update",
+  "kind": "func",
+  "va": "0x141ef2c80",
+  "proto": "(...)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Weather_Roll",
+  "kind": "func",
+  "va": "0x141ef3240",
+  "proto": "void(mgr*, float dt)",
+  "confidence": "proven",
+  "note": "advances the clock, rolls the next slot"
+ },
+ {
+  "name": "Weather_Apply",
+  "kind": "func",
+  "va": "0x141ef5130",
+  "proto": "(...)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Weather_WriteSave",
+  "kind": "func",
+  "va": "0x141ef93e0",
+  "proto": "void(mgr*, writer*)",
+  "confidence": "proven",
+  "note": "defines the persistent state = the snapshot to send"
+ },
+ {
+  "name": "Weather_LoadSave",
+  "kind": "func",
+  "va": "0x141ef97e0",
+  "proto": "void(mgr*, reader*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Weather_SetRegionState",
+  "kind": "func",
+  "va": "0x141efbad0",
+  "proto": "(i16 area, u8 region, u8 type)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Weather_ValueAt",
+  "kind": "func",
+  "va": "0x141ef66a0",
+  "proto": "(mgr*, WorldPosition*)",
+  "confidence": "proven",
+  "note": "-2 heavy .. +2"
+ },
+ {
+  "name": "Weather_IsRainAt",
+  "kind": "func",
+  "va": "0x141ef6650",
+  "proto": "(mgr*, WorldPosition*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Weather_LocalRainPoint",
+  "kind": "func",
+  "va": "0x141ef8040",
+  "proto": "(mgr*, WorldPosition*, radius, f, f, u8 type, void* owner, bool detach)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Time_Set",
+  "kind": "func",
+  "va": "0x1406eaf40",
+  "proto": "void(GameWorldTimeState*, float hour, float seconds)",
+  "confidence": "proven",
+  "note": "forward only: a smaller hour adds a day"
+ },
+ {
+  "name": "Time_Advance",
+  "kind": "func",
+  "va": "0x1406eae90",
+  "proto": "void(GameWorldTimeState*, float seconds)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Time_Update",
+  "kind": "func",
+  "va": "0x1406eaa90",
+  "proto": "void(GameWorldTimeState*, ...)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Earthquake_Start",
+  "kind": "func",
+  "va": "0x141e25da0",
+  "proto": "void(DSEarthquake*, GGUUID* resource, bool)",
+  "confidence": "proven",
+  "note": "vt slot 1; this = GimmickManager + 0x3590"
+ },
+ {
+  "name": "Earthquake_ScriptStart",
+  "kind": "func",
+  "va": "0x141eb0300",
+  "proto": "void(GGUUID*, bool)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Earthquake_ScriptStartFar",
+  "kind": "func",
+  "va": "0x141eb02e0",
+  "proto": "(...)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Earthquake_IsRunning",
+  "kind": "func",
+  "va": "0x141e0f920",
+  "proto": "bool(GimmickManager*, GGUUID*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Road_FindSection",
+  "kind": "func",
+  "va": "0x141ed5970",
+  "proto": "entry*(mgr*, u32 roadHash, u32 area or 0)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Road_SetCompleted",
+  "kind": "func",
+  "va": "0x141ed1d60",
+  "proto": "void(mgr*, u32 roadHash)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Road_IsCompleted",
+  "kind": "func",
+  "va": "0x141ed1cf0",
+  "proto": "bool(mgr*, u32 roadHash)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Road_ForceDestroy",
+  "kind": "func",
+  "va": "0x141ee5df0",
+  "proto": "(...)",
+  "confidence": "proven",
+  "note": "script function"
+ },
+ {
+  "name": "Road_WriteSave",
+  "kind": "func",
+  "va": "0x141ed1020",
+  "proto": "void(mgr*, writer*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Road_LoadSave",
+  "kind": "func",
+  "va": "0x141ed1180",
+  "proto": "void(mgr*, reader*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Monorail_AddCondition",
+  "kind": "func",
+  "va": "0x141e6def0",
+  "proto": "void(_, u32 constructionId, float delta)",
+  "confidence": "proven",
+  "note": "condition 0..100, delta 1.0 = 100"
+ },
+ {
+  "name": "Monorail_GetSavedCondition",
+  "kind": "func",
+  "va": "0x141e6d890",
+  "proto": "float(_, u32 constructionId)",
+  "confidence": "proven",
+  "note": "0..1, or -1 when unknown; shared lock +0x70"
+ },
+ {
+  "name": "Monorail_WriteSave",
+  "kind": "func",
+  "va": "0x141e6d940",
+  "proto": "void(mgr*, writer*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Monorail_LoadSave",
+  "kind": "func",
+  "va": "0x141e6db00",
+  "proto": "void(mgr*, reader*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Collectible_RemoveById",
+  "kind": "func",
+  "va": "0x141d11230",
+  "proto": "void(_, u32 id)",
+  "confidence": "proven",
+  "note": "takes the lock +0x776f0, queues the removal: lever for a remote pickup"
+ },
+ {
+  "name": "Collectible_QueueRemove",
+  "kind": "func",
+  "va": "0x141d208b0",
+  "proto": "void(mgr*, u32 id)",
+  "confidence": "proven",
+  "note": "the same with the lock held"
+ },
+ {
+  "name": "Collectible_MarkTaken",
+  "kind": "func",
+  "va": "0x141d1a420",
+  "proto": "void(mgr*, item*)",
+  "confidence": "proven",
+  "note": "adds item+0x58 to the taken list"
+ },
+ {
+  "name": "Collectible_IsTaken",
+  "kind": "func",
+  "va": "0x141d1a270",
+  "proto": "bool(mgr*, item*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Collectible_Restore",
+  "kind": "func",
+  "va": "0x141d1a320",
+  "proto": "bool(mgr*, item*)",
+  "confidence": "proven",
+  "note": "takes the id off the taken list"
+ },
+ {
+  "name": "Collectible_Pickup",
+  "kind": "func",
+  "va": "0x141d08b50",
+  "proto": "bool(item*)",
+  "confidence": "likely",
+  "note": "item update that runs the pickup and marks it taken"
+ },
+ {
+  "name": "Collectible_Create",
+  "kind": "func",
+  "va": "0x141d11100",
+  "proto": "u32(mgr*, request*)",
+  "confidence": "proven",
+  "note": "makes a dropped or generated item, returns its id"
+ },
+ {
+  "name": "Collectible_WriteSave",
+  "kind": "func",
+  "va": "0x141d157a0",
+  "proto": "void(_, writer*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Collectible_LoadSave",
+  "kind": "func",
+  "va": "0x141d15e50",
+  "proto": "(...)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSConstructionManager_vt",
+  "kind": "vtable",
+  "va": "0x143286cc8",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSConstructionObject_vt",
+  "kind": "vtable",
+  "va": "0x14328a598",
+  "proto": "",
+  "confidence": "proven",
+  "note": "93 slots"
+ },
+ {
+  "name": "DSConstructionCreationDescriptor_vt",
+  "kind": "vtable",
+  "va": "0x143283bd8",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSConstructionInfo_vt",
+  "kind": "vtable",
+  "va": "0x14328d308",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSRoadRebuilder_vt",
+  "kind": "vtable",
+  "va": "0x143281058",
+  "proto": "",
+  "confidence": "proven",
+  "note": "auto-paver"
+ },
+ {
+  "name": "DSMonorailRebuilder_vt",
+  "kind": "vtable",
+  "va": "0x143280258",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSMiningMachine_vt",
+  "kind": "vtable",
+  "va": "0x143287438",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSZipline_vt",
+  "kind": "vtable",
+  "va": "0x1432824a8",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSLadder_vt",
+  "kind": "vtable",
+  "va": "0x143291740",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSFieldRope_vt",
+  "kind": "vtable",
+  "va": "0x1432860a0",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSChiralBridge_vt",
+  "kind": "vtable",
+  "va": "0x143285978",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSPost_vt",
+  "kind": "vtable",
+  "va": "0x14327f920",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSBridge_vt",
+  "kind": "vtable",
+  "va": "0x1432838e8",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSFastTravelStation_vt",
+  "kind": "vtable",
+  "va": "0x1432816d8",
+  "proto": "",
+  "confidence": "proven",
+  "note": "transponder"
+ },
+ {
+  "name": "OnlineObjectHandler_vt",
+  "kind": "vtable",
+  "va": "0x1432124c8",
+  "proto": "",
+  "confidence": "proven",
+  "note": "interface, 19 slots"
+ },
+ {
+  "name": "ConstructionOnlineHandler_vt",
+  "kind": "vtable",
+  "va": "0x143219160",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "VehicleOnlineHandler_vt",
+  "kind": "vtable",
+  "va": "0x143213fd0",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "SignboardOnlineHandler_vt",
+  "kind": "vtable",
+  "va": "0x143219200",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "TracePointOnlineHandler_vt",
+  "kind": "vtable",
+  "va": "0x143214070",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSNetRoadSyncManager_vt",
+  "kind": "vtable",
+  "va": "0x143213550",
+  "proto": "",
+  "confidence": "proven",
+  "note": "footpaths"
+ },
+ {
+  "name": "DSVehicleManager_vt",
+  "kind": "vtable",
+  "va": "0x1433abb50",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSVehicleContentInfo_vt",
+  "kind": "vtable",
+  "va": "0x1433ab448",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "VehicleEntity_vt",
+  "kind": "vtable",
+  "va": "0x1433adbc8",
+  "proto": "",
+  "confidence": "proven",
+  "note": "59 slots"
+ },
+ {
+  "name": "DSVehicleMotorbike_vt",
+  "kind": "vtable",
+  "va": "0x1433ab6b8",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSVehicleTruck_vt",
+  "kind": "vtable",
+  "va": "0x1433af800",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSVehicleCoffin_vt",
+  "kind": "vtable",
+  "va": "0x1433ae468",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "IVehicleSpawned_vt",
+  "kind": "vtable",
+  "va": "0x1431ec438",
+  "proto": "",
+  "confidence": "proven",
+  "note": "dtor, OnSpawned(this, VehicleEntity*)"
+ },
+ {
+  "name": "PhysicsVehicleDriving_vt",
+  "kind": "vtable",
+  "va": "0x14325dd10",
+  "proto": "",
+  "confidence": "proven",
+  "note": "controller interface, 6 slots"
+ },
+ {
+  "name": "DSPlayerVehicleDriving_vt",
+  "kind": "vtable",
+  "va": "0x14325e2a0",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSNpcVehicleDriving_vt",
+  "kind": "vtable",
+  "va": "0x1433ad028",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSPlayerVehicleDriveState_vt",
+  "kind": "vtable",
+  "va": "0x14325bce8",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSWeatherManager_vt",
+  "kind": "vtable",
+  "va": "0x1433a64d8",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "GameWorldTimeState_vt",
+  "kind": "vtable",
+  "va": "0x1431863b0",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSEarthquake_vt",
+  "kind": "vtable",
+  "va": "0x14339c0d0",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSRoadManager_vt",
+  "kind": "vtable",
+  "va": "0x1433a7008",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSMonorailManager_vt",
+  "kind": "vtable",
+  "va": "0x1433a12c8",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSCollectibleManager_vt",
+  "kind": "vtable",
+  "va": "0x143388c48",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "FireSpreadSimulationSystem_vt",
+  "kind": "vtable",
+  "va": "0x1433f5420",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSConstructionManager_rtti",
+  "kind": "rtti",
+  "va": "0x144372dc0",
+  "proto": "",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DSConstructionObject_rtti",
+  "kind": "rtti",
+  "va": "0x1443761b0",
+  "proto": "",
+  "confidence": "proven",
+  "note": "size 0x420"
+ },
+ {
+  "name": "VehicleEntity_rtti",
+  "kind": "rtti",
+  "va": "0x1444bcb50",
+  "proto": "",
+  "confidence": "proven",
+  "note": "size 0x10e0"
+ },
+ {
+  "name": "DSVehicleMotorbike_rtti",
+  "kind": "rtti",
+  "va": "0x1444bae20",
+  "proto": "",
+  "confidence": "proven",
+  "note": "size 0x13e0"
+ },
+ {
+  "name": "DSVehicleTruck_rtti",
+  "kind": "rtti",
+  "va": "0x1444bdc10",
+  "proto": "",
+  "confidence": "proven",
+  "note": "size 0x14a0"
+ },
+ {
+  "name": "DSVehicleCoffin_rtti",
+  "kind": "rtti",
+  "va": "0x1444bcff0",
+  "proto": "",
+  "confidence": "proven",
+  "note": "size 0x1280"
+ },
+ {
+  "name": "DSWeatherManager_rtti",
+  "kind": "rtti",
+  "va": "0x1444b7110",
+  "proto": "",
+  "confidence": "proven",
+  "note": "size 0x76e0"
+ },
+ {
+  "name": "GameWorldTimeState_rtti",
+  "kind": "rtti",
+  "va": "0x1442727c0",
+  "proto": "",
+  "confidence": "proven",
+  "note": "size 0x90"
+ },
+ {
+  "name": "Weather_RegionAt",
+  "kind": "func",
+  "va": "0x141efa0f0",
+  "proto": "int(mgr*, double pos[3])",
+  "confidence": "proven",
+  "note": "region index 0..63 of a position, 0 without a region map"
+ },
+ {
+  "name": "Construction_DescriptorFromRecord",
+  "kind": "func",
+  "va": "0x14125dfe0",
+  "proto": "desc*(mgr* unused, u8 record[400])",
+  "confidence": "proven",
+  "note": "what loading a save does per structure: every category, sets +0x9e = 1 (no online checks). Record: see world.md 3.2"
+ },
+ {
+  "name": "Construction_FreeUserArray",
+  "kind": "func",
+  "va": "0x140afb7e0",
+  "proto": "void(Array<u32 user>*)",
+  "confidence": "proven",
+  "note": "frees the user list that vt+0x118 (write record) fills"
+ },
+ {
+  "name": "ConstructionObject_RemoveInternal",
+  "kind": "func",
+  "va": "0x14127ee70",
+  "proto": "void(obj*, u8 reason, u8, u8)",
+  "confidence": "proven",
+  "note": "the one place where every removal ends, animated or not; the 4th argument is garbage in the animated case"
+ },
+ {
+  "name": "ConstructionObject_MarkMaterials",
+  "kind": "func",
+  "va": "0x1412893c0",
+  "proto": "void(obj*)",
+  "confidence": "proven",
+  "note": "sets +0x3cb under the lock: the next update works out the level"
+ },
+ {
+  "name": "Vehicle_RequestTeleport",
+  "kind": "func",
+  "va": "0x141f6c540",
+  "proto": "void(VehicleEntity*, WorldTransform*, u32 flags, i16 area or -1)",
+  "confidence": "proven",
+  "note": "what the game itself uses to move a vehicle (27 callers): done in the vehicle's next update, at once when it is not loaded"
+ },
+ {
+  "name": "PhysicsBody_SetTransform",
+  "kind": "func",
+  "va": "0x14243bf40",
+  "proto": "void(body*, WorldTransform*, vec4* velocity, vec4* angular velocity)",
+  "confidence": "proven",
+  "note": "body of a vehicle = +0x348; takes the physics lock itself and wakes the body"
+ },
+ {
+  "name": "Crater_Add",
+  "kind": "func",
+  "va": "0x141ebc460",
+  "proto": "void(void* unused, const double pos[3], float radius, float delay, u32 unused, const Guid* locator, u32 kind)",
+  "confidence": "likely",
+  "note": "appends to the new ones, with the area and time of now and an angle by chance. Kind: 0 = 27 days, 1 = one, 2 = four. One caller, 0x1418df6a0. Does no harm to anybody"
+ },
+ {
+  "name": "Crater_FromLocator",
+  "kind": "func",
+  "va": "0x1418df6a0",
+  "proto": "void(DSCatcherCraterLocator*)",
+  "confidence": "likely",
+  "note": "what a voidout calls: +0x10 GUID, +0x20 position, +0x61 kind, +0x64 radius; 8.1 s of delay; remembers the locator for the way back of who died"
+ },
+ {
+  "name": "Crater_Remove",
+  "kind": "func",
+  "va": "0x1418dfda0",
+  "proto": "void(const Guid* locator)",
+  "confidence": "likely",
+  "note": "the script's way (DSCatcherCraterLocator_sRemoveCrater): sets flag 2, the next update takes it away"
+ },
+ {
+  "name": "Crater_Update",
+  "kind": "func",
+  "va": "0x141ebcfb0",
+  "proto": "void(DSEnvironmentManager*, float dt)",
+  "confidence": "likely",
+  "note": "every frame: takes the new ones over, counts the delay down, or sets it to 0 for all when the byte +0x1245d is set (0x1413c88d0, back from the Seam after a voidout), opens, puts the hole in and takes it out with its cell, drops the old"
+ },
+ {
+  "name": "CraterLocatorCount",
+  "kind": "global",
+  "va": "0x14a1d3870",
+  "proto": "i32",
+  "confidence": "likely",
+  "note": "the loaded DSCatcherCraterLocators"
+ },
+ {
+  "name": "CraterLocators",
+  "kind": "global",
+  "va": "0x14a1d3878",
+  "proto": "DSCatcherCraterLocator**",
+  "confidence": "likely",
+  "note": ""
+ },
+ {
+  "name": "FastTravel_Request",
+  "kind": "func",
+  "va": "0x1413afe10",
+  "proto": "void(u32 fromConstructionId, u32 toConstructionId, u8 wait, u8 hotspring)",
+  "confidence": "likely",
+  "note": "Script node DSFastTravel: queues mission state 9 (DSFastTravelState). `from` has to exist. docs/re/world.md 12"
+ }
+]

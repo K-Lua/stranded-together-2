@@ -1,0 +1,535 @@
+[
+ {
+  "name": "BaggageManagerPtr",
+  "kind": "global",
+  "va": "0x14623ea48",
+  "proto": "DSBaggageManager*",
+  "confidence": "proven",
+  "note": "null until the world exists; check +0x10 and +0x3664b"
+ },
+ {
+  "name": "DeliveryOwnerPtr",
+  "kind": "global",
+  "va": "0x14623eb48",
+  "proto": "void*",
+  "confidence": "proven",
+  "note": "delivery work context at +8"
+ },
+ {
+  "name": "MissionSystemPtr",
+  "kind": "global",
+  "va": "0x14623eb30",
+  "proto": "DSMissionSystem*",
+  "confidence": "likely",
+  "note": "+0x10 implementation with mission arrays"
+ },
+ {
+  "name": "PostRegistryPtr",
+  "kind": "global",
+  "va": "0x14623ead8",
+  "proto": "void*",
+  "confidence": "likely",
+  "note": "posts and terminals by index"
+ },
+ {
+  "name": "LostBaggageGeneratorPtr",
+  "kind": "global",
+  "va": "0x1463c0060",
+  "proto": "DSGenericLostBaggageGeneratorSystem*",
+  "confidence": "proven",
+  "note": "lost cargo generator singleton"
+ },
+ {
+  "name": "BaggageFilterAll",
+  "kind": "global",
+  "va": "0x14a1d3730",
+  "proto": "void*",
+  "confidence": "proven",
+  "note": "empty filter for CarrierCollect"
+ },
+ {
+  "name": "BaggageManagerRtti",
+  "kind": "rtti",
+  "va": "0x14436cc00",
+  "proto": "",
+  "confidence": "proven",
+  "note": "size 0x36ce0"
+ },
+ {
+  "name": "BaggageRtti",
+  "kind": "rtti",
+  "va": "0x14436d970",
+  "proto": "",
+  "confidence": "proven",
+  "note": "size 0x160"
+ },
+ {
+  "name": "BaggageListItemRtti",
+  "kind": "rtti",
+  "va": "0x144334010",
+  "proto": "",
+  "confidence": "proven",
+  "note": "size 0x88"
+ },
+ {
+  "name": "BaggageCarrierComponentRtti",
+  "kind": "rtti",
+  "va": "0x14436e080",
+  "proto": "",
+  "confidence": "proven",
+  "note": "size 0x1b0"
+ },
+ {
+  "name": "BaggageManagerVtable",
+  "kind": "vtable",
+  "va": "0x14327ca78",
+  "proto": "",
+  "confidence": "proven",
+  "note": "object +0"
+ },
+ {
+  "name": "BaggageVtable",
+  "kind": "vtable",
+  "va": "0x14327da68",
+  "proto": "",
+  "confidence": "proven",
+  "note": "DSBaggage"
+ },
+ {
+  "name": "BaggageManagerUpdatePre",
+  "kind": "func",
+  "va": "0x1411c7cc0",
+  "proto": "void(void*, float dt)",
+  "confidence": "proven",
+  "note": "creates, deletes, request queue; apply remote state just before"
+ },
+ {
+  "name": "BaggageManagerUpdatePost",
+  "kind": "func",
+  "va": "0x1411c7fa0",
+  "proto": "void(void*, float dt)",
+  "confidence": "proven",
+  "note": "observe after the original"
+ },
+ {
+  "name": "BaggageJobPre",
+  "kind": "code",
+  "va": "0x1411c55b0",
+  "proto": "void(JobArgs*)",
+  "confidence": "proven",
+  "note": "job DSGMPreU_DSBaggageManager"
+ },
+ {
+  "name": "BaggageJobPost",
+  "kind": "code",
+  "va": "0x1411c55e0",
+  "proto": "void(JobArgs*)",
+  "confidence": "proven",
+  "note": "job DSGMPostU_DSBaggageManager"
+ },
+ {
+  "name": "FindBaggageById",
+  "kind": "func",
+  "va": "0x1411d6d10",
+  "proto": "DSBaggage*(mgr, u64* id)",
+  "confidence": "proven",
+  "note": "takes the main lock shared"
+ },
+ {
+  "name": "FindCarrierById",
+  "kind": "func",
+  "va": "0x1411dca50",
+  "proto": "Carrier*(mgr, u64* id)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "GetGlobalCarrierByType",
+  "kind": "func",
+  "va": "0x1411dd450",
+  "proto": "Carrier*(mgr, u8 type)",
+  "confidence": "proven",
+  "note": "types 16, 17, 18, 26"
+ },
+ {
+  "name": "CarrierFindSlot",
+  "kind": "func",
+  "va": "0x141198fd0",
+  "proto": "Slot*(Carrier*, u8 slotType)",
+  "confidence": "proven",
+  "note": "searches child carriers too"
+ },
+ {
+  "name": "CarrierCollect",
+  "kind": "func",
+  "va": "0x141198ae0",
+  "proto": "void(Carrier*, List*, Filter*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "CollectPlayerBaggage",
+  "kind": "func",
+  "va": "0x1411d7530",
+  "proto": "void(mgr, List*)",
+  "confidence": "proven",
+  "note": "player carrier plus +0x242a0; used by the delivery"
+ },
+ {
+  "name": "AcquireBaggageList",
+  "kind": "func",
+  "va": "0x141238a90",
+  "proto": "void(Holder*)",
+  "confidence": "proven",
+  "note": "scratch list, count at +0x12000"
+ },
+ {
+  "name": "ReleaseBaggageList",
+  "kind": "func",
+  "va": "0x141238c60",
+  "proto": "void(Holder*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "RequestCreateBaggage",
+  "kind": "func",
+  "va": "0x1411c5c00",
+  "proto": "u64*(mgr, u64* outId, CreateParams*)",
+  "confidence": "proven",
+  "note": "created at the next UpdatePre"
+ },
+ {
+  "name": "CreateParamsCtor",
+  "kind": "func",
+  "va": "0x140abd190",
+  "proto": "void(CreateParams*)",
+  "confidence": "proven",
+  "note": "size 0xf0"
+ },
+ {
+  "name": "DeleteBaggage",
+  "kind": "func",
+  "va": "0x1411c6030",
+  "proto": "void(mgr, DSBaggage*)",
+  "confidence": "proven",
+  "note": "queued; remove from its slot first"
+ },
+ {
+  "name": "DeleteBaggageById",
+  "kind": "func",
+  "va": "0x1411c6260",
+  "proto": "void(mgr, u64* id)",
+  "confidence": "proven",
+  "note": "also cancels pending creates"
+ },
+ {
+  "name": "CarrierAddBaggage",
+  "kind": "func",
+  "va": "0x141198610",
+  "proto": "bool(Carrier*, DSBaggage*, u8 slotType)",
+  "confidence": "proven",
+  "note": "piece must not be in a slot"
+ },
+ {
+  "name": "SlotAddBaggageList",
+  "kind": "func",
+  "va": "0x141191e30",
+  "proto": "bool(Slot*, List*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "SlotRemoveBaggage",
+  "kind": "func",
+  "va": "0x141191db0",
+  "proto": "void(Slot*, DSBaggage*, bool, bool)",
+  "confidence": "proven",
+  "note": "call with 1, 0"
+ },
+ {
+  "name": "SlotMoveBaggageHere",
+  "kind": "func",
+  "va": "0x141193f30",
+  "proto": "bool(Slot*, DSBaggage*, bool)",
+  "confidence": "likely",
+  "note": "remove and add"
+ },
+ {
+  "name": "SlotMoveListHere",
+  "kind": "func",
+  "va": "0x141193fa0",
+  "proto": "bool(Slot*, List*, bool)",
+  "confidence": "likely",
+  "note": ""
+ },
+ {
+  "name": "SetBaggageTransform",
+  "kind": "func",
+  "va": "0x141231fc0",
+  "proto": "void(DSBaggage*, WorldTransform*, bool notify, bool immediate)",
+  "confidence": "proven",
+  "note": "notify moves the entity"
+ },
+ {
+  "name": "SetBaggageState",
+  "kind": "func",
+  "va": "0x14122e640",
+  "proto": "void(DSBaggage*, u8)",
+  "confidence": "proven",
+  "note": "1 loose, 2 slot, 3 deleted"
+ },
+ {
+  "name": "SetMoveProhibited",
+  "kind": "func",
+  "va": "0x140beea00",
+  "proto": "void(DSBaggage*, int on)",
+  "confidence": "proven",
+  "note": "e8 bit27; suppression lever"
+ },
+ {
+  "name": "SetMoveForced",
+  "kind": "func",
+  "va": "0x140fddd70",
+  "proto": "void(DSBaggage*, int on)",
+  "confidence": "proven",
+  "note": "e8 bit28"
+ },
+ {
+  "name": "IsBaggageMovable",
+  "kind": "func",
+  "va": "0x1412389f0",
+  "proto": "bool(DSBaggage*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "CanMoveList",
+  "kind": "func",
+  "va": "0x1412372c0",
+  "proto": "u8(List*, Slot*, List* ignore)",
+  "confidence": "proven",
+  "note": "0 ok, else reason"
+ },
+ {
+  "name": "CanMoveOne",
+  "kind": "func",
+  "va": "0x1412384f0",
+  "proto": "u8(DSBaggage*, Slot*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "PassesQueryFilter",
+  "kind": "func",
+  "va": "0x1411d9eb0",
+  "proto": "bool(mgr, DSBaggage*, u32 flags)",
+  "confidence": "proven",
+  "note": "skips prohibited pieces unless bit25"
+ },
+ {
+  "name": "ApplyBaggageDamage",
+  "kind": "func",
+  "va": "0x1412333f0",
+  "proto": "void(DSBaggage*, DamageInfo*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "GetBaggageWeight",
+  "kind": "func",
+  "va": "0x14122ea30",
+  "proto": "float(DSBaggage*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "CreateBaggageEntity",
+  "kind": "func",
+  "va": "0x141236ca0",
+  "proto": "void(DSBaggage*)",
+  "confidence": "proven",
+  "note": "spawns the world entity"
+ },
+ {
+  "name": "CreateBaggageClone",
+  "kind": "func",
+  "va": "0x1411d8ad0",
+  "proto": "DSBaggage*(mgr, DSBaggage* src, WorldTransform*, bool noEntity)",
+  "confidence": "proven",
+  "note": "view-only copy; check mgr+0x24230 > 0"
+ },
+ {
+  "name": "DestroyBaggageClone",
+  "kind": "func",
+  "va": "0x1411d8be0",
+  "proto": "void(mgr, DSBaggage* clone)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "MoveToWarehouseReserved",
+  "kind": "func",
+  "va": "0x1411c7570",
+  "proto": "void(mgr, DSBaggage*)",
+  "confidence": "proven",
+  "note": "moves the piece to Warehouse slot 0x39 Reserved (the game's own parking)"
+ },
+ {
+  "name": "ManagerLockExclusive",
+  "kind": "func",
+  "va": "0x1411e9b80",
+  "proto": "void(Guard*, SRWLOCK*)",
+  "confidence": "proven",
+  "note": "recursive inside the update"
+ },
+ {
+  "name": "ManagerLockShared",
+  "kind": "func",
+  "va": "0x1411e9c70",
+  "proto": "void(Guard*, SRWLOCK*)",
+  "confidence": "proven",
+  "note": "recursive inside the update"
+ },
+ {
+  "name": "SaveBaggage",
+  "kind": "func",
+  "va": "0x1411e0b10",
+  "proto": "void(mgr, stream)",
+  "confidence": "proven",
+  "note": "clear mod flags before"
+ },
+ {
+  "name": "LoadBaggage",
+  "kind": "func",
+  "va": "0x1411e1850",
+  "proto": "void(mgr, stream)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "CreateAndRegisterCarrier",
+  "kind": "func",
+  "va": "0x141198460",
+  "proto": "Carrier*(u8 type, u32* identifier, u32* parent, ...)",
+  "confidence": "proven",
+  "note": "8 arguments; see 0x14123bad0"
+ },
+ {
+  "name": "CarrierComponentAdded",
+  "kind": "func",
+  "va": "0x14123bad0",
+  "proto": "void(DSBaggageCarrierComponent*, void*)",
+  "confidence": "proven",
+  "note": "creates the component's carrier"
+ },
+ {
+  "name": "BuildDeliveryContext",
+  "kind": "func",
+  "va": "0x1413d45a0",
+  "proto": "void(void*, int postIndex, Context*, Flags*, ...)",
+  "confidence": "proven",
+  "note": "collects cargo and matches orders"
+ },
+ {
+  "name": "ClearDeliveryContext",
+  "kind": "func",
+  "va": "0x1413d4250",
+  "proto": "void(Context*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "DeliverBaggage",
+  "kind": "func",
+  "va": "0x1413d51d0",
+  "proto": "void(Context*)",
+  "confidence": "proven",
+  "note": "the real delivery at a terminal"
+ },
+ {
+  "name": "PutBaggageInDeliveryPointExecute",
+  "kind": "func",
+  "va": "0x1413da9e0",
+  "proto": "void(DSGameMenuCommand*)",
+  "confidence": "proven",
+  "note": "menu command slot 7"
+ },
+ {
+  "name": "LostGeneratorUpdate",
+  "kind": "func",
+  "va": "0x141df10c0",
+  "proto": "void(DSGenericLostBaggageGeneratorSystem*)",
+  "confidence": "proven",
+  "note": "skip on guests"
+ },
+ {
+  "name": "LostGeneratorOnDelivered",
+  "kind": "func",
+  "va": "0x141df7a10",
+  "proto": "void(gen, DSBaggage*, bool move)",
+  "confidence": "proven",
+  "note": "moves or deletes a generated piece"
+ },
+ {
+  "name": "IsGeneratedLostBaggage",
+  "kind": "func",
+  "va": "0x141dfa740",
+  "proto": "bool(u64* id)",
+  "confidence": "likely",
+  "note": ""
+ },
+ {
+  "name": "ExportCreateAndAddBaggageToPlayer",
+  "kind": "func",
+  "va": "0x1412046c0",
+  "proto": "void(u32 nameCode, u8 slotType)",
+  "confidence": "proven",
+  "note": "queued, any thread"
+ },
+ {
+  "name": "ExportDeleteBaggage",
+  "kind": "func",
+  "va": "0x1412046b0",
+  "proto": "void(u64 id)",
+  "confidence": "proven",
+  "note": "queued, any thread"
+ },
+ {
+  "name": "ExportBreakBaggage",
+  "kind": "func",
+  "va": "0x1412046a0",
+  "proto": "void(u64 id, bool, bool hasDir, vec*)",
+  "confidence": "proven",
+  "note": "queued, any thread"
+ },
+ {
+  "name": "ExportGetAllBaggages",
+  "kind": "func",
+  "va": "0x141204750",
+  "proto": "void(u64 carrierId, Array<u64>*, bool)",
+  "confidence": "proven",
+  "note": "0 = player"
+ },
+ {
+  "name": "IsAreaChanging",
+  "kind": "func",
+  "va": "0x1411ca860",
+  "proto": "bool(mgr)",
+  "confidence": "proven",
+  "note": "creates fail while true; hold remote state"
+ },
+ {
+  "name": "IsBaggageUpdatePaused",
+  "kind": "func",
+  "va": "0x1411c7bf0",
+  "proto": "bool()",
+  "confidence": "likely",
+  "note": "UpdatePost does nothing while true"
+ },
+  {"name": "BuildSavedBaggage", "kind": "func", "va": "0x141184650", "proto": "void(SavedBaggage* out, DSBaggage*)", "confidence": "proven", "note": "called per record by SaveBaggage only; out is 0x1d0 bytes, layout in cargo.md section 14"},
+  {"name": "SetBaggageArea", "kind": "func", "va": "0x14122fe80", "proto": "void(DSBaggage*, i16 area)", "confidence": "proven", "note": "adds or drops the entity as the area is the current one or not"},
+  {"name": "MakePendingBaggages", "kind": "func", "va": "0x1411c8180", "proto": "void(mgr, float dt)", "confidence": "proven", "note": "makes the pieces of the pending list +0x12168; called by UpdatePre only, under the main lock. Does not look whether the model is there, nor whether the carrier (item +0x60) still exists"},
+  {"name": "FindBaggageListItem", "kind": "func", "va": "0x140b6f010", "proto": "DSGameBaggageListItem*(unused, u32 name)", "confidence": "proven", "note": "0: no such kind"},
+  {"name": "PushPendingBaggage", "kind": "func", "va": "0x140ad7110", "proto": "void(Array*, CreateParams*)", "confidence": "proven", "note": "appends a copy to mgr+0x12168"}
+]
