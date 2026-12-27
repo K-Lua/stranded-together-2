@@ -4,7 +4,12 @@
 <h1 align="center">Stranded Together 2</h1>
 <p align="center">
   <b>Online co-op for DEATH STRANDING 2: ON THE BEACH</b><br>
-  Windows · Steam · <a href="https://github.com/TrollTaylor/stranded-together-2/releases">Download</a> · <a href="https://github.com/TrollTaylor/stranded-together-2/issues">Known problems</a>
+  Windows · Steam · <a href="https://github.com/TrollTaylor/stranded-together-2/releases">Download</a> · <a href="https://github.com/TrollTaylor/stranded-together-2/issues">Known problems</a><br>
+  Playing the first game? <a href="https://github.com/TrollTaylor/stranded-together">Stranded Together</a> is the mod for DEATH STRANDING DIRECTOR'S CUT
+</p>
+<p align="center">
+  <a href="https://discord.gg/BSqjfUMKVg"><img src="https://cdn.simpleicons.org/discord" alt="Discord" width="32" height="32"></a>
+  <a href="https://discord.gg/BSqjfUMKVg">Join the Discord Server</a>
 </p>
 <p align="center">
   <img src="docs/images/two-players.jpg" alt="Two players facing each other in the open world, the friend's name above his head" width="800">
