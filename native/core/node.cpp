@@ -242,7 +242,9 @@ void Node::OnReject(Addr from, const u8* data, std::size_t size, u64 now_ms) {
     if (std::memcmp(ng, ng_, 16) != 0 || state_ == State::up) return;
     // With another secret the host cannot prove itself; believed for showing only: asking goes on, slower.
     if (!MacOk(data, size, psk_) && why != RejectReason::bad_code) return;
-    if (reject_ != why) log_(std::string("the host refused: ") + RejectName(why) + " (his version " + r.Str(40) + ")");
+    const std::string build = r.Str(40);
+    if (reject_ != why) log_(std::string("the host refused: ") + RejectName(why) + " (his version " + build + ")");
+    host_build_ = why == RejectReason::version ? build : "";
     reject_ = why;
     reject_at_ms_ = now_ms;
     state_ = State::rejected;

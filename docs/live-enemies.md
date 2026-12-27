@@ -12,7 +12,7 @@ What it covers:
 Not covered:
 - Animals, chiral creatures, support hunters, rescued NPCs and Magellan stay each game's own.
 - Copies get no pose or animation stream, so they slide.
-- Bullets and muzzle effects are not mirrored.
+- Shots, muzzle flashes, grenades and rockets are shared since 0.3.0 ([shots](re/shots.md), [throws](re/throws.md)). Seen in two real games, both ways: bandits' pistols, machine guns, shotguns, grenades and spears, and the rockets of their vehicle. Not yet seen: ghost mechs' weapons.
 
 ## Design
 

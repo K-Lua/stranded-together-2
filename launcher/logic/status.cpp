@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "json.hpp"
+#include "update_rules.hpp"
 
 namespace st2 {
 namespace {
@@ -30,10 +31,11 @@ std::string Capital(std::string s) {
 }
 std::string Count(int n, const char* one, const char* many) { return std::to_string(n) + ' ' + (n == 1 ? one : many); }
 
-Problem WhyRejected(const std::string& reason) {
+Problem WhyRejected(const std::string& reason, const std::string& host_version) {
     const auto has = [&](const char* w) { return reason.find(w) != reason.npos; };
     if (has("join code")) return {Tone::bad, "The join code is not the current one", "Ask the host for the code again, quit the game, then join with the new code."};
-    if (has("version")) return {Tone::bad, "You and the host have different versions of the mod", "Both need the same version of Stranded Together 2. Update the older one."};
+    if (has("version")) return {Tone::bad, "You and the host have different versions of the mod", host_version.empty() ? "Both need the same version of Stranded Together 2. Update the older one."
+                                                                   : "The host has version " + host_version + ". Quit the game: this page then says what to do."};
     if (has("full")) return {Tone::bad, "The session is full", "The host can allow more players on the Host page, then start again."};
     if (has("removed")) return {Tone::bad, "The host removed you from the session", "Talk to the host if you think this was a mistake."};
     if (has("closed")) return {Tone::bad, "The host has closed the session", "Wait until the host plays again. The code stays the same, so you can join again with it."};
@@ -44,7 +46,7 @@ Problem WhyFailed(const std::string& reason) {
     const auto has = [&](const char* w) { return reason.find(w) != reason.npos; };
     if (has("UDP port")) return {Tone::bad, "Another program uses the network port", "Quit the game, choose another port on the Settings page, start again, and send your friends the new join code."};
     if (has("secret") || has("address") || has("Steam ID")) return {Tone::bad, "The settings for this session are damaged", "Quit the game and start it again from the Host or the Join page: that writes them anew."};
-    return {Tone::bad, reason.empty() ? "The mod could not start the session" : Capital(reason), "Look for a newer version of the mod. If there is none, make a problem report on the Settings page."};
+    return {Tone::bad, reason.empty() ? "The mod could not start the session" : Capital(reason), "A newer version of the mod may help. If there is none, make a problem report on the Settings page.", true};
 }
 
 PlayerRow ReadPlayer(const Json& p) {
@@ -143,7 +145,9 @@ LiveView ReadStatus(std::string_view text, const std::string& own_name, std::int
         v.tone = Tone::bad;
         v.title = "You could not join";
         v.text = "Quit the game before you try again.";
-        v.problems.push_back(WhyRejected(reason));
+        v.host_version = j["host_version"].Str();
+        if (!ValidVersion(v.host_version)) v.host_version.clear();
+        v.problems.push_back(WhyRejected(reason, v.host_version));
     } else if (v.state == "failed") {
         v.tone = Tone::bad;
         v.title = "Playing together does not work right now";
@@ -167,7 +171,7 @@ LiveView ReadStatus(std::string_view text, const std::string& own_name, std::int
         const bool failed = state == "failed";
         v.problems.push_back({failed ? Tone::bad : Tone::warn,
             (failed ? "Not shared in this session: " : "Only partly shared in this session: ") + Words(name),
-            (note.empty() ? "" : Capital(note) + ". ") + "Everything else goes on. If your game was just updated, look for a newer version of the mod."});
+            (note.empty() ? "" : Capital(note) + ". ") + "Everything else goes on. If your game was just updated, a newer version of the mod may help.", true});
     }
     // The mod's own words: only the last one, and only while it is fresh.
     if (const auto& errors = j["errors"].items; !errors.empty() && now - errors.back()["t"].Num() < 5 * 60000)

@@ -1,7 +1,7 @@
 # The launcher
 
 `StrandedTogether2.exe` checks the files, makes and checks join codes, copies the host's saves, writes the settings and starts the game. Win32,
-Direct3D 11, Dear ImGui. It never writes a save of the player and never writes, moves or deletes a program file. The contract with the mod is in
+Direct3D 11, Dear ImGui. It never writes a save of the player, and the only program files it ever replaces are the mod's own, in an update that the player asked for. The contract with the mod is in
 [architecture.md](architecture.md).
 
 ## For players
@@ -13,8 +13,10 @@ The zip's root is the game's folder: extract it there, so that `StrandedTogether
 - **Join**: paste the code (a code that is already in the clipboard is filled in when you switch to the launcher), press *Join the game*. The game waits in its
   main menu until the host's world is there and loads it by itself; your own saves are never opened or changed. Your key bindings and options come along.
 - **Session**: while the game runs: who is there, ping, who still lacks something of the world, and what to do about problems.
-- **Settings**: your name, LAN mode, a problem report, the switch for debug mode.
+- **Settings**: your name, LAN mode, looking for new versions, a problem report, the switch for debug mode.
 - **Debug** (only while the switch is on): the test with two windows, a start without friends, the logs, the folders.
+
+When there is a new version, a card on the Host and Join page says so. *Update* loads it, puts it in place and starts the launcher again.
 
 A normal start from Steam is always the untouched game. To take the mod out, delete the three.
 
@@ -43,6 +45,7 @@ newest, and when a file of a session is damaged, of another version or held by a
 - `backups\<date time>\`: copies of the host's saves.
 - `local\host`, `local\guest`: the instance folders of the test with two windows.
 - `reports\`: problem reports.
+- `update\`: only during an update. `update.log`: what the updates did, at most 64 KB, without paths.
 
 0.1.0 kept its files in `%LOCALAPPDATA%\StrandedTogether2`. When there is no `launcher.ini` yet, `launcher.ini`, `st2.ini` and `saves\` are copied from there once; the old ones stay.
 
@@ -63,18 +66,51 @@ guest changes while playing stays until he changes the real ones.
 in a folder he picked; it goes on from test to test until *Reset the copies*. The guest's game starts 8 seconds after the host's. *Close both games* ends the two
 processes that were started, by their handles. After the launcher itself was closed it no longer has them: then the games have to be closed by hand.
 
-**Problem report**: `about.txt`, `st2.ini`, `status.json`, `st2.log`, `st2.prev.log` (the last 4 MB of each) and the text files of `crash\`; with debug mode on also those of the two test
+**Problem report**: `about.txt`, `st2.ini`, `status.json`, `update.log`, `st2.log`, `st2.prev.log` (the last 4 MB of each) and the text files of `crash\`; with debug mode on also those of the two test
 games. Removed: secret, token, join codes, account numbers but for four digits, the Windows user name in paths. Never in it: saves and their copies, `launcher.ini`, and the crash dumps
 (`.dmp`), because the secret can be in the memory they show.
+
+## Updates
+
+**Looking.** Once per start, when the setting is on (`update_check` in `launcher.ini`, on by default), or by *Look now*: one GET of
+`https://api.github.com/repos/TrollTaylor/stranded-together-2/releases?per_page=20`. The user agent is `StrandedTogether2`; no version, no cookie and nothing about the player is sent.
+GitHub sees the address of the PC, as with any page. A look that fails says so only in the settings.
+
+A release counts only when it is no draft and no pre-release (both have to be said), its tag is exactly `v<x.y.z>`, it has exactly one `StrandedTogether2-<version>.zip`, completely
+uploaded, at the address we expect, and GitHub gives its SHA-256. When none counts, or the newest does not, the page is offered instead of saying "you have the latest version".
+The checksum protects against a damaged download, not against somebody who can publish in the account.
+
+**Everybody needs the same version** (the mod compares it exactly), so the offer says: update together. A code from a newer host offers exactly the host's version; so does the Session page after
+a host refused, with `host_version` from `status.json`. A code from an older version is only a warning, because its secret stays good when the host updates. There is no way back to an
+older version but the page.
+
+**Installing**, only after a press:
+
+1. The zip is loaded into memory. Size, checksum and contents are checked: the two programs and `stranded_together_2/<name>.txt`, nothing else.
+2. The files are written to `update\new`, read again, and both programs have to be x64 and carry our names and the right version. What an earlier update left has to be gone first.
+3. The window lets it go on when no dialog is open and no game runs. From then on it cannot be closed; that takes seconds.
+4. `update\journal.ini` is written. Then file by file the present one moves to `update\old` and the new one into place: texts, `winhttp.dll`, the launcher last. Before each program it looks for
+   the game again, because Steam can start it for an invitation.
+5. The new launcher is started with `--updated <16 hex digits>`. When it has checked its `winhttp.dll` and has a window and Direct3D, it sets the event `Local\st2-launcher-updated-<hex>`. The old one
+   saves its settings and ends; the new one takes over and deletes `old`.
+
+If a step fails, or there is no sign within 60 seconds, everything goes back in the opposite order. If the PC stops in the middle, the next start decides by the journal: when it is the new launcher
+all is in place, when it is the old one everything goes back. If a file cannot go back because something holds it, the launcher says so and goes on trying as long as it is open; the game cannot be started until then. Journal and `old` stay,
+so after it was closed the next start tries again. When the old launcher can be read but not moved, a copy of it goes back, so that there is always one. In between the last two
+moves there is no `StrandedTogether2.exe` for a moment; after a power cut just then it is in `update\old`.
+
+**Fixed from the first release with it**, because launchers that are out there rely on it: the repository, the form of the tag, the name of the zip, what is in it, the version information of both
+programs, `--updated`, the name of the event, and the journal. `tools/package.sh` lets the launcher's own check look at every finished zip.
 
 ## Code
 
 `logic/` has everything but the window and is tested on made-up folders: `ini`, `json`, `steam` (Valve's files, starting the game), `modfile` (whose `winhttp.dll`), `backup`, `session`
-(settings, codes, st2.ini), `localtest`, `status` (status.json to plain words), `report`, `system` (Windows calls), `launcher` (puts it together). `ui/`: `theme` (look and widgets), `app`
+(settings, codes, st2.ini), `localtest`, `status` (status.json to plain words), `report`, `zip`, `http` (one GET over WinHTTP), `update_rules` (which release counts), `update` (the files, the change to the new
+program, the work beside the window), `system` (Windows calls), `launcher` (puts it together). `ui/`: `theme` (look and widgets), `app`
 (the pages), `graphics` (Direct3D), `main` (the window).
 
 A `winhttp.dll` lies beside the launcher and must never be loaded into it: static imports come from System32 only (`/DEPENDENTLOADFLAG:0x800`), and so does everything later
-(`SetDefaultDllDirectories`).
+(`SetDefaultDllDirectories`). The updater needs Windows' own `winhttp.dll`: `http` loads it by hand from System32 and checks where it came from.
 
 The player's program has nothing in it that he does not use. What tests need is in `launcher_tool.exe` (`tests/tool.cpp`):
 
@@ -83,14 +119,20 @@ launcher_tool.exe --write-ini <dir> --role host|guest [--code <join code>] [--ud
                   [--name <name>] [--model <character>] [--players <2..16>] [--start menu|continue|slot:<type>:<n>|session:<n>]
 launcher_tool.exe --screenshot page.png --page host|join|session|settings|debug [--mock <state>] [--scale 1.5] [--size 960x700]
 launcher_tool.exe --screenshot <folder> [--scale 1.5]
+launcher_tool.exe --check-update <zip> <version>
+launcher_tool.exe --live-feed <version> [<saved answer>]
 ```
 The first writes `<dir>\st2.ini` as a player would get it, and for a host prints the join code; the same folder keeps its code. Exit code 0, 1 (cannot write), 2 (wrong arguments,
 nothing written). **A host's ini has `redirect=0`, like a player's: a test run has to set `redirect=1` itself before it starts a game.** The others draw pages offscreen with made-up data; a
-wrong `--mock` prints the names. The last draws all states and fails when a text did not fit or the layout is wrong.
+wrong `--mock` prints the names. With a folder all states are drawn, and it fails when a text did not fit or the layout is wrong.
+`--check-update` looks at a finished zip as the updater does; `--live-feed` asks GitHub once, or reads a saved answer, and says what a launcher of that version would offer.
 
 ```
 cmake -S launcher -B build-launcher -G "Visual Studio 17 2022" -A x64
 cmake --build build-launcher --config Release
 ctest --test-dir build-launcher -C Release -j 12
 ```
+The tests of the updater use a server on 127.0.0.1 and made-up folders, never the network. `launcher_update_files` stops the program after every single step, there and back, and starts again.
+`launcher_update_end_to_end` lets two real launchers (`launcher_feedtest`, `launcher_feedtest_next`: the same program with another feed) replace each other on a desktop that nobody sees.
+
 `tools/launcherrun.sh` is the hidden run with two real games: both with the ini the launcher writes, the guest's started by the launcher's own code.

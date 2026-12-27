@@ -59,6 +59,7 @@ bind::Var<u8> TVariationComponent{"gear", "RTTI_ArtPartsVariationComponent"};
 bind::Var<u8> TModel{"gear", "RTTI_SkinnedModelResource"};
 bind::Var<u8> TParts{"gear", "RTTI_ArtPartsDataResource"};
 bind::Var<u8> TVariation{"gear", "RTTI_ArtPartsVariationResource"};
+bind::Var<u8> TEffects{"gear", "RTTI_ArtPartsEffectContainerResource"};
 bind::Var<u8> TStencil{"gear", "RTTI_StencilBufferComponentResource"};
 bind::Var<u8> TAnimation{"gear", "RTTI_ExternalAnimationComponentResource"};
 
@@ -532,6 +533,14 @@ public:
         BodyParts b = BodyOf(g_world.entity);
         b.known &= ~kExoskeletonParts;                   // that is his own, and stays in sight
         ShowBody(body, b);
+    }
+    unsigned PieceOf(const Guid& own) const {
+        for (unsigned f = 1; own && f < kFirstCargo; ++f) if (slots_[f].entity == own) return f;
+        return 0;
+    }
+    u8* Worn(PlayerId id, unsigned piece) const {
+        const auto it = dressed_.find(id);
+        return it != dressed_.end() && piece && piece < kFields && it->second.hung[piece].Alive() ? it->second.hung[piece].entity : nullptr;
     }
     float TopOf(PlayerId id) const { const auto it = dressed_.find(id); return it == dressed_.end() ? 0 : it->second.top; }
 
@@ -1097,7 +1106,7 @@ private:
             if (!list[i]) continue;
             const void* t = TypeOf(list[i]);
             model |= t == TModel.at;
-            if (t == TModel.at || t == TParts.at || t == TVariation.at || t == TStencil.at || t == TAnimation.at ||
+            if (t == TModel.at || t == TParts.at || t == TVariation.at || t == TStencil.at || t == TAnimation.at || t == TEffects.at ||
                 (cargo && TypeName(list[i]) == "DSSimpleAnimationComponentResource")) keep.push_back(list[i]);
         }
         if (!model) return nullptr;
@@ -1310,6 +1319,8 @@ private:
 }  // namespace
 
 float players::Top(PlayerId id) { return g_gear.TopOf(id); }
+unsigned players::PieceOf(const Guid& own) { return g_gear.PieceOf(own); }
+u8* players::Worn(PlayerId id, unsigned piece) { return g_gear.Worn(id, piece); }
 bool players::Covered(const Guid& resource, u8 covers) { return HeadUse(resource) & covers; }
 void players::LikeSam(u8* body) { Gear::LikeSam(body); }
 } // namespace st2

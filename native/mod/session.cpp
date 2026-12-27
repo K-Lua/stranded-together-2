@@ -232,8 +232,13 @@ std::string StatusJson() {
     std::string reason;
     { std::lock_guard l(g_mutex); reason = g_reason; }
     Node* n = Live();
-    if (n && n->state() == Node::State::rejected) reason = RejectName(n->reject_reason());
+    std::string host_version;
+    if (n) {
+        auto l = n->lock();
+        if (n->state() == Node::State::rejected) { reason = RejectName(n->reject_reason()); host_version = n->host_build(); }
+    }
     j.Str("role", g_set.role).Str("state", StateName()).Str("reason", reason);
+    if (!host_version.empty()) j.Str("host_version", host_version);
     std::vector<PeerStatus> peers;
     struct Seen { PlayerId id; std::string name; u8 state; PresenceWire at; bool has; };
     std::vector<Seen> seen;

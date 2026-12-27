@@ -17,16 +17,22 @@ void RandomBytes(std::uint8_t* out, std::size_t n) {
     if (BCryptGenRandom(nullptr, out, static_cast<ULONG>(n), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) std::abort();  // never a guessable secret
 }
 
-std::uint32_t FindProcess(const wchar_t* exe_name) {
+static std::optional<std::uint32_t> Look(const wchar_t* exe_name) {
     const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return 0;
+    if (snap == INVALID_HANDLE_VALUE) return std::nullopt;
     PROCESSENTRY32W e{};
     e.dwSize = sizeof e;
     std::uint32_t pid = 0;
     for (BOOL ok = Process32FirstW(snap, &e); ok && !pid; ok = Process32NextW(snap, &e))
         if (_wcsicmp(e.szExeFile, exe_name) == 0) pid = e.th32ProcessID;
+    if (!pid && GetLastError() != ERROR_NO_MORE_FILES) { CloseHandle(snap); return std::nullopt; }
     CloseHandle(snap);
     return pid;
+}
+std::uint32_t FindProcess(const wchar_t* exe_name) { return Look(exe_name).value_or(0); }
+std::optional<bool> ProgramRuns(const wchar_t* exe_name) {
+    const auto pid = Look(exe_name);
+    return pid ? std::optional(*pid != 0) : std::nullopt;
 }
 
 bool ProcessRuns(std::uint32_t pid, const fs::path& exe) {

@@ -14,14 +14,17 @@
 
 #include "../transfer.hpp"
 #include "../world.hpp"
+#include "enemies.hpp"
 #include "enemies_area.hpp"
 #include "enemies_game.hpp"
 #include "vehicle_rules.hpp"
+#include "world_common.hpp"
 #include "world_rules.hpp"
 
 namespace st2 {
 namespace {
 using namespace npc;
+bind::Fn<void(u8* weapon, void*, void*, void*)> WeaponFires{"shots", "Weapon_Fires"};
 
 constexpr u8 kEnemyView = 33;             // made(player, 0): the enemies awake in that player's game
 constexpr u64 kEveryCamp = 1;             // the camp object that stands for all of them
@@ -82,6 +85,7 @@ std::atomic<bool> g_guest_acting{false}, g_host{false};
 std::map<std::pair<Guid, u8>, Served> g_served;   // host: what was asked for which camp
 std::atomic<int> g_same{0};                       // of those, how many were the same step again
 std::atomic<u64> g_order_ms{0};                   // host: when the newest of the orders in progress was started
+std::atomic<i64> g_held_fire{0};
 std::atomic<u64> g_beat{0};                    // the feature's last frame: if it was stopped, nobody works off what is held back here
 bool Beating() { return NowMs() - g_beat < 3000; }
 thread_local bool t_inside = false;            // a revive resets too
@@ -92,6 +96,21 @@ decltype(MindClear)::Ptr o_clear;
 decltype(ReviveCore)::Ptr o_revive;
 decltype(ReviveAll)::Ptr o_revive_all;
 decltype(ResetCore)::Ptr o_reset;
+decltype(WeaponFires)::Ptr o_fires;
+
+SRWLOCK g_still_lock = SRWLOCK_INIT;
+std::vector<const u8*> g_still;                // whom another game thinks for, as entities
+bool IsStill(const u8* e) {
+    if (!e || !Beating()) return false;
+    shared_world::Srw l(&g_still_lock, false);
+    return std::find(g_still.begin(), g_still.end(), e) != g_still.end();
+}
+// What they began before they were stopped goes on, and the trigger with it: here it only counted, nothing has left the barrel yet. Their own game tells of the real shots.
+void DFires(u8* weapon, void* a, void* b, void* c) {
+    u8 *who = At<u8*>(weapon, 0x338), *does = At<u8*>(weapon, 0x21C0);
+    if (who && does && At<u8>(does, 0x4D1) && IsStill(who - 0x20)) { At<u8>(does, 0x4D1) = 0; ++g_held_fire; }
+    o_fires(weapon, a, b, c);
+}
 
 void Tell(const Seen& s) { std::lock_guard l(g_hook_mutex); if (g_seen.size() < 512) g_seen.push_back(s); }
 
@@ -223,6 +242,7 @@ public:
             Note("a function of the game could not be hooked");
             return;
         }
+        if (!hook::Install(WeaponFires, DFires, &o_fires)) Note("a bandit that changes hands may shoot in two games for a moment");
         session::OnEvent(kEvEnemy, false, [this](PlayerId from, Reader& r) {
             const std::size_t n = r.left();
             const u8* p = r.Take(n);
@@ -279,11 +299,13 @@ public:
             for (const auto& u : session::Updates(kEnemyView)) TakeView(u);
         }
         WatchLoads(now);
+        counters["held_fire"] = g_held_fire;
         const bool acting = Acting();
         g_guest_acting = acting && session::Guest();
         g_host = session::Host();
         if (const int n = g_same.exchange(0)) counters["asks_same"] += n;
         if (serial_ != g_world.serial || !g_world.in) DropLocals();
+        Still();
         if (!acting && was_acting_) Release();
         was_acting_ = acting;
         const bool entered = acting && serial_ != g_world.serial;
@@ -340,6 +362,48 @@ public:
         counters["zombies"] = zombies;
     }
 
+    u64 Mine(u64 cid) {
+        if (cid >> 56 == 14) {
+            for (const auto& [c, l] : locals_) if (const u8* v = Lives(l.e, c) ? VehicleOf(l.e) : nullptr; v && Cid(v) == cid && Fit(l)) return VehicleName(v);
+            return 0;
+        }
+        const auto l = locals_.find(cid);
+        if (l == locals_.end() || !l->second.full || l->second.frozen) return 0;
+        const Rec* r = Of(l->second.id);
+        return r && r->owner == session::Self() ? l->second.id : 0;
+    }
+    u64 Lately(u64 cid) {
+        const auto l = locals_.find(cid);
+        const Rec* r = l != locals_.end() && l->second.full ? Of(l->second.id) : nullptr;
+        return r && NowMs() - r->held_ms < 1000 ? l->second.id : 0;
+    }
+    // One of ours who can still fight.
+    bool Fit(const Local& l) {
+        const Rec* r = l.full && !l.frozen ? Of(l.id) : nullptr;
+        return r && r->owner == session::Self() && !r->down();
+    }
+    // Vehicles too: they shoot for the crew, which is in one hand (Decide).
+    void Still() {
+        std::vector<const u8*> v, ours;
+        for (const auto& [cid, l] : locals_) if (const u8* car = Lives(l.e, cid) ? VehicleOf(l.e) : nullptr) { if (l.frozen) v.push_back(car); else if (Fit(l)) ours.push_back(car); }
+        std::erase_if(v, [&](const u8* car) { return std::find(ours.begin(), ours.end(), car) != ours.end(); });
+        for (const auto& [cid, l] : locals_) if (l.frozen && Lives(l.e, cid)) v.push_back(l.e);
+        shared_world::Srw lock(&g_still_lock, true);
+        g_still.swap(v);
+    }
+    std::string Why(u64 cid) const {
+        const auto l = locals_.find(cid);
+        if (l == locals_.end()) return "unknown";
+        const auto r = recs_.find(l->second.id);
+        return Fmt("full %d frozen %d owner %d", l->second.full, l->second.frozen, r == recs_.end() ? -1 : r->second.owner);
+    }
+    u8* Whoever(u64 id) { Local* l = Here(id); return l ? l->e : VehicleBy(id); }
+    bool Of(u64 id, PlayerId player) {
+        const auto his = [&](const Rec& r) { return r.owner == player || NowMs() - r.held_ms < 1000; };
+        if (const Rec* r = Of(id)) return his(*r);
+        return std::any_of(recs_.begin(), recs_.end(), [&](const auto& x) { return x.second.has_pose && x.second.to.seat && x.second.to.ride == id && his(x.second); });
+    }
+    u8* Copy(u64 id) { Local* l = Here(id); return l && l->frozen ? l->e : nullptr; }
     std::string Command(const std::vector<std::string>& a) override;
 
 private:
@@ -721,7 +785,13 @@ private:
         if (what == kDown) { w.U8(down); w.Raw(l.at, sizeof l.at); w.Raw(&h, sizeof h); }
         session::Send(kHost, kEvEnemy, std::move(b));
     }
-    void Freeze(Local& l) { Switch(l.e, false); l.frozen = true; marks_dirty_ = true; }
+    void Freeze(Local& l) {
+        Switch(l.e, false);
+        l.frozen = true;
+        marks_dirty_ = true;
+        shared_world::Srw lock(&g_still_lock, true);
+        g_still.push_back(l.e);
+    }
     // Only what was switched off here is switched on again: a scene may hold it too.
     void Thaw(Local& l) {
         if (!l.frozen) return;
@@ -1228,7 +1298,12 @@ private:
             r.held_ms = now;
         }
         drivers_.clear();
-        for (const auto& [id, r] : recs_) if (r.has_pose && r.to.seat == kDrives && !r.down()) drivers_[r.to.ride] = r.owner;
+        for (const auto& [id, r] : recs_) if (r.has_pose && r.to.seat == kDrives && !r.down()) drivers_[r.to.ride] = {0, r.owner};
+        // Nobody at the wheel: then the others go with one of them, always the same one.
+        for (const auto& [id, r] : recs_) if (r.has_pose && r.to.seat == kRides && !r.down()) {
+            const auto [lead, first] = drivers_.try_emplace(r.to.ride, id, r.owner);
+            if (!first && id < lead->second.first) lead->second = {id, r.owner};
+        }
         for (auto i = recs_.begin(); i != recs_.end();) {
             Rec& r = i->second;
             const auto s = seen.find(i->first);
@@ -1307,10 +1382,9 @@ private:
             if (to == kNobody) to = best([&](PlayerId, u16 bits) { return r.down() || up(bits); });
         }
         else if (!r.has_static || (!r.st.full && !Drawn(r.st.type))) return;   // these think in every game: no reason to move them
-        else if (const auto lead = drivers_.find(r.to.ride); r.has_pose && r.to.seat == kRides && lead != drivers_.end()) {
-            // A driver waits for the others of his game to get in: a crew in two hands never leaves.
-            if (cur->second & kEngaged) return;
-            to = best([&](PlayerId p, u16 bits) { return p == lead->second && up(bits); });
+        else if (const auto lead = drivers_.find(r.to.ride); r.has_pose && r.to.seat == kRides && lead != drivers_.end() && lead->second.first != id) {
+            // A driver waits for the others of his game to get in: a crew in two hands never leaves, and its vehicle shoots in both games.
+            to = best([&](PlayerId p, u16 bits) { return p == lead->second.second && up(bits); });
         }
         else {
             const u64 held = now - r.held_ms;
@@ -1359,7 +1433,7 @@ private:
     }
 
     std::unordered_map<u64, Rec> recs_;
-    std::unordered_map<u64, PlayerId> drivers_;       // host: vehicle -> who has its driver
+    std::unordered_map<u64, std::pair<u64, PlayerId>> drivers_;       // host: vehicle -> the rider who leads instead of a driver (0: there is one), and who has him
     std::map<u64, CampRec> camps_;
     std::map<u64, BossRec> bosses_;
     std::map<PlayerId, std::map<u64, u16>> views_;
@@ -1525,4 +1599,12 @@ std::string Enemies::Command(const std::vector<std::string>& a) {
     return Fail("state | hash | objects | near [m] | camps | territories | hit <id> <damage> [faint] | kill <id> [faint] | alert, reset, revive <camp> | boss <territory> | own <id> <player> | freeze <id> 0|1 | drive set|place|off");
 }
 }  // namespace
+
+u64 enemies::Mine(u64 cid) { return g_enemies.Mine(cid); }
+u64 enemies::Lately(u64 cid) { return g_enemies.Lately(cid); }
+bool enemies::Theirs(const u8* e) { return IsStill(e); }
+std::string enemies::Why(u64 cid) { return g_enemies.Why(cid); }
+u8* enemies::Whoever(u64 id) { return g_enemies.Whoever(id); }
+bool enemies::Of(u64 id, PlayerId player) { return g_enemies.Of(id, player); }
+u8* enemies::Copy(u64 id) { return g_enemies.Copy(id); }
 } // namespace st2

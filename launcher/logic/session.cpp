@@ -66,6 +66,7 @@ Settings LoadSettings(const fs::path& file) {
     s.port = Number(get("port"), 1024, 65535, kDefaultPort);
     s.lan_address = get("lan_address");
     s.max_players = Number(get("max_players"), kMinPlayers, kMaxPlayers, kUsualPlayers);
+    s.update_check = get("update_check", "1") != "0";
     s.debug = get("debug") == "1";
     s.test.save_folder = Wide(get("test_saves"));
     s.test.host = get("test_host");
@@ -88,6 +89,7 @@ bool SaveSettings(const fs::path& file, const Settings& s) {
     set("port", std::to_string(s.port));
     set("lan_address", s.lan_address);
     set("max_players", std::to_string(s.max_players));
+    set("update_check", s.update_check ? "1" : "0");
     set("debug", s.debug ? "1" : "0");
     set("test_saves", PathText(s.test.save_folder));
     set("test_host", s.test.host);
@@ -132,9 +134,10 @@ CodeCheck CheckCode(std::string_view typed, std::string_view own_secret, const s
     }
     const int d = c.code.version.empty() ? 0 : CompareVersions(c.code.version, version);
     if (d) {
-        c.state = CodeState::version;
-        c.text = "The host has version " + c.code.version + ", you have " + version + ". "
-               + (d > 0 ? "Update Stranded Together 2 on this PC, then join." : "The host has to update, then send you a new code.");
+        // The version in the code is the one it was made with, and the code stays the same when the host updates. In the game the two compare for real.
+        c.state = d > 0 ? CodeState::version : CodeState::older;
+        c.text = d > 0 ? "The host has version " + c.code.version + ", you have " + version + ". You need the same one to join."
+                       : "This code was made with version " + c.code.version + ", you have " + version + ". If the host has updated since, you can join.";
         return c;
     }
     c.state = CodeState::good;

@@ -25,6 +25,7 @@ struct Settings {
     int port = kDefaultPort;
     std::string lan_address;        // which of this PC's addresses goes into the code; empty: the first
     int max_players = kUsualPlayers;
+    bool update_check = true;       // looks for a new version at the start
     bool debug = false;             // shows the Debug page
     struct {
         fs::path save_folder;       // empty: a copy of the player's newest save
@@ -45,11 +46,12 @@ std::string CleanName(std::string_view s);      // one line, no comment sign, at
 // The host's code. `address`: a SteamID64 or ip:port. Empty when the address is not known.
 std::string HostCode(const std::string& secret, const std::string& address, const std::string& version);
 
-enum class CodeState { empty, bad, own, version, good };
+enum class CodeState { empty, bad, own, version, older, good };     // version: the host has a newer one. older: made with an older one, may still work
 struct CodeCheck {
     CodeState state = CodeState::empty;
     std::string text;               // one or two sentences for the player
-    JoinCode code;                  // good and version
+    JoinCode code;                  // good, older and version
+    bool joins() const { return state == CodeState::good || state == CodeState::older; }
 };
 CodeCheck CheckCode(std::string_view typed, std::string_view own_secret, const std::string& version);
 int CompareVersions(std::string_view a, std::string_view b);   // <0, 0, >0

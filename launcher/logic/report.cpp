@@ -1,8 +1,7 @@
 #include "report.hpp"
 
-#include <array>
-
 #include "ini.hpp"
+#include "zip.hpp"
 
 namespace st2 {
 namespace {
@@ -54,20 +53,6 @@ std::string RedactUser(const std::string& s) {
     return out;
 }
 
-std::uint32_t Crc32(std::string_view data) {
-    static const auto table = [] {
-        std::array<std::uint32_t, 256> t{};
-        for (std::uint32_t n = 0; n < 256; ++n) {
-            std::uint32_t v = n;
-            for (int b = 0; b < 8; ++b) v = v & 1 ? v >> 1 ^ 0xEDB88320u : v >> 1;
-            t[n] = v;
-        }
-        return t;
-    }();
-    std::uint32_t c = ~0u;
-    for (const char ch : data) c = table[(c ^ static_cast<unsigned char>(ch)) & 255] ^ c >> 8;
-    return ~c;
-}
 void Put(std::string& o, std::uint32_t v, int bytes) { for (int i = 0; i < bytes; ++i) o += static_cast<char>(v >> 8 * i & 255); }
 
 }  // namespace
@@ -138,7 +123,7 @@ fs::path MakeReport(const std::vector<ReportFolder>& from, const std::string& ab
     for (std::size_t i = 0; i < from.size(); ++i) {
         const auto& [folder, instance] = from[i];
         if (!inis[i].empty()) files.emplace_back(folder + "st2.ini", Redact(RedactIni(inis[i]), hide));
-        for (const char* name : {"status.json", "st2.log", "st2.prev.log"})
+        for (const char* name : {"status.json", "st2.log", "st2.prev.log", "update.log"})
             if (const auto text = ReadTail(instance / name, kMaxLog)) files.emplace_back(folder + name, Redact(*text, hide));
         // Only the text beside a crash dump: the dump is a piece of the game's memory, and the secret can be in it.
         for (const fs::path& p : FilesIn(instance / L"crash"))

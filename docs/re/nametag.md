@@ -310,8 +310,9 @@ In a **post-hook**, when `*(u32*)(widget + 0x10)` has **bit 7** set (map menu), 
   (0x141730ae0), the height offset (0x1417cdce0) and the title function were read and are safe with it. A button press is open (probe 9).
 - Do not use 0x112 PhantomIcon: it has no picture in the archive (56/29876), so the map drops it.
 - Priority 0 obeys the map's filters and zoom; the filter mask of 0xf9 is 9 (modes 0 and 3; mode 3 is the custom filter, LIKELY). Priority 9 or more skips both tests;
-  the game itself passes 9 and 10. In a map mode with bit 18 of widget+0x10 only icons with exactly 10 can be chosen with the cursor. The mod
-  passes 9: a player must not vanish by zoom or filter.
+  the game itself passes 9 and 10. In a map mode with bit 18 of widget+0x10 only icons with exactly 10 can be chosen with the cursor.
+  Skipping the test does not keep the size: 0xf9 has a size curve that ends at 0 when the map is zoomed out. The last argument ("as type") = 1 takes the size of the
+  player's own icon, which has no curve. Section 14.
 - The function refuses nearly all icon types (returns 0) while bit 15 or 16 of `*(0x14623e4c0) + 0x168` is set. PROVEN
 - Without the test for bit 7 the same icon also appears in the world, up to 30 m away, over the name.
 - This runs in a **HUD job**, not on the thread of section 5.1: MarkerHUD is in update group 1. Read positions from a locked copy.
@@ -329,7 +330,7 @@ In a **post-hook**, when `*(u32*)(widget + 0x10)` has **bit 7** set (map menu), 
 - The id given to 0x1417cd3e0 arrives here: it is stored in the icon item (+8) and copied to the list for the map cursor
   (`*(widget+8)`: +0x438 count, +0x440 array, 0x60 each) by 0x1417cb810. PROVEN
 - Choose ids the game cannot have, for example 0x5354320000000000 + slot. What the map does when the player **presses** a button on an icon with a
-  null marker was not read (probe 9).
+  null marker: section 14.
 
 So the map shows an icon, and the name when the cursor is on it, like every other map icon. LIKELY
 
@@ -373,8 +374,7 @@ Seen on 2026-12-25: 7 with a real friend (standing, walking, crouched, on a bike
 7. **On a body.** `names ring 0`, `players echo tomorrow`: "Echo" above the head, moving with it, at 3 m and at 20 m, standing and crouched, with a hat and with a high load. With `names mode game` it is lower: the game's own instance keeps its layout. `players echo off`: it goes with an outro.
 8. **Load and hiding.** With `names ring 5 4`: load a save, enter and leave a room, title and back; `instances_made` grows by three per new
    HUD and nothing is left over. All instances always have the same `hides` and `visible`, and `hides` of the game's is never negative. Cutscene, pause menu, map, photo mode, first-person aim, vehicle: names go and come back.
-9. **Map.** `names map on`, `names map far 500`, open the map. An icon 500 m from Sam; with the cursor on it the card says "Far". Press every button
-   on it, change filters and zoom. `names state`: `icons` and `titles` grow; compare the two threads with `this_thread`.
+9. **Map.** Moved: section 14.
 10. **Session.** Two games: the names of both. Then three and more.
 11. **Walls.** Stand behind a rock at 10 m. If names through walls are not wanted, the mod must do its own ray cast and remove the entry.
 12. **Look (section 2.1).** Done: sky, pale rock and night; 3, 10 and 18 m; short, usual and long names; seven at once; 1280x720 and 1920x1080. `names look ...` changes the values
@@ -387,8 +387,7 @@ Seen on 2026-12-25: 7 with a real friend (standing, walking, crouched, on a bike
 
 ## 13. As built
 
-- Feature `names`, order 12. Settings: `[names] on=1`, `map=0`. The map functions are bindings of `names_map`: when they are missing after a game
-  update, only the map part stays out. Its hooks are not installed before the map is switched on.
+- Feature `names`, order 12. Setting: `[names] on=1`. The map is a feature of its own (section 14).
 - The game thread writes the wanted names and places (`players::Bodies()`, section 5.3). The pre-hook of 0x14078afa0 makes the lists equal to that.
   Until the first name is wanted it changes nothing in the HUD; from then on it only keeps our instances' hide counts like the game's.
 - Instances: enough for `max_players - 1` names at once, more when more are wanted. A name keeps its block until it goes.
@@ -401,7 +400,43 @@ Seen on 2026-12-25: 7 with a real friend (standing, walking, crouched, on a bike
 - A fault in the hook takes all names out of the lists and stops the feature.
 - Text: 24 letters; a full-width one (kana, Chinese, Hangul, full-width forms) counts as two. Bad UTF-8, control marks, private-use symbols (LIKELY the game's button pictures) and emoji are left out; "Player 2" when
   nothing is left.
-- Map: everybody whose presence says "in the session's world" and the same area; where a body stands, its place is used.
-  A place from another game that is not finite or beyond 100 km is left out.
-- Map limits: the widget chooses at most 256 icons (`widget+0x8b8`, bounds in 0x1417c97f0). The last part of 0x1417c6060 looks for the icon
-  nearest to the cursor and writes every icon's distance to it (+0x54). Ours are added after that, so LIKELY they do not take part; probe 9 shows it.
+
+## 14. The map as built
+
+Feature `map`, order 13 (`map.cpp`, rules without the game in `map_rules.hpp`, `tests/map_tests.cpp`). Every other player is an icon with his name; his own markers A to E and
+routes are on everybody's map, the markers in the HUD, too. PROVEN here means read in the code of build 23923251; "seen" means seen in a running game on 2026-12-26.
+
+**The game's own markers.** `M = *(0x14623e638)`; `*(M+0x7620)` = 100 objects of 0x70 bytes, 5 groups of 20 points. One point is a marker, more are a route. +0x10 float4 place, +0x20 u64 id,
++0x28 u8 type 3, +0x2a i16 area (-1 = the present one), +0x2c bit 0 on the map, bit 1 in the HUD, +0x30 bit 0 in use, +0x41 waits for its height (no icon meanwhile),
++0x60 group, +0x61 index, +0x62 number (0 = a bend of a route, no icon). These 100 are what the save holds. The mod only reads them: a foreign marker in there would be
+saved, would take one of the five, and would go on arrival. A foreign marker object behind an icon is as bad: Remove and Edit on the map work by group number on the player's own table.
+
+**Icons without a marker.** The post-hook of 0x1417c6060 adds players as 0xf9 (priority 9, as type 1) and pins as 0x110 (priority 0, so they obey filter and zoom like one's own).
+- Every press on them was read or tried: with a null marker the map only offers to set the player's **own** marker or route there. In Chart Course a player's icon cannot be chosen.
+- The game chooses the picture of 0x110 with the lookup 0x140c05ba0(M, 3, id) and shows none when it fails. Group and number are part of our ids, so a small piece of machine code
+  in front of the lookup hands ours to a constant stand-in. **It must not be a C++ function:** 7 of the 17 callers use r11 after the call, because the game's compiler knew that the lookup leaves it alone.
+- Picture = group * 11 + number; number 0 is the letter alone. The stand-in has index 1, or the size of the player's own group would decide.
+- No icons in the modes (`*(u8*)(mapData+0x20)`) 0, 2, 10, 16, 24, 25, 32, and in 7 and 9 only with bit 5 of `*(u32*)(mapData+0x30)`. Players also not with bit 10 of widget+0x10.
+  Pins not while the game hides the player's own: `*(u32*)(*(0x14623e4c0)+0x168) & 0x100020`, UI mode bit 0x16 (HUD: 0x2c as well), `*(u8*)(M+0x763c+3) & 1`.
+- The map shows the area `*(i16*)(*(mapData+0x448)+0x20)`, or the present one without a region. Only what is in that area is added.
+- The map takes 256 icons at most, sorted: 0x110, then the own player, then priority 10, 9, the rest. So at most 64 foreign pins; single markers first, then points of routes, the players take turns.
+  In the HUD 20: single markers, then the nearest points.
+- After a scan the game keeps the player's own markers in the HUD for a while; others' pins are there only while the scanner is held (the range function 0x1417cddd0 asks the marker). Left so.
+- Jump to Marker (scanner) goes to own markers only, and the compass shows own ones only.
+- With the scanner on a foreign pin the game writes "Remove Marker". It removes nothing: 0x1417e2770 looks for the id among the real markers. Held, the button begins
+  an own route there (seen, with own markers in the same group, too).
+
+**Routes.** 0x1418806d0(component, float dt) draws the player's own into slots from 0 on and hides the rest of 96. After it each foreign route goes into one free slot with
+0x141881240(component, slot, {count, capacity, {float4 from, to, look}*}). Straight pieces between all points. Hiding and showing a slot again (0x14159ed70, 0x14159ed10) has no fade: seen steady.
+
+**Whose markers.** Object type `kPins` = 7, one per player, a field per group, sent when it changed. A guest's game is given the host's markers with the host's world. They are remembered
+after each world that comes in, and a group is published only when it has a point that did not come that way. A route of the host's that he went on with
+is his as long as a point of his own is in it. So what the host moves or takes away is gone for everybody
+but in the guest's own copy: that one stays on the guest's own map until he removes it. A guest's own markers are lost when the host's world is loaded anew, as before.
+
+**Places.** By presence, and exactly where a body stands. In a private room, dead, or loading the last place stays. Each player sends it himself (`last_area`, `last_pos`: `presence_rules.hpp`), so
+who joins meanwhile sees it, too. While he loads, or stands in the old world until the host's is fetched once more, it stays 60 s at most. A player in the title menu, in another world,
+or whose line is down has none, and his markers are not shown.
+
+Settings `[map] players=1 pins=1 pins_hud=1 lines=1` (`[names] map` is still read for the first). Commands: `map state`, `map players|pins|pins_hud|lines on|off`, `map far <metres>`,
+`map fake <A..E> <points> [metres] [players]`, `map fake off`: icons without another player. Bindings `map`, `map_pins`, `map_lines`: a missing address takes out its part only.

@@ -273,7 +273,7 @@ private:
         // A terminal puts everybody at the same place: who uses it too would stand inside the local player, in the pictures of a delivery as well.
         const bool inside = g_world.bit(0) && away < 1;
         if (!have || !(f.flags & 1) || f.area != g_world.area || away > kDrawDistance || inside) { r.body.reset(); return 0; }
-        return Put(r, f, id);
+        return Put(r, f, id, r.delay);
     }
     // A guest arrives exactly where the host stands. The one with the higher number goes a step aside, at once and only then: who has
     // moved already is a player who walks, and two of them may stand as close as they like.
@@ -332,7 +332,7 @@ private:
         std::copy(on->pos, on->pos + 3, r.ride_pos);
         return t;
     }
-    int Put(Remote& r, const Frame& f, PlayerId id) {
+    int Put(Remote& r, const Frame& f, PlayerId id, double late) {
         const bodies::Kind* k = bodies::FindKind(r.model);
         if (k && bodies::Want(*k) == bodies::Load::failed) k = bodies::FindKind("sam");   // better the wrong face than nobody
         if (!k) return 0;
@@ -352,6 +352,7 @@ private:
         d.serial = r.body->serial();
         d.entity = r.body->entity();
         d.model = k->name;
+        d.late = late;
         std::copy(t.pos, t.pos + 3, d.pos);
         if (!r.body->Head(d.head)) { std::copy(t.pos, t.pos + 3, d.head); d.head[2] += 1.7; }
         g_drawn.push_back(std::move(d));
@@ -369,7 +370,7 @@ private:
         for (int i = 0; i < 3; ++i) f.pos[i] += t.rot[i] * 1.5;
         if (echo_->frames.empty() || f.ms - echo_->frames.back().ms >= 33) echo_->Add(f, now);
         Frame old;
-        if (echo_->At(now - 1000, old)) Put(*echo_, old, players::kEcho);
+        if (echo_->At(now - 1000, old)) Put(*echo_, old, players::kEcho, 1000);
     }
     // Far players are sent less often, never not at all: with eight, the host passes on 49 of these streams. Network thread.
     float Relevance(PlayerId to, ObjKey key) {

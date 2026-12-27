@@ -3,6 +3,7 @@
 
 #include "../feature.hpp"
 #include "../transfer.hpp"
+#include "presence_rules.hpp"
 
 namespace st2 {
 namespace {
@@ -34,9 +35,8 @@ public:
         for (const auto& u : session::Updates(kSession)) Hear(u);
     }
     void After(float) override {
-        if (!session::Up() || NowMs() < next_) return;
+        if (NowMs() < next_) return;
         next_ = NowMs() + 200;
-        if (session::Host()) session::Put(MakeKey(kSession, 0), 0, transfer::World());
         PresenceWire w;
         w.area = g_world.area;
         w.phase = static_cast<u8>(g_world.phase);
@@ -44,6 +44,10 @@ public:
         for (int i = 0; i < 3; ++i) w.pos[i] = std::round(g_world.pos[i] * 10) / 10;
         w.bits[0] = g_world.bits[0];
         w.bits[1] = g_world.bits[1];
+        presence::Remember(w, last_);
+        last_ = w;              // with the line down as well: he may go to the title menu meanwhile
+        if (!session::Up()) return;
+        if (session::Host()) session::Put(MakeKey(kSession, 0), 0, transfer::World());
         session::Put(MakeKey(kPresence, MadeId(session::Self(), 0)), 0, w);
         counters["players"] = static_cast<i64>(session::Count(kPresence));
     }
@@ -55,6 +59,7 @@ private:
         transfer::HostPlays(world);
     }
     u64 next_ = 0;
+    PresenceWire last_;
 } g_presence;
 }  // namespace
 } // namespace st2

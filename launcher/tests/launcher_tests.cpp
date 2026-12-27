@@ -121,9 +121,9 @@ void TestCode() {
     CHECK(CheckCode(typo, kSecret, "0.1.0").state == CodeState::bad);
     CHECK(CheckCode(good, kOther, "0.1.0").state == CodeState::own);
     c = CheckCode(good, kSecret, "0.2.0");
-    CHECK(c.state == CodeState::version && c.text.find("0.1.0") != c.text.npos && c.text.find("The host has to update") != c.text.npos);
+    CHECK(c.state == CodeState::older && c.joins() && c.text.find("0.1.0") != c.text.npos && c.text.find("If the host has updated") != c.text.npos);     // the code outlives the host's update
     c = CheckCode(HostCode(kOther, kHostId, "0.10.0"), kSecret, "0.9.1");
-    CHECK(c.state == CodeState::version && c.text.find("on this PC") != c.text.npos);
+    CHECK(c.state == CodeState::version && !c.joins() && c.text.find("0.10.0") != c.text.npos && c.text.find("0.9.1") != c.text.npos);
     CHECK(CheckCode(HostCode(kOther, kHostId, ""), kSecret, "0.1.0").state == CodeState::good);
     CHECK(CheckCode(HostCode(kOther, "192.168.1.5:27020", "0.1.0"), kSecret, "0.1.0").state == CodeState::good);
     SAME(HostCode(kOther, "", "0.1.0"), "");
@@ -209,14 +209,15 @@ void TestSession() {
     // Settings: written, read, and what somebody added stays.
     t.Put(L"launcher.ini", "; note\n[launcher]\nextra=1\nport=99\nmax_players=300\nhost_secret=bad\n");
     Settings s = LoadSettings(t.dir / L"launcher.ini");
-    CHECK(s.port == kDefaultPort && s.max_players == kUsualPlayers && s.host_secret.empty() && s.character.empty() && !s.lan && !s.debug && s.test.fps == 60);
-    s = {Role::guest, kSecret, "code", "Sam; the \n porter", "fragile", true, 30000, "10.0.0.2", 12, true, {L"C:\\Spiele\\\u00d6", "sam", "porter", 0, true}};
+    CHECK(s.port == kDefaultPort && s.max_players == kUsualPlayers && s.host_secret.empty() && s.character.empty() && !s.lan && s.update_check && !s.debug && s.test.fps == 60);
+    s = {Role::guest, kSecret, "code", "Sam; the \n porter", "fragile", true, 30000, "10.0.0.2", 12, false, true, {L"C:\\Spiele\\\u00d6", "sam", "porter", 0, true}};
     CHECK(SaveSettings(t.dir / L"launcher.ini", s));
     CHECK(t.Get(L"launcher.ini").find("; note\n[launcher]\nextra=1\n") == 0);
     s.name = CleanName(s.name);
     CHECK(SaveSettings(t.dir / L"launcher.ini", s));
     const Settings r = LoadSettings(t.dir / L"launcher.ini");
     CHECK(r.role == Role::guest && r.host_secret == kSecret && r.lan && r.port == 30000 && r.max_players == 12 && r.lan_address == "10.0.0.2" && r.debug && r.character == "fragile");
+    CHECK(!r.update_check);
     CHECK(r.test.save_folder == s.test.save_folder && r.test.host == "sam" && r.test.guest == "porter" && r.test.fps == 0 && r.test.load);
     SAME(r.name, "Sam the  porter");
     SAME(CleanName(std::string(100, 'a')), std::string(32, 'a'));
@@ -613,6 +614,11 @@ void TestStatus() {
         CHECK(v.tone == Tone::bad && v.problems.size() == 1 && !v.problems[0].advice.empty());
         CHECK((v.problems[0].title == "The host did not let you in") == (std::string(reason) == "something else"));
     }
+    // The host says his version with the refusal.
+    v = ReadStatus(R"({"state":"rejected","role":"guest","reason":"different mod version","host_version":"0.4.1"})", "", now);
+    CHECK(v.host_version == "0.4.1" && v.problems.size() == 1 && v.problems[0].advice.find("0.4.1") != std::string::npos);
+    CHECK(ReadStatus(R"({"state":"rejected","role":"guest","reason":"different mod version","host_version":"0.4 <x>"})", "", now).host_version.empty());
+    CHECK(ReadStatus(R"({"state":"up","role":"guest","host_version":"0.4.1"})", "", now).host_version.empty());
     for (const char* reason : {"UDP port 27020 is in use", "no session secret in st2.ini", "the host's address is not ip:port", "the host's Steam ID is missing", "strange"}) {
         v = ReadStatus(std::string(R"({"state":"failed","role":"host","reason":")") + reason + "\"}", "", now);
         CHECK(v.problems.size() == 1 && (v.problems[0].title == "Strange") == (std::string(reason) == "strange"));
@@ -642,6 +648,7 @@ void TestReport() {
     t.Put(L"launcher.ini", std::string("[launcher]\nhost_secret=") + kSecret + "\n");
     t.Put(L"st2.log", "start C:\\Users\\Jane Doe\\AppData\\Local\\x.dll\njoin " + code + " now\ntoken 1234567890123 secret " + kOther + "\npeer steam:" + kHostId + "\n");
     t.Put(L"st2.prev.log", std::string("host secret ") + kSecret + "\n");
+    t.Put(L"update.log", "look: nothing newer\n");
     t.Put(L"status.json", R"({"path":"C:\\Users\\Jane Doe\\a","name":"B"})");
     t.Put(L"crash/a.txt", "crashed in c:/users/Jane Doe/b");
     t.Put(L"crash/a.dmp", "MEMORY");
@@ -656,7 +663,7 @@ void TestReport() {
         if (all.find(never) != all.npos) std::printf("the report contains %s\n", never);
         CHECK(all.find(never) == all.npos);
     }
-    for (const char* there : {"about.txt", "st2.ini", "st2.log", "st2.prev.log", "status.json", "crash/a.txt", "test-host/st2.log", "secret=(removed)", "token=(removed)", "role=guest", "name=Higgs", "steam:...1111",
+    for (const char* there : {"about.txt", "st2.ini", "st2.log", "st2.prev.log", "update.log", "status.json", "crash/a.txt", "test-host/st2.log", "secret=(removed)", "token=(removed)", "role=guest", "name=Higgs", "steam:...1111",
                               "C:\\Users\\(user)\\AppData", "\"C:\\\\Users\\\\(user)\\\\a\"", "c:/users/(user)/b", "DST2-(removed) now"}) {
         if (all.find(there) == all.npos) std::printf("the report lacks %s\n", there);
         CHECK(all.find(there) != all.npos);

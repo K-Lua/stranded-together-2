@@ -10,6 +10,7 @@ enum ObjType : u8 {
     kLook = 4,                  // made(player, 0): model, gear, load on the back
     kGear = 6,                  // made(player, n): what the player wears and carries
     kSession = 5,               // 0: what world the host plays
+    kPins = 7,                  // made(player, 0): the player's own markers on the map
     kCargo = 10,
     kMission = 20,
     kFact = 21,
@@ -34,6 +35,8 @@ enum EventId : u16 {
     kEvStructure = 140,
     kEvVehicle = 141,
     kEvChat = 150,
+    kEvShot = 160,
+    kEvThrow = 161,
 };
 
 // Where a player is. Phase numbers: see kPhaseNames.
@@ -44,6 +47,8 @@ struct PresenceWire {
     u8 flags = 0;
     double pos[3]{};
     u64 bits[2]{};
+    u16 last_area = 0;          // where he was last seen out in the session's world: presence_rules.hpp. 0: nowhere yet
+    double last_pos[3]{};
 };
 #pragma pack(pop)
 enum class Phase : u8 { boot, title, loading, world, cutscene, room, dead, count };

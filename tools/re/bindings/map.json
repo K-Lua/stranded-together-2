@@ -1,0 +1,42 @@
+[
+ {
+  "name": "MarkerManager_Find",
+  "kind": "func",
+  "va": "0x140c05ba0",
+  "proto": "DSMarker*(DSMarkerManager* rcx, u8 type dl, u64 id r8)",
+  "confidence": "proven",
+  "note": "0 when there is none; takes no lock. Its callers rely on it to change no registers but rax, rcx, r9 and r10: 7 of 17 use r11 afterwards. Type 3 (the player's own markers) is asked for by 0x1417e45f4 only, to choose the picture of an icon 0x110; the result is read by 0x140c069c0 alone: +0x60 group, +0x61 index, +0x62 number"
+ },
+ {
+  "name": "UiMode_Has",
+  "kind": "func",
+  "va": "0x141469610",
+  "proto": "bool(u8 bit cl)",
+  "confidence": "proven",
+  "note": "bits of *(*(0x14623ebf8)+0x80)+0x10. The icon rebuild leaves the player's own markers out: 0x16 everywhere, 0x2c in the HUD"
+ },
+ {
+  "name": "MapData_Get",
+  "kind": "func",
+  "va": "0x14169f9b0",
+  "proto": "MapData*()",
+  "confidence": "proven",
+  "note": "+0x20 u8 mode, +0x24 u32 flags (bit 3 the map is shown), +0x448 region (its area at +0x20), +0x462 and +0x4b2 i16 area for the lines. The same object as widget+8 of the map's icons"
+ },
+ {
+  "name": "MapLines_Update",
+  "kind": "func",
+  "va": "0x1418806d0",
+  "proto": "void(DSUIMap3DHUDUserMarkerLineComponent* rcx, float dt xmm1)",
+  "confidence": "proven",
+  "note": "vtable 0x14332ed48 slot 4; draws the player's routes into slots from 0 on and hides the rest of its 96"
+ },
+ {
+  "name": "MapLines_Draw",
+  "kind": "func",
+  "va": "0x141881240",
+  "proto": "void(component* rcx, int slot edx, {int count; int capacity; {float4 from, to, look}* data}* r8)",
+  "confidence": "proven",
+  "note": "one slot takes 159 pieces (*(slot+8)+0x278 points), shows itself; the list is only read; look {1,1,1,1} for a straight piece"
+ }
+]

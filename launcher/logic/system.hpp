@@ -1,6 +1,7 @@
 #pragma once
 // The few things we ask Windows for.
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -12,6 +13,7 @@ namespace st2 {
 void RandomBytes(std::uint8_t* out, std::size_t n);
 
 std::uint32_t FindProcess(const wchar_t* exe_name);                        // 0: not running
+std::optional<bool> ProgramRuns(const wchar_t* exe_name);                  // nullopt: Windows does not say
 bool ProcessRuns(std::uint32_t pid, const fs::path& exe);                  // this process number, and really this program
 // Starts a program with our environment plus `env`. 0: it did not start (LastErrorText says why). `keep`: the caller gets the handle and closes it.
 std::uint32_t StartProgram(const fs::path& exe, const std::wstring& arguments, const std::vector<std::pair<std::wstring, std::wstring>>& env, void** keep = nullptr);

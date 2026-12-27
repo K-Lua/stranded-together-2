@@ -56,6 +56,12 @@ private:
     void PlacePage();               // the launcher does not lie in the game's folder
     void Footer();
     void Notices();
+    bool UpdateCard(bool offer);    // what goes on with a new version. True: there was something to say
+    void HostVersion(const std::string& theirs);    // the host has another version than we
+    void UpdateTo(const std::string& version);
+    void OpenPage(const std::string& version) { if (shell_.open) shell_.open(Wide(PageAddress(version))); }
+    void LookForUpdate() { l_.LookForUpdate(); page = Page::settings; }     // that page shows how it went
+    void NewVersions();
     void Characters(Role role);
     std::string& Picked(Whose whose);
     void CharacterButton(const char* id, Whose whose, float width);

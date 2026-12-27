@@ -31,10 +31,12 @@ const std::vector<Mock>& Mocks() {
         {"lan-host", Page::host}, {"new-build", Page::host}, {"steam-off", Page::host}, {"not-placed", Page::host}, {"not-placed-unknown", Page::host},
         {"dll-missing", Page::host}, {"dll-old", Page::host}, {"dll-foreign", Page::host}, {"dll-unreadable", Page::host}, {"not-writable", Page::host}, {"start-failed", Page::host},
         {"characters", Page::host},
+        {"update", Page::host}, {"update-game-runs", Page::host}, {"update-loading", Page::host}, {"update-installing", Page::host}, {"update-failed", Page::host}, {"update-stuck", Page::host}, {"update-stuck-exe", Page::host}, {"update-interrupted", Page::host}, {"updated", Page::host},
         {"join-empty", Page::join}, {"characters-search", Page::join}, {"join-good", Page::join}, {"join-typo", Page::join}, {"join-version", Page::join}, {"join-own", Page::join}, {"join-lan", Page::join},
+        {"join-older", Page::join}, {"join-hint", Page::join}, {"join-update", Page::join}, {"join-update-looking", Page::join}, {"join-update-unknown", Page::join}, {"join-update-failed", Page::join}, {"join-refused", Page::join},
         {"starting", Page::live}, {"host-menu", Page::live}, {"alone", Page::live}, {"playing", Page::live}, {"eight", Page::live}, {"problems", Page::live}, {"joining", Page::live}, {"guest-menu", Page::live},
-        {"joined", Page::live}, {"long-names", Page::live}, {"rejected", Page::live}, {"closed", Page::live}, {"crashed", Page::live},
-        {"settings", Page::settings}, {"settings-lan", Page::settings}, {"settings-long", Page::settings}, {"report", Page::settings}, {"playing-settings", Page::settings}, {"playing-host", Page::host},
+        {"joined", Page::live}, {"long-names", Page::live}, {"rejected", Page::live}, {"refused-newer", Page::live}, {"refused-older", Page::live}, {"closed", Page::live}, {"crashed", Page::live},
+        {"settings", Page::settings}, {"settings-lan", Page::settings}, {"settings-long", Page::settings}, {"report", Page::settings}, {"settings-update", Page::settings}, {"settings-update-off", Page::settings}, {"settings-latest", Page::settings}, {"settings-look-failed", Page::settings}, {"settings-unusable", Page::settings}, {"playing-settings", Page::settings}, {"playing-host", Page::host},
         {"debug", Page::debug}, {"debug-folder", Page::debug}, {"debug-running", Page::debug}, {"debug-ended", Page::debug},
     };
     return all;
@@ -98,6 +100,33 @@ bool ApplyMock(const std::string& name, Launcher& launcher, App& app) {
     if (name == "join-version") app.typed_code = FormatCode({kFriend, "76561197960291111", "9.0.0"});
     if (name == "join-own") app.typed_code = HostCode(s);
     if (name == "join-lan") { app.typed_code = FormatCode({kFriend, "192.168.178.31:27020", ST2_LAUNCHER_VERSION}); s.set.character = "sam"; }
+    // Versions. 9.0.0 is the host's, 9.1.0 a still newer one.
+    const std::string sha(64, 'a');
+    if (name.starts_with("update") || name == "join-update" || name == "join-hint" || name == "settings-update" || name == "join-update-unknown" || name == "refused-newer") {
+        s.update.looked = true;
+        s.update.all = {{"9.1.0", sha, 1759674}};
+        if (name != "join-update-unknown") s.update.all.push_back({"9.0.0", sha, 1759674});
+    }
+    if (name == "update-game-runs") s.game_runs_alone = true;
+    if (name == "update-loading" || name == "update-installing" || name == "update-failed") s.update.version = "9.1.0";
+    if (name == "update-loading") { s.update.step = UpdateStep::loading; s.update.part = 0.6f; }
+    if (name == "update-installing") s.update.step = UpdateStep::installing;
+    if (name == "update-failed") s.update.error = "winhttp.dll could not be replaced. Windows says: The process cannot access the file because it is being used by another process. Your version was put back.";
+    if (name.starts_with("update-stuck")) { s.update.step = UpdateStep::stuck; s.update.version = "9.1.0"; }
+    if (name == "update-stuck") s.update.error = "The new version did not answer. winhttp.dll could not be put back yet. Close other programs that may use it and leave this window open: it goes on trying.";
+    if (name == "update-stuck-exe") s.update.error = "The new version ended at once. StrandedTogether2.exe could not be put back yet. Leave this window open: it goes on trying. If the file is missing or does not start later, take it from stranded_together_2\\update\\old.";
+    if (name == "update-interrupted") s.update.error = "The last update was interrupted. Your version was put back.";
+    if (name == "updated") { s.update.all.clear(); s.update.updated_to = s.version; }
+    if (name.starts_with("join-update")) app.typed_code = FormatCode({kFriend, "76561197960291111", "9.0.0"});
+    if (name == "join-older") app.typed_code = FormatCode({kFriend, "76561197960291111", "0.1.0"});
+    if (name == "join-update-looking") { s.update.step = UpdateStep::looking; s.update.wanted = "9.0.0"; }
+    if (name == "join-update-unknown") s.update.wanted = "9.0.0";
+    if (name == "join-update-failed") { s.update.wanted = "9.0.0"; s.update.look_error = "GitHub does not answer any more right now. Try again in an hour, or open the page."; }
+    if (name == "join-refused") { s.set.join_code = app.typed_code; s.live.host_version = "9.0.0"; }
+    if (name == "settings-update-off") s.set.update_check = false;
+    if (name == "settings-latest" || name == "settings-unusable") s.update.looked = true;
+    if (name == "settings-unusable") s.update.usable = false;
+    if (name == "settings-look-failed") s.update.look_error = "There is no safe connection to GitHub. Check the date and time of this PC.";
     if (name == "starting") s.play = Play::starting, s.live_code = HostCode(s);
     if (name == "host-menu") Live(s, "host", "up", Player(1, "Bridget", "here", "title", 43, 0, 0, ""), "", 60, "title");
     if (name == "guest-menu") Live(s, "guest", "up", Player(0, "Bridget", "here", "title", 43, 0, 0, ""), "", 60, "title");
@@ -122,6 +151,10 @@ bool ApplyMock(const std::string& name, Launcher& launcher, App& app) {
              Player(2, far.c_str(), "away", "", 0, 0, 0, ""));
     }
     if (name == "rejected") Live(s, "guest", "rejected", "", ",\"reason\":\"different mod version\"");
+    if (name.starts_with("refused")) {
+        Live(s, "guest", "rejected", "", std::string(",\"reason\":\"different mod version\",\"host_version\":\"") + (name == "refused-newer" ? "9.0.0" : "0.1.0") + "\"");
+        s.play = Play::closed;
+    }
     if (name == "closed") s.play = Play::closed;
     if (name == "crashed") { s.play = Play::closed; s.after = {{Tone::bad, "The game crashed", "Your saves are still there. Please make a problem report, so that this can be fixed."}}; }
     if (name == "report") app.note = {Tone::good, "The report is st2-report-20260101-120000.zip. Send this file with a few words about what happened.", 1e9};

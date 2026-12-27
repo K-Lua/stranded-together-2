@@ -14,6 +14,9 @@ enum class ModFile {
     unreadable,     // it is there, but Windows or a scanner does not let us look at it
 };
 struct ModDll { ModFile what = ModFile::missing; std::string version; };
+// The version information of a program of this mod. Empty: it is not one, or cannot be read.
+struct OwnFile { std::string name, version; };
+OwnFile ReadOwnFile(const fs::path& file);
 ModDll ReadModDll(const fs::path& dll, const std::string& version);
 
 } // namespace st2

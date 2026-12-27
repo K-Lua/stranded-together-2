@@ -12,10 +12,11 @@
 #include "status.hpp"
 #include "steam.hpp"
 #include "system.hpp"
+#include "update.hpp"
 
 namespace st2 {
 
-enum class Fix { none, start_steam, open_folder };
+enum class Fix { none, start_steam, open_folder, look, update };         // look: for a new version. update: one is on its way, its own card shows it
 // Something that is in the way of playing, or good to know before.
 struct Notice {
     Tone tone = Tone::bad;
@@ -46,8 +47,13 @@ struct State {
     LiveView live;
     std::string live_code;              // the code of the running host session
     std::vector<Problem> after;         // why the last game ended, when that is worth a word
+    UpdateView update;
+    bool Updating() const { return update.step >= UpdateStep::loading; }
+    bool Installing() const { return update.step >= UpdateStep::installing; }          // the program files are being moved
 };
 std::vector<Notice> Notices(const State& s);
+// Why no new version can be put in place right now; empty: it can.
+std::string WhyNoUpdate(const State& s);
 // What the next start as host begins with, as st2.ini says it: the save that was chosen while it is there, else "menu".
 std::string StartValue(const State& s);
 // The address in the host's code: SteamID64 or ip:port. Empty: not known.
@@ -63,7 +69,7 @@ struct Folders {
 
 class Launcher {
 public:
-    Launcher(Folders folders, std::string version);
+    Launcher(Folders folders, std::string version, std::shared_ptr<Http> http = SystemHttp(), Source releases = GitHub());
 
     State s;
     LocalTest test;
@@ -87,6 +93,18 @@ public:
     std::string LogTail(const fs::path& instance) const;
     fs::path Report();
 
+    // After the first picture: says how the last update ended, clears up after it, and looks for a new version, when that is switched on.
+    void Begin(Recovered last);
+    void LookForUpdate(const std::string& wanted = "");
+    void Update(const std::string& version);
+    void CancelUpdate();
+    void SeenUpdate();                                  // the player knows that he has the new version
+    // Every round of the window. `free`: no dialog and no question is open, so the files may be moved now.
+    void ReadUpdate(bool free);
+    AskGame ask_game;                                   // whether DS2.exe runs; asked from another thread too
+    int back_ms = 15000;
+    int sign_ms = 60000;
+
 private:
     void Open();
     std::string About() const;
@@ -95,6 +113,7 @@ private:
     std::future<std::string> backup_;
     std::uint32_t pid_ = 0;                             // what we started
     std::int64_t started_ = 0, seen_alive_ = 0;         // unix ms
+    Updater updater_;
 };
 
 } // namespace st2

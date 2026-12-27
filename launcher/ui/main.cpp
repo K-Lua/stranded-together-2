@@ -6,6 +6,7 @@
 #include <shellapi.h>
 #include <shobjidl.h>
 
+#include <algorithm>
 #include <chrono>
 
 #include "../resources/resource.h"
@@ -21,6 +22,11 @@ using namespace st2;
 using ui::ComPtr;
 
 constexpr wchar_t kClass[] = L"StrandedTogether2Launcher", kTitle[] = L"Stranded Together 2";
+#ifdef ST2_TEST_FEED                    // launcher_feedtest: updates itself from this PC, in the test. Nobody gets it.
+constexpr wchar_t kOnlyOne[] = L"Local\\st2-launcher-feedtest";
+#else
+constexpr wchar_t kOnlyOne[] = L"Local\\st2-launcher-window";
+#endif
 
 struct Window {
     HWND handle = nullptr;
@@ -28,6 +34,7 @@ struct Window {
     float scale = 1, new_scale = 0;
     UINT width = 0, height = 0;                                       // a new size, not yet taken over
     bool drawing = false, focus = false, lost = false;
+    bool installing = false;                                          // the program files are being moved: a few seconds without closing
     ui::App* app = nullptr;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now(), input = start;
 
@@ -88,7 +95,12 @@ LRESULT CALLBACK OnMessage(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         return 0;
     case WM_ACTIVATEAPP: if (win && w) win->focus = true; break;
-    case WM_SYSCOMMAND: if ((w & 0xFFF0) == SC_KEYMENU) return 0; break;
+    case WM_SYSCOMMAND: {
+        const WPARAM what = w & 0xFFF0;
+        if (what == SC_KEYMENU || (win && win->installing && (what == SC_MOVE || what == SC_SIZE))) return 0;       // moving a window holds up its loop
+        break;
+    }
+    case WM_CLOSE: if (win && win->installing) return 0; break;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, m, w, l);
@@ -115,19 +127,22 @@ ui::Shell MakeShell() {
     return s;
 }
 
-int RunWindow() {
+void ShowOther(HWND own) {
+    HWND other = nullptr;
+    do other = FindWindowExW(nullptr, other, kClass, nullptr); while (other && other == own);
+    if (!other) return;
+    if (IsIconic(other)) ShowWindow(other, SW_RESTORE);
+    SetForegroundWindow(other);
+}
+
+int RunWindow(const std::vector<std::wstring>& arguments) {
+    const Folders folders{OwnFolder(), OwnFolder() / L"stranded_together_2", DocumentsFolder(), LocalAppData() / L"StrandedTogether2"};
+    // Started by the launcher that this one has just replaced. It waits for a sign, and takes everything back when none comes: so no message box here.
+    const HANDLE sign = OpenHandover(arguments);
+    if (sign && ReadModDll(folders.own / L"winhttp.dll", ST2_LAUNCHER_VERSION).what != ModFile::ours) return 3;
     // One launcher: a second start brings the first one to the front.
-    const HANDLE one = CreateMutexW(nullptr, FALSE, L"Local\\st2-launcher-window");
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        if (const HWND other = FindWindowW(kClass, nullptr)) {
-            if (IsIconic(other)) ShowWindow(other, SW_RESTORE);
-            SetForegroundWindow(other);
-        }
-        return 0;
-    }
-    Launcher launcher({OwnFolder(), OwnFolder() / L"stranded_together_2", DocumentsFolder(), LocalAppData() / L"StrandedTogether2"}, ST2_LAUNCHER_VERSION);
-    launcher.LookAround();
-    launcher.ReadLive();
+    HANDLE one = sign ? nullptr : OnlyLauncher(kOnlyOne, 0);
+    if (!one && !sign) { ShowOther(nullptr); return 0; }
 
     Window win;
     const HINSTANCE self = GetModuleHandleW(nullptr);
@@ -159,9 +174,29 @@ int RunWindow() {
     DwmSetWindowAttribute(win.handle, DWMWA_CAPTION_COLOR, &caption, sizeof caption);
     DwmSetWindowAttribute(win.handle, DWMWA_BORDER_COLOR, &border, sizeof border);
     if (!win.handle || !win.g.Create(win.handle)) {
-        MessageBoxW(nullptr, L"The launcher could not open its window. Direct3D 11 is not available on this PC.", kTitle, MB_ICONERROR);
+        if (!sign) MessageBoxW(nullptr, L"The launcher could not open its window. Direct3D 11 is not available on this PC.", kTitle, MB_ICONERROR);
         return 1;
     }
+    if (sign) {
+        SetEvent(sign);
+        CloseHandle(sign);
+        if (!(one = OnlyLauncher(kOnlyOne, 15000))) {
+            ShowOther(win.handle);
+            MessageBoxW(nullptr, L"The new version is in place. Close the other window of Stranded Together 2, then start it again.", kTitle, MB_ICONINFORMATION);
+            return 0;
+        }
+    }
+    // An update that was stopped in the middle is put right before anything is read.
+    const Recovered last = GameAt(folders.own).dir.empty() ? Recovered::nothing : UpdateFolder(folders.own, folders.instance).Recover(ST2_LAUNCHER_VERSION);
+#ifdef ST2_TEST_FEED
+    const std::string feed = Utf8(_wgetenv(L"ST2_FEED") ? _wgetenv(L"ST2_FEED") : L"http://127.0.0.1:1/");
+    Launcher launcher(folders, ST2_LAUNCHER_VERSION, SystemHttp(), {feed + "feed", feed + "download/"});
+    launcher.ask_game = [] { return GameCheck::closed; };             // other tests may run the real one
+#else
+    Launcher launcher(folders, ST2_LAUNCHER_VERSION);
+#endif
+    launcher.LookAround();
+    launcher.ReadLive();
     ui::StartImGui(win.g, win.scale);
     ImGui_ImplWin32_Init(win.handle);
     {
@@ -169,6 +204,7 @@ int RunWindow() {
         win.app = &app;
         win.Draw();
         ShowWindow(win.handle, SW_SHOWDEFAULT);
+        launcher.Begin(last);
         using namespace std::chrono_literals;
         auto live = std::chrono::steady_clock::now(), look = live;
         for (bool run = true; run;) {
@@ -185,6 +221,13 @@ int RunWindow() {
             if (t - live >= 1s) { launcher.ReadLive(); live = t; }
             const bool playing = launcher.s.play == Play::starting || launcher.s.play == Play::running;
             if (t - look >= 4s && !playing) { launcher.LookAround(); look = t; }
+            if (run) launcher.ReadUpdate(app.popup == ui::Popup::none);     // a window that was just closed installs nothing
+#ifdef ST2_TEST_FEED
+            if (run && std::ranges::count(arguments, L"--update-now") && launcher.s.update.step == UpdateStep::idle && launcher.s.update.error.empty())
+                if (const Release* r = Pick(launcher.s.update.all, launcher.s.version)) launcher.Update(r->version);
+#endif
+            win.installing = launcher.s.Installing();
+            if (launcher.s.update.step == UpdateStep::restart) { run = false; ShowWindow(win.handle, SW_HIDE); }
             if (std::exchange(win.focus, false)) app.OnFocus();
             if (run && !IsIconic(win.handle)) win.Draw();
         }
@@ -195,7 +238,7 @@ int RunWindow() {
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
     g_window = nullptr;
-    CloseHandle(one);
+    CloseHandle(one);                                                 // last: a new version that waits for it reads the settings then
     return 0;
 }
 
@@ -204,7 +247,10 @@ int RunWindow() {
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
-    const int code = RunWindow();
+    int n = 0;
+    wchar_t** words = CommandLineToArgvW(GetCommandLineW(), &n);
+    const int code = RunWindow(words ? std::vector<std::wstring>(words, words + n) : std::vector<std::wstring>());
+    LocalFree(words);
     CoUninitialize();
     return code;
 }

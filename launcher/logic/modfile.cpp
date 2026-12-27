@@ -19,15 +19,17 @@ bool IsFirstVersion(const std::string& data) {
 }
 }  // namespace
 
+OwnFile ReadOwnFile(const fs::path& file) {
+    DWORD unused;
+    std::vector<std::uint8_t> info(GetFileVersionInfoSizeW(file.c_str(), &unused));
+    if (info.empty() || !GetFileVersionInfoW(file.c_str(), 0, static_cast<DWORD>(info.size()), info.data()) || VersionText(info, L"ProductName") != "Stranded Together 2") return {};
+    return {VersionText(info, L"OriginalFilename"), VersionText(info, L"ProductVersion")};
+}
+
 ModDll ReadModDll(const fs::path& dll, const std::string& version) {
     std::error_code ec;
     if (!fs::exists(dll, ec) && !ec) return {};
-    DWORD unused;
-    std::vector<std::uint8_t> info(GetFileVersionInfoSizeW(dll.c_str(), &unused));
-    if (!info.empty() && GetFileVersionInfoW(dll.c_str(), 0, static_cast<DWORD>(info.size()), info.data()) && VersionText(info, L"ProductName") == "Stranded Together 2") {
-        const std::string theirs = VersionText(info, L"ProductVersion");
-        return {theirs == version ? ModFile::ours : ModFile::other_version, theirs};
-    }
+    if (const std::string theirs = ReadOwnFile(dll).version; !theirs.empty()) return {theirs == version ? ModFile::ours : ModFile::other_version, theirs};
     const auto data = ReadFile(dll);
     if (!data) return {ModFile::unreadable, ""};
     return IsFirstVersion(*data) ? ModDll{ModFile::other_version, "0.1.0"} : ModDll{ModFile::foreign, ""};

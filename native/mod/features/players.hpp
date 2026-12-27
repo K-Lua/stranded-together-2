@@ -13,11 +13,16 @@ struct Drawn {
     double pos[3]{};          // smoothed, on the ground
     double head[3]{};         // the head joint
     std::string model;
+    double late = 0;          // ms behind the sender
 };
 // Game thread, features with an order above 10. Only bodies that are in the world.
 const std::vector<Drawn>& Bodies();
 // Metres above the head joint, where the hat or the load of that player ends (0: nothing reaches above the head). After feature gear.
 float Top(PlayerId id);
+// What the own Sam wears by its number, 0: not told to the others; and what hangs on a player's body here under that number, nullptr: nothing.
+// Entities may be used until the end of this frame.
+unsigned PieceOf(const Guid& own);
+u8* Worn(PlayerId id, unsigned piece);
 // For the body the local player sees as himself: what his Sam wears of this kind would stick out of a character with these `covers`
 // (bodies::kHat, kFace), and that character's hood as his is now.
 bool Covered(const Guid& resource, u8 covers);

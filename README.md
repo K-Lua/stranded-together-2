@@ -40,7 +40,10 @@ host's world: the same story, orders, cargo, enemies, roads, structures and vehi
 If Windows asks whether to replace a `winhttp.dll` that is not from this mod, skip it: another mod uses that file, and only one can be there. The file does nothing unless the game is started
 from the launcher, so a normal start from Steam is always the untouched game.
 
-- **Update:** extract the new zip into the same place and let Windows replace the files. Coming from 0.1.0: the launcher takes your settings and session saves over by itself; you can
+- **Update:** the launcher looks for a new version when it starts and tells you. It is loaded and installed only when you press **Update**; the look can be turned off in the settings.
+  Update together with your friends, because everybody needs the same version. Version 0.2.1 and older cannot do this yet: close the game and the launcher, extract the new zip into the same
+  place and let Windows replace the files. That always works, too. If `StrandedTogether2.exe` is ever gone after an update, take it from `stranded_together_2\update\old`.
+  Coming from 0.1.0: the launcher takes your settings and session saves over by itself; you can
   delete the folder it was in. Another mod's file that 0.1.0 had put aside is in the game's folder as `winhttp.dll.before-st2`.
 - **Remove:** delete the three. The saves of your sessions (`stranded_together_2\saves`) and the copies of your saves (`stranded_together_2\backups`) are in that folder: keep them if you want them.
 
@@ -48,7 +51,7 @@ from the launcher, so a normal start from Steam is always the untouched game.
 
 The files are new and not signed yet, so Windows may say "Windows protected your PC", and a virus scanner may call them suspicious or take them away. Version 0.1.0 of the launcher was
 called `Wacatac.B!ml` by Microsoft Defender's cloud check, which is its name for a guess. You do not have to take our word for it: read the source in this repository, [build the
-files yourself](#build-it-yourself), or wait for a signed version. If you think a warning is wrong, you can
+files yourself](#build-it-yourself), or wait for a signed version. The launcher goes online only to ask github.com for the list of versions and, when you press **Update**, to load one from there; nothing about you is sent. If you think a warning is wrong, you can
 [report the file to Microsoft](https://www.microsoft.com/wdsi/filesubmission); that helps everybody after you.
 
 ## Play
@@ -86,6 +89,8 @@ You can join at any time. After a lost connection you get what changed while you
 |---|---|
 | Joining, loading the host's world, reconnecting, the host loading a save | works in the real game |
 | Seeing each other: movement, gear, carried cargo, names, vehicles | works in the real game |
+| Shots, muzzle flashes, tracers, grenades and rockets, of players and bandits | works in the real game, new in 0.3.0. Nobody is hurt by a friend's shots or grenades. Not shown yet: grenades that wait for a signal, beams, water and fire, empty shells |
+| Every player on the map, with name; everybody's markers and routes on everybody's map | works in the real game, new in 0.3.0 |
 | Cargo, orders, deliveries, facilities, story progress | works in the real game, with [known gaps](https://github.com/TrollTaylor/stranded-together-2/issues) |
 | Structures, roads, ropes and ladders, vehicles, weather, voidout craters | works in the real game, with known gaps |
 | Bandits, ghost mechs, BTs, boss areas | works in the real game, with known gaps |
@@ -94,7 +99,7 @@ You can join at any time. After a lost connection you get what changed while you
 | Four to eight players | tested with two real games and six simulated players |
 | Steam connection between two PCs | in, but our own tests ran over the local network of one PC. [Tell us how it goes](https://github.com/TrollTaylor/stranded-together-2/issues/new) |
 
-The last full long test with two real games ran for 18 minutes without a failure; that was before 0.2.0. For 0.2.1 the first ten minutes of it went through, and leaving, coming back and the terminals were tested on their own.
+For 0.3.0 the long test with two real games and six simulated players ran in two parts, 14 minutes and 6 minutes, without a failure: the PC ran out of memory in between. Some small fixes came between the two; the second part ran with the released files.
 
 ## Report a problem
 

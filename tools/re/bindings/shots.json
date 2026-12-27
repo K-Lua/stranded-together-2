@@ -1,0 +1,20 @@
+[
+ {"name": "Bullet_Queue", "kind": "func", "va": "0x141fb5c70", "proto": "u32 (void* unused, BulletRequest*)", "confidence": "proven", "note": "every bullet of every gun, 32 a frame; copies the request"},
+ {"name": "Bullet_Create", "kind": "func", "va": "0x141fb4140", "proto": "void (const f64* from, const f64* to, i64 target, float speed, float life, u16 attack, u8 line, bool only_target, bool ignore_material, bool homing, bool show_line, bool no_collision, u16 weapon, u16 ammo)", "confidence": "proven", "note": "body of the script export CreateBullet; the attacker is the neutral entity at DSWeaponSystem+0x100"},
+ {"name": "Bullet_Damage", "kind": "func", "va": "0x141fb8b40", "proto": "void (Bullet*, Entity* hit, void* info, float)", "confidence": "proven", "note": "the only place where a bullet hurts; may run in jobs"},
+ {"name": "Bullet_Impact", "kind": "func", "va": "0x141fbaa70", "proto": "void (Bullet*)", "confidence": "proven", "note": "effect, decal and sound of the hit; the AI hears it when bullet+0x4a0 is set"},
+ {"name": "Weapon_ById", "kind": "func", "va": "0x141fbea10", "proto": "DSWeaponParameter* (void* unused, u16)", "confidence": "proven", "note": "null: unknown"},
+ {"name": "Ammo_ById", "kind": "func", "va": "0x141fbea60", "proto": "DSAmmoParameter* (void* unused, u16)", "confidence": "proven", "note": "null: unknown"},
+ {"name": "Entity_PlayEffect", "kind": "func", "va": "0x141de69e0", "proto": "i32 (Entity*, const u32* hash, u8)", "confidence": "proven", "note": "an effect of its ArtPartsEffectContainer; muzzle flash"},
+ {"name": "Sound_At", "kind": "func", "va": "0x140ac6f80", "proto": "Sound* (SoundResource*, const f64*)", "confidence": "proven", "note": "makes it; start with vt+0x90 and Sound_Submit, as CreateBullet does"},
+ {"name": "Sound_Submit", "kind": "func", "va": "0x142697600", "proto": "u64 (SoundSystem*, Sound**)", "confidence": "proven", "note": ""},
+ {"name": "SoundSystemPtr", "kind": "global", "va": "0x14a1ae7a0", "proto": "SoundSystem*", "confidence": "proven", "note": ""},
+ {"name": "WeaponSystemPtr", "kind": "global", "va": "0x14623fa50", "proto": "DSWeaponSystem*", "confidence": "proven", "note": "count and list: attacks +0x20/+0x28, weapons +0x30, ammo +0x40, projectiles +0x50; id u16 at +0x20; neutral attacker +0x100"},
+ {"name": "RTTI_DSWeaponEntity", "kind": "rtti", "va": "0x1444c0230", "proto": "", "confidence": "proven", "note": ""},
+ {"name": "RTTI_ArtPartsEffectContainerResource", "kind": "rtti", "va": "0x144205d60", "proto": "", "confidence": "proven", "note": "the effects of a weapon by hash, the muzzle flash among them"},
+ {"name": "Attack_InvalidOnBT", "kind": "func", "va": "0x140ac2330", "proto": "void (const void* hit, Entity* attacker, u16 weapon, u32 serial, u16 attack)", "confidence": "proven", "note": "a second way a bullet hurts: one that goes through a BT"},
+ {"name": "Weapon_MuzzleEffects", "kind": "func", "va": "0x1420292c0", "proto": "void (DSProjectileWeaponBehavior*)", "confidence": "proven", "note": "once a shot, before the projectiles; launchers too. +0x50 weapon"},
+ {"name": "BulletSystemPtr", "kind": "global", "va": "0x14623fa48", "proto": "DSBulletSystem*", "confidence": "proven", "note": "+0xc requests waiting (32), +0x271420 bullets in the air (512)"},
+ {"name": "Weapon_ShotSound", "kind": "func", "va": "0x142029300", "proto": "void (DSProjectileWeaponBehavior*)", "confidence": "proven", "note": "vt+0x168 of what makes the sound of a shot; only compared"},
+ {"name": "Weapon_Fires", "kind": "func", "va": "0x141fa9850", "proto": "void (DSWeaponEntity*, void*, void*, void*)", "confidence": "proven", "note": "second weapon update: works off behaviour+0x4D1 (fired in this frame), for every kind of weapon"}
+]

@@ -19,6 +19,7 @@
 #include <thread>
 
 #include "mod/features/cargo_rules.hpp"
+#include "mod/features/map_rules.hpp"
 #include "mod/types.hpp"
 #include "net/udp_transport.hpp"
 
@@ -30,7 +31,7 @@ static u64 NowMs() { return static_cast<u64>(std::chrono::duration_cast<std::chr
 
 // As the features define them: how many fields, and whether players make such objects. The host refuses to work with a guest who differs.
 struct Shape { u8 type; unsigned fields; bool made; };
-constexpr Shape kShapes[] = {{kPresence, 1, true}, {kBody, 1, true}, {kLook, 1, true}, {kGear, 64, true}, {kSession, 1, false},
+constexpr Shape kShapes[] = {{kPresence, 1, true}, {kBody, 1, true}, {kLook, 1, true}, {kGear, 64, true}, {kSession, 1, false}, {kPins, 5, true},
     {kCargo, 2, false}, {cargo::kCargoHead, 1, false}, {kMission, 2, false}, {kFact, 2, false}, {kQpid, 1, false}, {kHousehold, 1, false}, {kScene, 1, true},
     {kEnemy, 4, false}, {kCamp, 1, false}, {kBoss, 1, false}, {33, 8, true}, {kStructure, 3, false}, {kVehicle, 3, false}, {kWeather, 5, true}, {kRoad, 1, false}};
 
@@ -63,6 +64,7 @@ public:
             node_->replica().Register(s.type, t);
         }
         refused_ = asked_ = 0;
+        next_mark_ = 0;
     }
     void Leave(bool goodbye) { if (goodbye && node_) node_->Close(NowMs()); node_.reset(); }
     void Tick(u64 now) {
@@ -75,7 +77,7 @@ public:
             std::memcpy(&a, e.data.data(), sizeof a);
             refused_ += !a.ok;
         }
-        if (node_->state() == Node::State::up && now >= next_) { next_ = now + 33; Double(); Drive(); }
+        if (node_->state() == Node::State::up && now >= next_) { next_ = now + 33; Double(); Drive(); Mark(now); }
     }
     bool Order(u64 id, u8 op) {
         MissionAsk a;
@@ -179,6 +181,20 @@ private:
         p.moving = 1;
         node_->replica().Set(key, 1, &p, sizeof p);
     }
+    // Markers of his own beside that place: A alone, which moves every 20 s, and a whole route B.
+    void Mark(u64 now) {
+        if (!at_.area || now < next_mark_) return;
+        const ObjKey mine = MakeKey(kPins, MadeId(node_->self(), 0));
+        if (!node_->replica().Create(mine)) return;
+        next_mark_ = now + 20000;
+        const auto point = [&](u8 i, double x, double y) {
+            return map::PinWire{i, static_cast<u8>(i + 1), map::kOnMap | map::kInHud, 0, {static_cast<float>(at_.pos[0] + x), static_cast<float>(at_.pos[1] + y), static_cast<float>(at_.pos[2])}};
+        };
+        const map::Group single{at_.area, {point(0, 100.0 + 10 * static_cast<int>(now / 20000 % 5), 40 * n_)}};
+        map::Group route{at_.area, {}};
+        for (u8 i = 0; i < map::kLastNumber; ++i) route.points.push_back(point(i, -100 - 50 * i, 40 * n_ + (i % 2 ? 20 : 0)));
+        for (unsigned g = 0; g < 2; ++g) { const Bytes b = map::Pack(g ? route : single); node_->replica().Set(mine, g, b.data(), b.size()); }
+    }
     // The double of the first real player: what that one is, some steps beside him.
     void Double() {
         if (g_stand) return;
@@ -195,6 +211,8 @@ private:
         const double a = 0.9 * n_, dx = 2.5 * std::cos(a), dy = 2.5 * std::sin(a);
         at_.pos[0] += dx;
         at_.pos[1] += dy;
+        at_.last_pos[0] += dx;
+        at_.last_pos[1] += dy;
         for (const u8 type : kDoubled) {
             const Object* o = r.Find(MakeKey(type, MadeId(who, 0)));
             const ObjKey mine = MakeKey(type, MadeId(node_->self(), 0));
@@ -220,7 +238,7 @@ private:
     std::unique_ptr<UdpTransport> udp_;
     std::unique_ptr<Node> node_;
     PresenceWire at_;
-    u64 next_ = 0;
+    u64 next_ = 0, next_mark_ = 0;
     u32 asked_ = 0, refused_ = 0, paid_ = 0;
     u32 run_ = static_cast<u32>(NowMs()) * 31 + static_cast<u32>(n_);
     u64 ride_ = 0;

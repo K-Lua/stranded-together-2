@@ -43,27 +43,35 @@ void Hint(Icon icon, ImU32 icon_color, const std::string& text, ImU32 color = co
     Text(text, color, kSmall, nullptr, room);
 }
 
-// A card that says something, with a button at its right. True: the button was pressed.
-bool Message(const char* id, Tone tone, const std::string& title, const std::string& text, const std::string& button = "") {
-    bool pressed = false;
+struct Choice { std::string text; bool main = false, on = true; };
+// A card that says something, with buttons at its right, or a bar for how far something is. Which button was pressed, or -1.
+int Card(const char* id, Tone tone, const std::string& title, const std::string& text, const std::vector<Choice>& buttons, float part = -1) {
+    int pressed = -1;
     const ImU32 color = ToneColor(tone);
     BeginCard(id, col::Fade(color, 0.45f));
     Badge(ToneIcon(tone), color, 34);
     ImGui::BeginGroup();
-    const float side = button.empty() ? 0 : ButtonWidth(button, Icon::none) + Px(16), room = Room() - side;
+    float side = buttons.empty() ? 0 : Px(8);
+    for (const Choice& b : buttons) side += ButtonWidth(b.text, Icon::none) + Px(8);
+    const float room = Room() - side;
     const float top = ImGui::GetCursorPosY();
     Text(title, col::kText, kBody, F().semibold, room);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Px(5));
     Text(text, col::kDim, kSmall, nullptr, room);
+    if (part >= 0) Bar(part, room, col::kCool);
     ImGui::EndGroup();
-    if (!button.empty()) {
+    float x = ImGui::GetWindowWidth() - Px(18) - side + Px(16);
+    for (std::size_t i = 0; i < buttons.size(); ++i) {
         ImGui::SameLine();
-        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - Px(18) - ButtonWidth(button, Icon::none));
-        ImGui::SetCursorPosY(top + Px(2));
-        pressed = Button(button, Look::secondary);
+        ImGui::SetCursorPos({x, top + Px(2)});
+        if (Button(buttons[i].text, buttons[i].main ? Look::primary : Look::secondary, Icon::none, buttons[i].on)) pressed = static_cast<int>(i);
+        x += ButtonWidth(buttons[i].text, Icon::none) + Px(8);
     }
     EndCard();
     return pressed;
+}
+bool Message(const char* id, Tone tone, const std::string& title, const std::string& text, const std::string& button = "") {
+    return Card(id, tone, title, text, button.empty() ? std::vector<Choice>() : std::vector<Choice>{{button}}) == 0;
 }
 
 // Two columns of the same width: Columns c; ...; c.Next(); ...; c.End();
@@ -152,11 +160,11 @@ App::App(Launcher& launcher, Shell shell, Picture logo) : l_(launcher), shell_(s
 }
 
 void App::OnFocus() {
-    if (!shell_.clipboard || Playing() || popup != Popup::none || !l_.s.placed) return;
+    if (!shell_.clipboard || Playing() || l_.s.Updating() || popup != Popup::none || !l_.s.placed) return;
     const std::string text = shell_.clipboard();
     if (text.empty() || text == offered_ || text.size() > 400) return;
     const CodeCheck c = CheckCode(text, l_.s.set.host_secret, l_.s.version);
-    if (c.state != CodeState::good && c.state != CodeState::version) return;
+    if (!c.joins() && c.state != CodeState::version) return;
     offered_ = text;
     const std::string code = FormatCode(c.code);
     if (code == typed_code) return;
@@ -202,7 +210,7 @@ void App::Report() {
 
 void App::Frame(double time) {
     time_ = time;
-    moving_ = l_.s.play == Play::starting || l_.s.test_runs || l_.s.copying || note.until > time;
+    moving_ = l_.s.play == Play::starting || l_.s.test_runs || l_.s.copying || l_.s.update.step != UpdateStep::idle || note.until > time;
     if (l_.BackupDone(backup_error)) {
         if (backup_error.empty()) StartNow();
         else popup = Popup::backup_failed;
@@ -216,6 +224,7 @@ void App::Frame(double time) {
     ImGui::SetNextWindowPos(v->Pos);
     ImGui::SetNextWindowSize(v->Size);
     ImGui::Begin("##root", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
+    ImGui::BeginDisabled(l_.s.Installing());
     Sidebar();
     ImGui::SameLine(0, 0);
     ImGui::BeginGroup();
@@ -239,6 +248,7 @@ void App::Frame(double time) {
     ImGui::EndChild();
     if (footer) Footer();
     ImGui::EndGroup();
+    ImGui::EndDisabled();
     Popups();
     ImGui::End();
 }
@@ -292,6 +302,7 @@ void App::Sidebar() {
     if (s.play == Play::starting) { tone = Tone::busy; text = "Starting the game"; }
     else if (s.play == Play::running) { tone = s.live.tone; text = s.live.state == "up" ? "Playing" : s.live.state == "rejected" || s.live.state == "failed" ? "Not connected" : "Connecting"; }
     else if (s.test_runs) { tone = Tone::busy; text = "Local test"; }
+    else if (s.Updating() && s.update.step != UpdateStep::stuck) { tone = Tone::busy; text = "Updating"; }
     else if (Blocked()) { tone = Tone::bad; text = "Not ready"; }
     const float b = o.y + h - Px(56);
     d->AddLine({o.x + Px(16), b - Px(12)}, {o.x + w - Px(16), b - Px(12)}, col::kBorder);
@@ -305,13 +316,74 @@ void App::Sidebar() {
 void App::Notices() {
     int id = 0;
     for (const Notice& n : st2::Notices(l_.s)) {
+        if (n.fix == Fix::update) continue;
         ImGui::PushID(id++);
         if (Message("##notice", n.tone, n.title, n.text, n.button)) {
             if (n.fix == Fix::start_steam && shell_.open) shell_.open(L"steam://open/main");
             if (n.fix == Fix::open_folder && shell_.open) shell_.open(l_.folders().own);
+            if (n.fix == Fix::look) LookForUpdate();
         }
         ImGui::PopID();
     }
+}
+
+bool App::UpdateCard(bool offer) {
+    const State& s = l_.s;
+    const UpdateView& u = s.update;
+    const std::string why = WhyNoUpdate(s);
+    if (s.Installing()) {
+        Card("##update", Tone::busy, "Installing version " + u.version, "The launcher starts again by itself. It cannot be closed for a moment.", {});
+    } else if (u.step == UpdateStep::stuck) {
+        Card("##update", Tone::bad, "Version " + u.version + " was not installed", u.error, {});
+    } else if (s.Updating()) {
+        if (Card("##update", Tone::busy, "Loading version " + u.version, "It comes from the mod's page on GitHub.", {{"Cancel"}}, u.part) == 0) l_.CancelUpdate();
+    } else if (!u.error.empty()) {
+        // After an interrupted one the launcher does not know which version it was: then it is the newest.
+        const Release* again = Pick(u.all, s.version, u.version);
+        std::vector<Choice> b;
+        if (again) b.push_back({"Try again", false, why.empty()});
+        b.push_back({"Open the page"});
+        const int pressed = Card("##update", Tone::bad, u.version.empty() ? "The last update did not work" : "Version " + u.version + " was not installed", u.error, b);
+        if (pressed == 0 && again) UpdateTo(std::string(again->version));
+        else if (pressed >= 0) OpenPage(u.version);
+    } else if (!u.updated_to.empty()) {
+        if (Message("##update", Tone::good, "You have version " + u.updated_to + " now", "Your friends need it too. If you host, send them your code again.", "Fine")) l_.SeenUpdate();
+    } else if (const Release* r = offer ? Pick(u.all, s.version) : nullptr) {
+        const std::string version = r->version;
+        const int pressed = Card("##update", Tone::busy, "Version " + version + " is there",
+                                 "You have " + s.version + ". " + (why.empty() ? "Everybody you play with needs the same version: update together." : why), {{"Update", true, why.empty()}, {"What is new"}});
+        if (pressed == 0) UpdateTo(version);
+        if (pressed == 1) OpenPage(version);
+    } else return false;
+    return true;
+}
+
+void App::UpdateTo(const std::string& version) {
+    if (page != Page::host && page != Page::settings) {
+        // The new launcher opens on the Join page with the same code.
+        l_.s.set.role = Role::guest;
+        if (const CodeCheck c = Check(); c.joins() || c.state == CodeState::version) l_.s.set.join_code = FormatCode(c.code);
+        l_.Save();
+    }
+    l_.Update(version);
+}
+
+void App::HostVersion(const std::string& theirs) {
+    const State& s = l_.s;
+    const UpdateView& u = s.update;
+    if (s.Updating() || (!u.error.empty() && u.version == theirs)) return;       // the other card says all
+    const std::string title = "The host has version " + theirs, mine = "You have " + s.version + ". ";
+    const bool asked = u.wanted == theirs;
+    if (CompareVersions(theirs, s.version) < 0) Message("##host", Tone::warn, title, mine + "The host has to update to play with you.");
+    else if (Pick(u.all, s.version, theirs)) {
+        const std::string why = WhyNoUpdate(s);
+        const int pressed = Card("##host", Tone::warn, title, mine + (why.empty() ? "You need the same one to join." : why), {{"Update to " + theirs, true, why.empty()}, {"What is new"}});
+        if (pressed == 0) UpdateTo(theirs);
+        if (pressed == 1) OpenPage(theirs);
+    } else if (u.step == UpdateStep::looking) Message("##host", Tone::busy, title, mine + "Looking for it on the mod's page.");
+    else if (asked && u.looked && u.look_error.empty()) {
+        if (Message("##host", Tone::bad, title, mine + "Version " + theirs + " is not on the mod's page, or cannot be taken from there. Ask the host where it is from.", "Open the page")) OpenPage("");
+    } else if (Message("##host", Tone::warn, title, mine + (asked && !u.look_error.empty() ? u.look_error : "You need the same one to join."), "Look for version " + theirs)) l_.LookForUpdate(theirs);
 }
 
 std::string& App::Picked(Whose whose) {
@@ -356,7 +428,7 @@ void App::Footer() {
     const auto notices = st2::Notices(s);
     for (const Notice& n : notices) if (n.blocks && !blocked) blocked = &n;
     const CodeCheck c = Check();
-    const bool playing = Playing(), copying = l_.s.copying, ready = !playing && !blocked && !copying && (host || c.state == CodeState::good);
+    const bool playing = Playing(), copying = l_.s.copying, ready = !playing && !blocked && !copying && (host || c.joins());
     bool pressed;
     if (playing) pressed = Button("Show the session", Look::secondary, Icon::live, true, {210, 52});
     else pressed = Button(host ? "Start and host" : "Join the game", Look::primary, Icon::play, ready, {210, 52});
@@ -368,9 +440,10 @@ void App::Footer() {
     if (playing) text = "The game is running. What you change here counts from the next start.";
     else if (copying) { tone = Tone::busy; text = "Copying your saves first. The game starts in a moment."; }
     else if (!error.empty()) { tone = Tone::bad; text = error; }
+    else if (blocked && blocked->fix == Fix::update) { tone = blocked->tone; text = blocked->title + ". " + blocked->text; }
     else if (blocked) { tone = Tone::bad; text = blocked->title + ". See above for what to do."; }
     else if (note.until > time_) { tone = note.tone; text = note.text; }
-    else if (!host && c.state != CodeState::good) text = c.state == CodeState::empty ? "First paste the code you got from the host." : "You cannot join with this code. The reason is below it.";
+    else if (!host && !c.joins()) text = c.state == CodeState::empty ? "First paste the code you got from the host." : "You cannot join with this code. The reason is below it.";
     const float room = Room(), high = F().regular->CalcTextSizeA(Px(kSmall), FLT_MAX, room - Px(25), text.c_str()).y;
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::max(0.0f, (Px(52) - high) / 2));
     Hint(ToneIcon(tone), ToneColor(tone), text, tone == Tone::bad ? col::kText : col::kDim);
@@ -386,6 +459,7 @@ void App::Footer() {
 void App::HostPage() {
     State& s = l_.s;
     Title("Host a game", "Your world and your save. Friends come in with the join code.");
+    UpdateCard(true);
     Notices();
 
     const std::string code = HostCode(s);
@@ -481,11 +555,14 @@ void App::BackupLine() {
 
 void App::JoinPage() {
     Title("Join a friend", "You play in the host's world. Your own saves are never opened or changed.");
+    const CodeCheck c = Check();
+    // With a host's code it is the host's version that counts, not the newest one.
+    const bool newer_host = c.state == CodeState::version && ValidVersion(c.code.version);
+    UpdateCard(!c.joins() && !newer_host);
     Notices();
 
     Label("JOIN CODE FROM THE HOST");
-    const CodeCheck c = Check();
-    const ImU32 border = c.state == CodeState::good ? col::Fade(col::kGood, 0.7f) : c.state == CodeState::empty ? 0 : col::Fade(col::kBad, 0.7f);
+    const ImU32 border = c.state == CodeState::good ? col::Fade(col::kGood, 0.7f) : c.state == CodeState::older ? col::Fade(col::kWarn, 0.7f) : c.state == CodeState::empty ? 0 : col::Fade(col::kBad, 0.7f);
     const float paste = ButtonWidth("Paste", Icon::paste);
     if (Field("##typed", typed_code, "DST2-...", Room() - paste - Px(10), border, !Playing(), true)) error.clear();
     ImGui::SameLine(0, Px(10));
@@ -494,12 +571,18 @@ void App::JoinPage() {
         if (typed_code.size() > 400) typed_code.resize(400);
         error.clear();
     }
+    // What the host said in the last game is newer than what is in the code.
+    const std::string& said = l_.s.live.host_version;
+    const bool other_said = !newer_host && !said.empty() && !Playing() && (c.state == CodeState::empty || (c.joins() && FormatCode(c.code) == l_.s.set.join_code));
     if (c.state == CodeState::empty) Hint(Icon::info, col::kFaint, "The host finds the code on the Host page. If you copied it already, just press Paste.");
     else if (c.state == CodeState::good) {
-        std::string text = c.code.version.empty() ? "The code is fine. It does not say which version the host has." : "The code is fine, and the host has the same version as you.";
+        std::string text = other_said ? "The code is fine." : c.code.version.empty() ? "The code is fine. It does not say which version the host has." : "The code is fine, and the host has the same version as you.";
         if (!c.code.steam_id()) text += " It leads to a PC in your own network.";
         Hint(Icon::check, col::kGood, text, col::kText);
-    } else Hint(Icon::warning, col::kBad, c.text, col::kText);
+        if (const Release* r = other_said ? nullptr : Pick(l_.s.update.all, l_.s.version)) Hint(Icon::info, col::kFaint, "Version " + r->version + " is there, but your host still had " + l_.s.version + ". Update together.");
+    } else if (!newer_host) Hint(Icon::warning, c.state == CodeState::older ? col::kWarn : col::kBad, c.text, col::kText);
+    if (newer_host) HostVersion(c.code.version);
+    else if (other_said) HostVersion(said);
     Gap(4);
     Characters(Role::guest);
     Gap(0);
@@ -542,13 +625,17 @@ void App::LivePage() {
     const auto show = [&](const std::vector<Problem>& list) {
         for (const Problem& p : list) {
             ImGui::PushID(id++);
-            Message("##problem", p.tone, p.title, p.advice);
+            if (Message("##problem", p.tone, p.title, p.advice, p.look ? "Look for an update" : "")) LookForUpdate();
             ImGui::PopID();
         }
     };
     show(s.after);
     if (s.play == Play::running) show(v.problems);
     if (s.play == Play::closed) {
+        if (!v.host_version.empty()) {
+            UpdateCard(false);
+            HostVersion(v.host_version);
+        }
         if (Button(s.role == Role::host ? "Back to Host" : "Back to Join", Look::secondary, s.role == Role::host ? Icon::host : Icon::join)) page = s.role == Role::host ? Page::host : Page::join;
         if (!s.after.empty()) {
             ImGui::SameLine();
@@ -677,6 +764,9 @@ void App::SettingsPage() {
     EndCard();
     Gap(2);
 
+    NewVersions();
+    Gap(2);
+
     Label("HELP");
     if (Button("Make a problem report", Look::secondary, Icon::zip)) Report();
     ImGui::SameLine();
@@ -692,6 +782,24 @@ void App::SettingsPage() {
     ImGui::BeginGroup();
     Text("Adds a page with a test of two games on this PC, a start without friends, and the log. Nobody needs it to play.", col::kDim, kSmall);
     ImGui::EndGroup();
+}
+
+void App::NewVersions() {
+    State& s = l_.s;
+    const UpdateView& u = s.update;
+    Label("LOOK FOR A NEW VERSION WHEN THE LAUNCHER STARTS");
+    int on = s.set.update_check;
+    if (Segmented("##updates", {"Off", "On"}, on, Px(180))) { s.set.update_check = on != 0; l_.Save(); }
+    ImGui::SameLine(0, Px(12));
+    if (Button("Look now", Look::secondary, Icon::refresh, u.step == UpdateStep::idle)) l_.LookForUpdate();
+    ImGui::SameLine();
+    if (Button("Open the page", Look::quiet)) OpenPage("");
+    if (UpdateCard(true)) {}
+    else if (u.step == UpdateStep::looking) Hint(Icon::clock, col::kCool, "Looking.");
+    else if (!u.look_error.empty()) Hint(Icon::warning, col::kWarn, u.look_error);
+    else if (u.looked && !u.usable) Hint(Icon::warning, col::kWarn, "There is a version that the launcher cannot load by itself. Look on the page.");
+    else if (u.looked) Hint(Icon::check, col::kGood, "You have the latest version.");
+    Hint(Icon::info, col::kFaint, "It asks github.com for the list of versions. Nothing about you, your game or your friends is sent.");
 }
 
 // Everything a player does not need.

@@ -22,7 +22,7 @@ struct PlayerRow {
     bool self = false;
 };
 
-struct Problem { Tone tone = Tone::warn; std::string title, advice; };
+struct Problem { Tone tone = Tone::warn; std::string title, advice; bool look = false; };      // look: a newer version of the mod may help
 
 struct LiveView {
     bool valid = false;         // there is a status of this run
@@ -34,6 +34,7 @@ struct LiveView {
     std::string title, text;    // the big line and the one below it
     std::vector<PlayerRow> players;
     int max_players = 0;
+    std::string host_version;   // only when the host refused because of it
     std::vector<Problem> problems;
 };
 // `now`: unix ms.

@@ -4,7 +4,7 @@
 cd "$(dirname "$0")/.." || exit 1
 V=$(sed -n 's/^project(StrandedTogether2 VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
 [ -n "$V" ] || { echo "no version in CMakeLists.txt"; exit 1; }
-case $V in 0.1.0|0.2.0) echo "$V is released: its files stay as they are"; exit 1;; esac
+case $V in 0.1.0|0.2.0|0.2.1) echo "$V is released: its files stay as they are"; exit 1;; esac
 BUILD=build-package FEATURES= tools/build.sh > build/package-mod.log 2>&1 &
 mod=$!
 { cmake -S launcher -B build-launcher -G "Visual Studio 17 2022" -A x64 && cmake --build build-launcher --config Release -- -v:m -nologo; } > build/package-launcher.log 2>&1 &
@@ -46,14 +46,18 @@ SAVES
   "Continue the session": that is the mod's own, newer save.
 
 UPDATE
-  Close the game and the launcher, extract the new zip into the game's folder and let Windows replace the files.
+  The launcher looks for a new version when it starts and says so. It loads and installs one only when you press Update. Update together
+  with your friends: everybody needs the same version. You can turn the look off on the Settings page.
+  By hand: close the game and the launcher, extract the new zip into the game's folder and let Windows replace the files.
+  If StrandedTogether2.exe is gone after an update, take it from stranded_together_2\\update\\old.
 
 REMOVE
   Delete the three from the game's folder. Your settings and the copies of your saves are in stranded_together_2: keep what you want to keep.
 
 VIRUS SCANNERS
   This program is new and not signed yet, so Windows may warn about it, and a virus scanner may call it suspicious or take it away: it starts a
-  game, and winhttp.dll changes how that game works, which is what a scanner looks out for. You do not have to take our word for it. The complete source is
+  game, loads its own updates from the address below when you press Update, and winhttp.dll changes how that game works, which is what a
+  scanner looks out for. You do not have to take our word for it. The complete source is
   public (address below), you can read it and build the same files from it, or wait until there is a signed version. If you think that the
   warning is wrong, you can report the file to Microsoft: https://www.microsoft.com/wdsi/filesubmission
 
@@ -79,4 +83,7 @@ with zipfile.ZipFile(top + ".zip") as z:
         if z.read(n) != open(os.path.join(top, n), "rb").read(): sys.exit(n + " is damaged in the zip")
 print("the zip holds exactly: " + ", ".join(have))
 PACK
+# The launchers that players have must be able to take it: the same check that they do.
+build-launcher/Release/launcher_tool.exe --check-update "$D.zip" "$V" || { rm -f "$D.zip"; exit 1; }
+sha256sum "$D.zip"
 tail -3 build/package-test1.log | head -1; tail -3 build/package-test2.log | head -1; ls -la "$D" "$D/stranded_together_2" "$D.zip"

@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <thread>
 
 #include "report.hpp"
 
@@ -52,6 +53,8 @@ std::string StartValue(const State& s) {
 std::vector<Notice> Notices(const State& s) {
     std::vector<Notice> n;
     if (!s.placed) return {{Tone::bad, "Put these files into the game's folder", "StrandedTogether2.exe has to lie beside DS2.exe."}};
+    if (s.update.step == UpdateStep::stuck) return {{Tone::bad, "Not all files are back after the update", "See above for what to do.", Fix::update}};
+    if (s.Updating()) return {{Tone::busy, "Version " + s.update.version + " is on its way", "The launcher starts again by itself when it is in place.", Fix::update}};
     const auto folder = [&](std::string title, std::string text) { n.push_back({Tone::bad, std::move(title), std::move(text), Fix::open_folder, "Open the folder"}); };
     switch (s.mod.what) {
     case ModFile::ours: break;
@@ -82,11 +85,23 @@ std::vector<Notice> Notices(const State& s) {
         n.push_back({Tone::warn, "The version of your game is not known", "Steam's information about it could not be read. If the mod does not fit, it says so and stays off.", Fix::none, "", false});
     else if (!s.game.dir.empty() && s.game.build != kKnownBuild)
         n.push_back({Tone::warn, "The mod does not know this version of the game",
-                     std::string("It was made for build ") + kKnownBuild + ", yours is " + s.game.build + ". You can try: parts that do not fit stay off. Look for a newer version of the mod.", Fix::none, "", false});
+                     std::string("It was made for build ") + kKnownBuild + ", yours is " + s.game.build + ". You can try: parts that do not fit stay off.", Fix::look, "Look for an update", false});
     return n;
 }
 
-Launcher::Launcher(Folders folders, std::string version) : test(folders.instance / L"local", folders.old), dirs_(std::move(folders)) {
+std::string WhyNoUpdate(const State& s) {
+    if (!s.placed) return "The launcher does not lie in the game's folder.";
+    if (s.play == Play::starting || s.play == Play::running || s.game_runs_alone || s.test_runs) return "Close the game first.";
+    if (s.copying) return "Your saves are being copied right now.";
+    if (s.mod.what == ModFile::foreign) return "The winhttp.dll in the game's folder is another mod's.";
+    if (s.mod.what == ModFile::unreadable) return "winhttp.dll in the game's folder cannot be opened.";
+    if (!s.writable) return "The game's folder cannot be written to.";
+    return "";
+}
+
+Launcher::Launcher(Folders folders, std::string version, std::shared_ptr<Http> http, Source releases)
+    : test(folders.instance / L"local", folders.old), dirs_(std::move(folders)), updater_(std::move(http), std::move(releases), version, dirs_.instance) {
+    ask_game = [] { const auto runs = ProgramRuns(kGameExe); return !runs ? GameCheck::unknown : *runs ? GameCheck::runs : GameCheck::closed; };
     s.version = std::move(version);
     s.placed = !GameAt(dirs_.own).dir.empty();
     s.set.host_secret = NewSecret(RandomBytes);
@@ -114,11 +129,11 @@ void Launcher::LookAround() {
     s.elsewhere = s.placed ? fs::path() : FindGame(s.steam.dir).dir;
     if (!s.placed) return;
     if (!open_) Open();
-    s.mod = ReadModDll(dirs_.own / L"winhttp.dll", s.version);
+    if (s.update.step < UpdateStep::stuck) s.mod = ReadModDll(dirs_.own / L"winhttp.dll", s.version);        // else the file is just being moved
     s.lan = LanAddresses();
     s.saves = FindSaves(dirs_.documents, dirs_.instance, s.steam.account.id, &s.saves);
     s.backup = NewestBackup(BackupFolder());
-    s.game_runs_alone = s.play != Play::starting && s.play != Play::running && FindProcess(kGameExe) != 0;
+    s.game_runs_alone = s.play != Play::starting && s.play != Play::running && ask_game() == GameCheck::runs;
 }
 
 void Launcher::ReadLive() {
@@ -148,7 +163,7 @@ void Launcher::ReadLive() {
         if (!v.valid && started_ && now - started_ > 90000)
             s.after = {{Tone::warn, "The mod has not reported from the game yet",
                 s.game.build == kKnownBuild ? "If the game's menu is there and nothing changes here, the mod did not load. Close the game, start it from here again, and make a problem report if it stays like this."
-                                            : "Your version of the game is new to the mod, so the mod probably stayed off. Close the game and look for a newer version of the mod."}};
+                                            : "Your version of the game is new to the mod, so the mod probably stayed off. Close the game; a newer version of the mod may help.", s.game.build != kKnownBuild}};
         return;
     }
     if (s.play != Play::starting && s.play != Play::running) return;
@@ -245,10 +260,64 @@ std::string Launcher::About() const {
     const ModFile m = s.mod.what;
     t += "winhttp.dll: " + (m == ModFile::missing ? "none" : m == ModFile::ours ? "ours" : m == ModFile::other_version ? "ours, version " + s.mod.version : m == ModFile::foreign ? "somebody else's" : std::string("cannot be read")) + "\n";
     t += std::string("Connection: ") + (s.set.lan ? "LAN" : "Steam") + ", players up to " + std::to_string(s.set.max_players) + ", character " + (s.set.character.empty() ? "not picked" : s.set.character) + "\n";
+    t += "Update check: " + std::string(s.set.update_check ? "on" : "off") + (s.update.error.empty() ? "" : ", last update: " + s.update.error) + "\n";
     for (const Notice& n : Notices(s)) t += "Notice: " + n.title + "\n";
     for (const Problem& p : s.live.problems) t += "Problem: " + p.title + " | " + p.advice + "\n";
     for (const Problem& p : s.after) t += "Problem: " + p.title + "\n";
     return t;
+}
+
+void Launcher::Begin(Recovered last) {
+    if (last == Recovered::finished) s.update.updated_to = s.version;
+    if (last == Recovered::undone)
+        s.update.error = s.mod.what == ModFile::missing || s.mod.what == ModFile::other_version
+            ? "The last update was interrupted. The launcher is back, but winhttp.dll is not that of your version. Extract the zip of version " + s.version + " into the game's folder again."
+            : "The last update was interrupted. Your version was put back.";
+    if (last == Recovered::stuck) s.update.error = "The last update was interrupted, and not all files are back yet. Close the game and other programs that may use them, then start the launcher again.";
+    if (last != Recovered::nothing)
+        UpdateLog(dirs_.instance, s.version + " starts: the last update is " + (last == Recovered::finished ? "done" : last == Recovered::undone ? "undone" : last == Recovered::foreign ? "neither version's" : "stuck"));
+    updater_.Begin(s.update);
+    if (!s.placed) return;
+    // The program that was replaced may still be ending. What cannot be deleted now is deleted at a later start.
+    std::thread([own = dirs_.own, instance = dirs_.instance, version = s.version] {
+        UpdateFolder left(own, instance);
+        left.patience_ms = 10000;
+        left.CleanUp(version);
+    }).detach();
+    if (s.set.update_check) LookForUpdate();
+}
+void Launcher::LookForUpdate(const std::string& wanted) {
+    if (!s.placed) return;
+    updater_.Look(wanted);
+    ReadUpdate(false);
+}
+void Launcher::Update(const std::string& version) {
+    if (!s.placed || s.Updating()) return;
+    updater_.sign_ms = sign_ms;
+    updater_.back_ms = back_ms;
+    updater_.Load(version, dirs_.own, ask_game);
+    ReadUpdate(false);
+}
+void Launcher::CancelUpdate() {
+    updater_.Cancel();
+    ReadUpdate(false);
+}
+void Launcher::SeenUpdate() {
+    updater_.Seen();
+    ReadUpdate(false);
+    s.update.updated_to.clear();
+}
+void Launcher::ReadUpdate(bool free) {
+    if (!updater_.used()) return;
+    s.update = updater_.View();
+    if (s.update.step != UpdateStep::ready || !free) return;
+    LookAround();
+    if (const std::string why = WhyNoUpdate(s); !why.empty()) updater_.Stop(why);
+    else {
+        Save();                                         // the new launcher reads it
+        updater_.Go();
+    }
+    s.update = updater_.View();
 }
 
 fs::path Launcher::Report() {

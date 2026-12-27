@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <cstdio>
+#include <utility>
 
 #include "mock.hpp"
 
@@ -10,6 +11,17 @@ using namespace st2;
 
 static int g_bad = 0, g_checks = 0;
 #define CHECK(x) (++g_checks, (x) ? void() : (++g_bad, void(std::printf("%s:%d: %s\n", __FILE__, __LINE__, #x))))
+
+// Instead of the network: `list` once, then never an answer, until the launcher does not want one any more.
+struct OneAnswer final : Http {
+    std::string list;
+    NetResult Get(const std::string&, std::uint64_t, std::string& body, Progress& p) override {
+        body = std::exchange(list, "");
+        if (!body.empty()) return {};
+        while (!p.cancel) Sleep(5);
+        return {NetError::cancelled};
+    }
+};
 
 struct Player {
     Launcher& l;
@@ -66,7 +78,8 @@ int main() {
     fs::create_directories(dir / L"saves");
     fs::path picked = dir / L"saves";
     shell.pick_folder = [&] { return picked; };
-    Launcher launcher({dir / L"game", dir / L"game" / L"stranded_together_2", dir / L"docs", dir / L"old"}, ST2_LAUNCHER_VERSION);
+    const auto http = std::make_shared<OneAnswer>();
+    Launcher launcher({dir / L"game", dir / L"game" / L"stranded_together_2", dir / L"docs", dir / L"old"}, ST2_LAUNCHER_VERSION, http, {"feed", "zips/"});
     ui::App app(launcher, shell, {});
     Player p{launcher, app};
     const Settings& set = launcher.s.set;
@@ -212,13 +225,87 @@ int main() {
     CHECK(app.popup == ui::Popup::none && app.error.starts_with("The game did not start."));
     CloseHandle(locked);
 
+    // New versions: every button of the cards.
+    const auto page = [](const char* version) { return fs::path(Wide(PageAddress(version))); };
+    const auto asks = [&](const char* version) {
+        const UpdateView& u = launcher.s.update;
+        const bool yes = u.step == UpdateStep::loading && u.version == version && launcher.s.Updating();
+        launcher.CancelUpdate();
+        return yes && launcher.s.update.step == UpdateStep::idle;
+    };
+    for (const char* v : {"9.1.0", "9.0.0"})
+        http->list += std::string(http->list.empty() ? "[" : ",") + R"({"tag_name":"v)" + v + R"(","draft":false,"prerelease":false,"assets":[{"name":"StrandedTogether2-)" + v + R"(.zip","size":5,"state":"uploaded","digest":"sha256:)" +
+                      std::string(64, 'a') + R"(","browser_download_url":")" + ZipAddress({"feed", "zips/"}, v) + R"("}]})";
+    http->list += "]";
+    p.State("ready");
+    launcher.LookForUpdate();
+    for (int i = 0; i < 400 && launcher.s.update.step != UpdateStep::idle; ++i) { Sleep(5); launcher.ReadUpdate(true); }
+    CHECK(launcher.s.update.all.size() == 2);
+    p.State("update");
+    p.Click(851, 133);
+    CHECK(opened == page("9.1.0") && launcher.s.update.step == UpdateStep::idle);
+    p.Click(760, 133);
+    CHECK(app.page == ui::Page::host && asks("9.1.0"));
+    p.State("update-game-runs");
+    p.Click(760, 133);
+    CHECK(launcher.s.update.step == UpdateStep::idle);
+    p.State("update-failed");
+    p.Click(740, 133);
+    CHECK(asks("9.1.0"));
+    p.State("update-failed");
+    p.Click(848, 133);
+    CHECK(opened == page("9.1.0"));
+    p.State("update-interrupted");
+    p.Click(740, 133);
+    CHECK(asks("9.1.0"));
+    p.State("updated");
+    p.Click(873, 133);
+    CHECK(launcher.s.update.updated_to.empty());
+    p.State("update");                                  // loading: no start, and Cancel
+    p.Click(760, 133);
+    p.Click(345, 667);
+    CHECK(launcher.s.play == Play::idle && !launcher.s.copying && launcher.s.update.step == UpdateStep::loading);
+    p.Click(866, 133);
+    CHECK(launcher.s.update.step == UpdateStep::idle);
+    p.State("update-stuck-exe");                        // no start, and nothing to press but to leave it open
+    p.Click(345, 667);
+    CHECK(launcher.s.play == Play::idle && !launcher.s.copying && launcher.s.update.step == UpdateStep::stuck);
+    p.State("update-installing");                       // nothing can be pressed
+    p.Click(100, 249);
+    p.Click(455, 367);
+    CHECK(app.page == ui::Page::host && set.max_players == 8);
+    p.State("join-update");
+    p.Click(861, 212);
+    CHECK(opened == page("9.0.0"));
+    p.Click(748, 212);                                  // the host's version, not the newest. The new launcher opens here again
+    CHECK(asks("9.0.0"));
+    CHECK(set.role == Role::guest && set.join_code == app.typed_code);
+    p.State("join-update-failed");
+    p.Click(836, 212);
+    CHECK(launcher.s.update.step == UpdateStep::looking && launcher.s.update.wanted == "9.0.0");
+    launcher.CancelUpdate();
+    p.State("join-update-unknown");
+    p.Click(854, 212);
+    CHECK(opened == page(""));
+    p.State("refused-newer");
+    p.Click(748, 217);
+    CHECK(asks("9.0.0"));
+    p.State("settings");
+    p.Click(604, 369);
+    CHECK(opened == page(""));
+    p.Click(285, 369);
+    CHECK(!set.update_check);
+    p.Click(485, 369);                                  // by hand it looks all the same
+    CHECK(launcher.s.update.step == UpdateStep::looking);
+    launcher.CancelUpdate();
+
     // Debug: its page is there only while the switch is on.
     p.State("ready");
     p.Click(100, 381);
     CHECK(app.page == ui::Page::host);
     p.State("settings");
     CHECK(!set.debug);
-    p.Click(373, 515);
+    p.Click(373, 623);
     CHECK(set.debug);
     p.Click(100, 381);
     CHECK(app.page == ui::Page::debug);

@@ -1,4 +1,4 @@
-// The name above every other player's body, with the label the game itself writes over people (HoloName), and their icon on the map.
+// The name above every other player's body, with the label the game itself writes over people (HoloName).
 // Text, a place and other measures for the label's own parts go in; distance and hiding with the HUD are the game's. How it works: docs/re/nametag.md.
 #include <cmath>
 #include <deque>
@@ -24,23 +24,13 @@ bind::Fn<u8*(u8* hud, u8* resource)> AddLogic{"names", "HUD_AddLogic"};
 bind::Fn<void(i32* count, i32 capacity)> GrowList{"names", "HoloName_GrowList"};
 bind::Fn<void(char** to, const char* text, i32 length)> SetString{"names", "String_AssignBuffer"};
 bind::Fn<void(char** s)> ReleaseString{"names", "String_Release"};
-// A feature name of their own: the names above the heads work without the map.
-bind::Fn<void(u8* widget)> CollectIcons{"names_map", "MarkerIcons_Rebuild"};
-bind::Fn<bool(u8* widget, u16 icon, const float* pos, u8* marker, u64 zero, u64 id, u8 kind, u8 priority, u16 as)> AddIcon{"names_map", "MarkerIcons_Add"};
-bind::Fn<void(u8* info, char** title, char** second, void** a, void** b, u8 c)> BuildTitle{"names_map", "Marker_BuildTitle"};
-bind::Fn<char**(char** to, char* const* from)> CopyString{"names_map", "String_Copy"};
 decltype(HudUpdate)::Ptr o_hud;
-decltype(CollectIcons)::Ptr o_icons;
-decltype(BuildTitle)::Ptr o_title;
 
 // The head joint sits at the base of the skull: a bare head ends about 0.2 m above it. The lower edge of the letters stands on this point.
 constexpr float kAboveHead = 0.23f, kAboveTop = 0.02f;
 constexpr float kTextBelow = 80;                // the label's own layout lays the text this far below its place, in the HUD's units (1080 to the picture's height)
 constexpr i32 kSlots = 3;                       // labels one logic instance can show
-constexpr u32 kRing = 0x100, kFar = 0x200;      // test names; below them: player numbers
-constexpr u16 kPorterIcon = 0xF9;
-constexpr u8 kAlways = 9;                       // from 9 on neither the map's filter nor its zoom hides an icon
-constexpr u64 kIconTag = 0x5354320000000000ull;
+constexpr u32 kRing = 0x100;                    // test names; below it: player numbers
 
 struct Exclusive {
     SRWLOCK& l;
@@ -315,50 +305,12 @@ std::string NameOf(PlayerId id) {
     return s.empty() ? "Player " + std::to_string(id + 1) : s;
 }
 
-// ---- the map
-struct Spot { float pos[4]{}; std::string text; char* title = nullptr; };   // title: the engine's string
-SRWLOCK g_spots_lock = SRWLOCK_INIT;            // the map asks from the HUD's jobs
-std::map<u32, Spot> g_spots;
-std::atomic<bool> g_map{false};
-std::atomic<u32> g_icons{0}, g_refused{0}, g_titles{0}, g_icon_thread{0}, g_title_thread{0};
-
-// All icons are collected anew every time, for the HUD and for the map; ours go to the map only.
-void OnIcons(u8* widget) {
-    o_icons(widget);
-    if (!g_map || !(At<u32>(widget, 0x10) >> 7 & 1)) return;
-    const bool ok = Guarded("names map", [&] {
-        g_icon_thread = GetCurrentThreadId();
-        struct alignas(16) Place { float pos[4]; u64 who, unused; };   // the game's own places are aligned
-        std::vector<Place> places;
-        {
-            Exclusive l(g_spots_lock);
-            for (const auto& [who, s] : g_spots) places.push_back({{s.pos[0], s.pos[1], s.pos[2], s.pos[3]}, who, 0});
-        }
-        for (const Place& p : places) ++(AddIcon(widget, kPorterIcon, p.pos, nullptr, 0, kIconTag | p.who, 0, kAlways, 0) ? g_icons : g_refused);
-    });
-    if (!ok) g_map = false;
-}
-void OnTitle(u8* info, char** title, char** second, void** a, void** b, u8 c) {
-    const u16 icon = At<u16>(info, 4);
-    const u64 id = At<u64>(info, 8);
-    o_title(info, title, second, a, b, c);
-    if (icon != kPorterIcon || (id & ~0xFFFFull) != kIconTag) return;
-    Exclusive l(g_spots_lock);
-    const auto s = g_spots.find(static_cast<u32>(id & 0xFFFF));
-    if (s == g_spots.end()) return;
-    CopyString(title, &s->second.title);
-    ++g_titles;
-    g_title_thread = GetCurrentThreadId();
-}
-
 class Names : public Feature {
 public:
     Names() : Feature("names", 12) {}
     void Setup() override {
         if (!g_set.on("names.on", true)) { state = FeatureState::off; return; }
-        if (!hook::Install(HudUpdate, &OnHud, &o_hud)) { state = FeatureState::failed; return; }
-        std::string why;
-        if (g_set.on("names.map", false) && !Map(true, why)) Note("not on the map: " + why);
+        if (!hook::Install(HudUpdate, &OnHud, &o_hud)) state = FeatureState::failed;
     }
     void Before(float) override {
         const Feature* bodies = FindFeature("players");
@@ -373,8 +325,6 @@ public:
                                   g_world.pos[1] + ring_metres_ * std::sin(a), g_world.pos[2] + 2));
             }
         }
-        if (g_map) Spots(standing);
-        else if (!g_spots.empty()) SetSpots({});
         {
             std::lock_guard l(g_mutex);
             g_want.swap(want);
@@ -406,12 +356,7 @@ public:
             return Ok(Json().Int("names", ring_).Str("text", ring_text_).Fields());
         }
         if (c == "look" && a.size() >= 2) return SetLook(a) ? Ok(LookNow()) : Fail("look band <width factor> <height factor> <opacity> [dark|blue], look line <opacity>, look text <size factor> <opacity> [shadow|dropshadow|dropshadow_em|highlight_s], look up <units>, look reset");
-        if (c == "map" && a.size() >= 2) {
-            if (a[1] == "far" && a.size() == 3) { far_metres_ = std::atof(a[2].c_str()); return Ok(); }
-            std::string why;
-            if ((a[1] == "on" || a[1] == "off") && a.size() == 2) return Map(a[1] == "on", why) ? Ok() : Fail(why);
-        }
-        return Fail("state, on|off, ring <n> [metres] [text], mode private|game, look ..., map on|off, map far <metres, 0 = none>");
+        return Fail("state, on|off, ring <n> [metres] [text], mode private|game, look ...");
     }
 
 private:
@@ -443,56 +388,6 @@ private:
     static Want Make(u32 who, std::string text, double x, double y, double z) {
         return {who, std::move(text), {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z), static_cast<float>(z)}};
     }
-    // The hooks go in when the map is asked for the first time.
-    static bool Map(bool on, std::string& why) {
-        static bool hooked = false;
-        if (on && !hooked) {
-            for (const auto& m : bind::Missing("names_map")) why += (why.empty() ? "not found: " : " ") + m;
-            if (!why.empty()) return false;
-            if (!hook::Install(BuildTitle, &OnTitle, &o_title) || !hook::Install(CollectIcons, &OnIcons, &o_icons)) { why = "no hook"; return false; }
-            hooked = true;
-        }
-        g_map = on;
-        return true;
-    }
-    // Everybody in this area, however far: by their presence, and exactly where a body stands.
-    void Spots(bool standing) {
-        std::map<u32, Want> now;
-        const auto put = [&](Want w) { const u32 who = w.who; now.insert_or_assign(who, std::move(w)); };
-        if (Acting()) {
-            for (const auto& u : session::All(kPresence)) {
-                PresenceWire w;
-                if (u.owner == session::Self() || u.data.empty() || u.data[0].size() != sizeof w) continue;
-                std::memcpy(&w, u.data[0].data(), sizeof w);
-                // Another game wrote this: a place that is no place must not reach the map.
-                if (!std::ranges::all_of(w.pos, [](double p) { return std::abs(p) < 1e5; })) continue;
-                if (w.area == g_world.area && w.flags & 1) put(Make(u.owner, NameOf(u.owner), w.pos[0], w.pos[1], w.pos[2]));
-            }
-        }
-        if (g_world.in) {
-            if (standing) for (const auto& b : players::Bodies()) put(Make(b.id, NameOf(b.id), b.pos[0], b.pos[1], b.pos[2]));
-            if (far_metres_ != 0) put(Make(kFar, "Far", g_world.pos[0] + far_metres_, g_world.pos[1], g_world.pos[2]));
-        }
-        SetSpots(now);
-    }
-    static void SetSpots(const std::map<u32, Want>& now) {
-        Exclusive l(g_spots_lock);
-        std::erase_if(g_spots, [&](auto& s) {
-            if (now.contains(s.first)) return false;
-            ReleaseString(&s.second.title);
-            return true;
-        });
-        for (const auto& [who, w] : now) {
-            Spot& s = g_spots[who];
-            std::memcpy(s.pos, w.pos, sizeof s.pos);
-            if (s.title && s.text == w.text) continue;
-            if (s.title) ReleaseString(&s.title);
-            s.title = nullptr;                  // the map may still hold the old text: never write into it
-            SetString(&s.title, w.text.data(), static_cast<i32>(w.text.size()));
-            s.text = w.text;
-        }
-    }
-
     // Everything between a wanted name and the screen, the game's own instance included.
     std::string State() {
         const auto place = [](const float* p) { return Fmt("[%.1f,%.1f,%.1f]", p[0], p[1], p[2]); };
@@ -528,16 +423,12 @@ private:
             std::vector<u32> words(At<u32*>(list, 0x18), At<u32*>(list, 0x18) + std::clamp(At<i32>(list, 0x10), 0, 16));
             j.Raw("hidden", JsonList(words, [](u32 w) { return std::to_string(w); }));
         }
-        AcquireSRWLockShared(&g_spots_lock);
-        const std::string spots = JsonList(g_spots, [&](const auto& s) { return Json().Int("who", s.first).Str("text", s.second.text).Raw("pos", place(s.second.pos)).Object(); });
-        ReleaseSRWLockShared(&g_spots_lock);
-        j.Raw("map", Json().Bool("on", g_map).Raw("spots", spots).Int("icons", g_icons).Int("refused", g_refused).Int("titles", g_titles).Int("icon_thread", g_icon_thread).Int("title_thread", g_title_thread).Object());
         return Ok(j.Fields());
     }
 
     bool shown_ = true;
     u32 ring_ = 0;
-    double ring_metres_ = 4, far_metres_ = 0;
+    double ring_metres_ = 4;
     std::string ring_text_;
 } g_names;
 }  // namespace

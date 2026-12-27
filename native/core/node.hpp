@@ -72,6 +72,7 @@ public:
     Replica& replica() { return replica_; }
     State state() const { return state_; }
     RejectReason reject_reason() const { return reject_; }
+    const std::string& host_build() const { return host_build_; }   // his version, when that is why he refuses
     PlayerId self() const { return self_; }
     bool host() const { return config_.host; }
     std::string PlayerName(PlayerId id) const;
@@ -142,6 +143,7 @@ private:
     Replica replica_;
     State state_ = State::off;
     RejectReason reject_ = RejectReason::none;
+    std::string host_build_;
     PlayerId self_ = kNobody;
     Line line_;                   // of all links in peers_, and outlives them
     std::map<PlayerId, Peer> peers_;

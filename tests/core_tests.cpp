@@ -668,6 +668,7 @@ static void TestCode() {
     w.Run(5000);
     CHECK(w.games[1].node->state() == Node::State::rejected && w.games[1].node->reject_reason() == RejectReason::bad_code);
     CHECK(w.games[2].node->state() == Node::State::rejected && w.games[2].node->reject_reason() == RejectReason::version);
+    CHECK(w.games[1].node->host_build().empty() && w.games[2].node->host_build() == "test-1");
     CHECK_EQ(w.games[0].node->Players().size(), 1u);
     // Banned means banned.
     World v(3, 12);

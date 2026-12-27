@@ -1,0 +1,17 @@
+[
+ {"name": "Throwable_Create", "kind": "func", "va": "0x141ff17d0", "proto": "DSThrowable* (Params*)", "confidence": "proven", "note": "everything thrown or launched as an object, also by enemies; 0: no room. The projectile's resource has to be loaded and a DSThrowableResource, or it crashes"},
+ {"name": "ThrowableParams_ctor", "kind": "func", "va": "0x140bbaae0", "proto": "Params* (Params*)", "confidence": "proven", "note": "0xf4 bytes"},
+ {"name": "ThrowableParams_FromIds", "kind": "func", "va": "0x141ff1640", "proto": "void (Params*, Entity* thrower, u16 weapon, u64 unused, u16 ammo)", "confidence": "proven", "note": "reads through null for an unknown id"},
+ {"name": "Projectile_ById", "kind": "func", "va": "0x141fbeab0", "proto": "DSProjectileParameter* (void* unused, u16)", "confidence": "proven", "note": "null: unknown"},
+ {"name": "Projectile_Resource", "kind": "func", "va": "0x141fc71b0", "proto": "EntityResource* (DSProjectileParameter*)", "confidence": "proven", "note": "null: not loaded"},
+ {"name": "Throwable_Explode", "kind": "func", "va": "0x141fee810", "proto": "void (DSThrowable*)", "confidence": "proven", "note": "vt+0xa0, at its own transform; +0x558 is 1 then, place +0x580"},
+ {"name": "Throwable_Reset", "kind": "func", "va": "0x141ff1040", "proto": "void (DSThrowable*)", "confidence": "proven", "note": "takes it away without a bang; +0x558 is 2 then"},
+ {"name": "Explosive_AreaAttack", "kind": "func", "va": "0x142030850", "proto": "void (behaviour*)", "confidence": "proven", "note": "the damage of the bang; +0x50 the throwable, +0xd0 done"},
+ {"name": "RangeArea_Add", "kind": "func", "va": "0x141ec0240", "proto": "i32 (context*, AreaParams*)", "confidence": "proven", "note": "gas, electricity...; +0x4e of the params: it does something to what is in it. Without an attack id (+0) it crashes later"},
+ {"name": "SmokeArea_Add", "kind": "func", "va": "0x141ec1fd0", "proto": "i32 (context*, AreaParams*)", "confidence": "proven", "note": ""},
+ {"name": "Area_MakeAttacker", "kind": "func", "va": "0x141fbe310", "proto": "Entity* (void*)", "confidence": "proven", "note": "the helper entity an area attacks as; its only caller is the area's start"},
+ {"name": "World_Damage", "kind": "func", "va": "0x1406fd570", "proto": "void (World*, Entity* victim, const DamageParams*)", "confidence": "proven", "note": "all damage by events passes here; params+0x20 weak pointer to the attack event"},
+ {"name": "RTTI_DSThrowableResource", "kind": "rtti", "va": "0x1444bed60", "proto": "", "confidence": "proven", "note": ""},
+ {"name": "Missile_Create", "kind": "func", "va": "0x141ff1c50", "proto": "DSThrowable* (MissileParams*)", "confidence": "proven", "note": "Throwable_Create with 0x414 bytes of parameters, and sets up the mover of what drives itself; fine for the others too"},
+ {"name": "RTTI_DSMissileMover", "kind": "rtti", "va": "0x1444be1c0", "proto": "", "confidence": "proven", "note": "+0x480 float4 the velocity it drives at; vt+0xc8 sets one, vt+0xd0 gives the present one"}
+]

@@ -3,6 +3,8 @@
 //   --write-ini <dir> --role host|guest ...   writes <dir>\st2.ini as a player would get it
 //   --screenshot <png> --page <name> [--mock <state>] [--scale 1.5] [--size 960x700]   one page with made-up data, drawn offscreen
 //   --screenshot <folder> [--scale 1.5]       every made-up state; the exit code is 1 when any text did not fit
+//   --check-update <zip> <version>            looks at a finished zip the way the updater of a player does
+//   --live-feed <version> [<file>|load]       asks GitHub once, or reads a saved answer: what a launcher of that version would offer
 #include <windows.h>
 
 #include <algorithm>
@@ -10,6 +12,7 @@
 
 #include "../ui/graphics.hpp"
 #include "mock.hpp"
+#include "../../native/core/crypto.hpp"
 #include "backends/imgui_impl_dx11.h"
 #include "imgui_internal.h"
 
@@ -176,13 +179,69 @@ int WriteIni(const Arguments& a) {
     return 0;
 }
 
+int CheckUpdate(const Arguments& a) {
+    if (a.all.size() != 3) { Print("--check-update <zip> <version>\n"); return 2; }
+    const auto data = ReadFile(Wide(a.all[1]));
+    ZipReader zip;
+    std::string why = data ? zip.Open(*data) : "cannot be read";
+    if (why.empty()) {
+        const fs::path dir = fs::temp_directory_path() / (L"st2-check-update-" + std::to_wstring(GetCurrentProcessId()));
+        std::error_code ec;
+        fs::create_directories(dir / L"stranded_together_2", ec);
+        {
+            UpdateFolder update(dir, dir / L"stranded_together_2");
+            why = update.Lock(0) ? update.Stage(zip, "0.0.0", a.all[2]) : "no temporary folder";
+        }
+        fs::remove_all(dir, ec);
+    }
+    Print(why.empty() ? "the updater takes this zip as version " + a.all[2] + "\n" : "the updater does not take this zip: " + why + "\n");
+    return why.empty() ? 0 : 1;
+}
+
+std::string Digest(const std::string& data) {
+    std::uint8_t d[kSha256Size];
+    Sha256Digest(data.data(), data.size(), d);
+    std::string s;
+    for (const std::uint8_t b : d) { s += "0123456789abcdef"[b >> 4]; s += "0123456789abcdef"[b & 15]; }
+    return s;
+}
+int LiveFeed(const Arguments& a) {
+    if (a.all.size() < 2) { Print("--live-feed <version> [<file>|load]\n"); return 2; }
+    std::string body;
+    const bool load = a.Has("load");                    // and loads that version into memory, as the launcher would
+    if (a.all.size() > 2 && !load) body = ReadFile(Wide(a.all[2])).value_or("");
+    else {
+        Progress p;
+        const NetResult r = SystemHttp()->Get(GitHub().feed, 4 << 20, body, p);
+        if (r.what != NetError::none) { Print("no answer: " + std::to_string(static_cast<int>(r.what)) + ", number " + std::to_string(r.number) + "\n"); return 1; }
+    }
+    const auto feed = ReadFeed(body, GitHub());
+    if (!feed) { Print("not a list of releases\n"); return 1; }
+    for (const Release& r : feed->all) Print(r.version + "  " + std::to_string(r.size) + "  " + r.sha256 + "\n");
+    const Release* next = Pick(feed->all, a.all[1]);
+    Print(!feed->usable ? "none of the releases can be used\n" : next ? "offers " + next->version + "\n" : "nothing newer\n");
+    if (load && next) {
+        Progress p;
+        std::string zip;
+        const NetResult got = SystemHttp()->Get(ZipAddress(GitHub(), next->version), next->size, zip, p);
+        ZipReader z;
+        const std::string why = got.what != NetError::none ? "error " + std::to_string(static_cast<int>(got.what)) + ", number " + std::to_string(got.number)
+                                : Digest(zip) != next->sha256 ? "another file than announced" : z.Open(zip);
+        Print(why.empty() ? "loaded " + std::to_string(zip.size()) + " bytes, as announced\n" : "not loaded: " + why + "\n");
+        return why.empty() ? 0 : 1;
+    }
+    return feed->usable ? 0 : 1;
+}
+
 }  // namespace
 
 int wmain(int n, wchar_t** words) {
     Arguments a;
     for (int i = 1; i < n; ++i) a.all.push_back(Utf8(words[i]));
     if (a.Has("--write-ini")) return WriteIni(a);
-    if (!a.Has("--screenshot")) { Print("--write-ini or --screenshot, see the first lines of tests/tool.cpp\n"); return 2; }
+    if (!a.all.empty() && a.all[0] == "--check-update") return CheckUpdate(a);
+    if (!a.all.empty() && a.all[0] == "--live-feed") return LiveFeed(a);
+    if (!a.Has("--screenshot")) { Print("--write-ini, --check-update, --live-feed or --screenshot, see the first lines of tests/tool.cpp\n"); return 2; }
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
     return Screenshots(a);
 }

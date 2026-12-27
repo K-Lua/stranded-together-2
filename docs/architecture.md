@@ -131,6 +131,7 @@ loses the front; only that one is heard. What whoever starts the two has to know
 `cutscene`, `room`, `dead`. Feature `state`: `ok`, `off`, `waiting`, `degraded`, `failed`. On the host `players` has everybody but itself with
 the link's numbers; on a guest it has the host's line and the others' names. Readers must accept missing and unknown keys.
 `title`: `ready` = the menu is on the screen; `line` = what a guest's says; `hidden` = entries taken out of it (-1 no menu yet, -2 not the menu we know).
+`host_version`: only on a guest that was turned away: the version of the host's mod, when it is known.
 `stalls`: how often the network's thread stood still for 50 to 100 ms, 100 to 250 ms, and longer.
 `behind` counts the objects a player has not confirmed yet; a few are normal while things move. `behind_ms`, how long the oldest of them has waited, tells whether it is stuck.
 
