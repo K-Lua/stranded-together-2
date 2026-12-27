@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // The mod's winhttp.dll lies beside the launcher, so Windows' own must not be imported by name: it is loaded from System32 and looked at
 // before it is used. The mod's file would do no harm here, but it has nothing to do in this program.
 #include "http.hpp"

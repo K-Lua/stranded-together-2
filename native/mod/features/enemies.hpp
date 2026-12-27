@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // The enemies of the table as they stand here, for what they do besides moving (shots, throws). Game thread, features with an order above 30.
 // A vehicle counts as one too: it shoots and throws for who thinks for its crew.

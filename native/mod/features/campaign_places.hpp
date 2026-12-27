@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // The chiral network and the facilities: small tables of the game, read twice a second. The host's numbers count; what a guest's game
 // adds by itself (a facility connected, points earned) goes to the host as a wish.

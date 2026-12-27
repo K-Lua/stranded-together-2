@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // A player's name as the game's own texts can take it: over his head, and in the title menu.
 #include <string>

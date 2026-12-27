@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // A guest arrives in the host's own save, and so on the host's own feet. Where he stands instead: a step beside, on the same ground, with
 // nothing in between. Knows the world only through a line that hits something or not.

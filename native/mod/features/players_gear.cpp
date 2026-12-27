@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // What the other players wear and carry. Everything worn is an entity hanging on Sam (or on his backpack) by one small link: the name of
 // a mount and a matrix. Everyone sends those links; the others hang a passive copy of the same piece on that player's body. A passive
 // copy has only the parts that draw: nothing of it can be scanned, picked up, fired or damaged, and the game's own systems never see it.

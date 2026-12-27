@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // The mod's own saves of the host's sessions: <ST2_DIR>\saves\<account>\session<n>.st2. Written by the mod, listed by the launcher.
 // The game keeps ten autosaves and then writes over the oldest, and at its start it looks for no more than ten: any save of the mod among

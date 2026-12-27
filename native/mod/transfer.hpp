@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // The host's world to every guest: the game's own "memory" save slot, sent as one bulk message. No file on either side, and a guest's
 // own saves are never written. After things that matter happened the host's world is also kept in a file of the mod's own (session_save.hpp).

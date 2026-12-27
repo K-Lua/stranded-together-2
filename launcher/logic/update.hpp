@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // A newer version of the mod: finding it, loading it, putting it in the place of this one, and starting it. The rules are in docs/launcher.md, "Updates".
 #include <functional>

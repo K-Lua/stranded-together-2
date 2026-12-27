@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // Direct3D 11 and Dear ImGui, for the window (main.cpp) and for the pictures of the page check (tests/tool.cpp).
 #include <d3d11.h>

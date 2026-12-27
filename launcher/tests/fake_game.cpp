@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // Stands in for the game: writes down how it was started, reports a status like the mod does, waits, and ends.
 //   ST2_FAKE_MS: how long it runs.  The role in the status is the one of st2.ini.
 #include <windows.h>

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // The other players on the map, and their own markers and routes on the map and in the HUD. Research: docs/re/nametag.md 9 and 14.
 //
 // Nothing of it is ever a marker of the game: those are written into the save, and only five of them fit. Every time the game collects its

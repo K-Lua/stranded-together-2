@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // Story facts: what scripts remember about the campaign. The engine's global context and the one with the episode and goals are read a
 // slice per frame under the engine's own locks; what is different while Sam simply stands in the world is news. Only facts that go into

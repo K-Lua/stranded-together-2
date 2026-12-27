@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // Finds signatures ("48 8B ?? ?? 05") in a piece of code, all of them in one pass on the calling thread. This runs while Windows still sets the process
 // up (DllMain): a second thread would not start before that is done, and waiting for one would stop the game for ever.

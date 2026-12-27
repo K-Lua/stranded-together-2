@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // The craters a voidout leaves. Research: docs/re/world.md 13.
 //
 // A crater belongs to a place of the world (DSCatcherCraterLocator), whose GUID is its name in every game. The game where the voidout

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // The test with two windows (Debug page): host and guest on this PC, over the local line, both on copies. What the game does with
 // [local] in st2.ini is in docs/architecture.md, "Two windows on one PC".

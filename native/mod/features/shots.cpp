@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // The others' shots: muzzle flash, sound, tracer and hit marks. Research: docs/re/shots.md.
 //
 // Every bullet of the game passes one queue. What this player and the enemies this game thinks for put into it is told to the others, and

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // The host's campaign is everybody's campaign: orders, story facts, the chiral network, facilities and story scenes.
 // docs/re/missions.md says how the game does it, campaign_*.hpp hold one part each.
 #include "campaign_facts.hpp"

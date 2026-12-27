@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // Structures: ladders, ropes, bridges, generators, postboxes, zip-lines, auto-pavers, monorail rebuilders, mines ... docs/re/world.md 3, 4.
 //
 // The game keeps every structure of the save as an object, near or far, under a number. Structures of the level have the same number in

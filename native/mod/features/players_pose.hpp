@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // A human's pose: read from the local Sam, written into the bodies of the others. All human characters of DS2 share one skeleton of
 // 80 joints, so a joint is a number and no names are matched.

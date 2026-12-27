@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // The look: near-black blue-grey, the amber of the pods as the accent, their blue light as the second colour. And the few widgets
 // the pages are made of. Sizes are in pixels at 100 %; Px() applies the display's scale.

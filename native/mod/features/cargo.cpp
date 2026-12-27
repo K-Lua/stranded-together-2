@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // Every piece of cargo exists once and is the same for everybody.
 //
 // The host owns one object per piece: field 0 is the whole present state (never split), field 1 the kind. A game is brought to the

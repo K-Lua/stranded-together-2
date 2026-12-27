@@ -20,6 +20,7 @@ rm -rf "$D" "$D.zip"; mkdir -p "$D/stranded_together_2"
 cp build-launcher/Release/StrandedTogether2.exe build-package/Release/winhttp.dll "$D/" || exit 1
 { printf 'Dear ImGui\n\n'; cat third_party/imgui/LICENSE.txt; printf '\n\nMinHook\n\n'; cat third_party/minhook/LICENSE.txt; } | sed 's/\r*$/\r/' > "$D/stranded_together_2/THIRD-PARTY.txt" || exit 1
 sed 's/\r*$/\r/' LICENSE > "$D/stranded_together_2/LICENSE.txt" || exit 1
+sed 's/\r*$/\r/' NOTICE.md > "$D/stranded_together_2/NOTICE.txt" || exit 1
 sed 's/\r*$/\r/' > "$D/stranded_together_2/README.txt" <<TEXT
 Stranded Together 2, version $V
 Online co-op for DEATH STRANDING 2: ON THE BEACH. An early test version.
@@ -70,7 +71,7 @@ if grep -raqi "Users.\{1,2\}$(basename "$HOME")" "$D"; then echo "a file names t
 python - "$D" <<'PACK' || { rm -f "$D.zip"; exit 1; }
 import os, sys, zipfile
 top = sys.argv[1]
-want = ["StrandedTogether2.exe", "stranded_together_2/LICENSE.txt", "stranded_together_2/README.txt", "stranded_together_2/THIRD-PARTY.txt", "winhttp.dll"]
+want = ["StrandedTogether2.exe", "stranded_together_2/LICENSE.txt", "stranded_together_2/NOTICE.txt", "stranded_together_2/README.txt", "stranded_together_2/THIRD-PARTY.txt", "winhttp.dll"]
 with zipfile.ZipFile(top + ".zip", "w", zipfile.ZIP_DEFLATED) as z:
     for folder, _, files in os.walk(top):
         for f in files:

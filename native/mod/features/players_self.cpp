@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // The local player as the character he picked. The game goes on with its Sam: only his body is unseen, and the chosen one hangs on him
 // in his pose (Body::Wear). Gear, cargo and weapons stay the real ones. Sam is hidden only while the other body is there to be seen;
 // whenever something is in doubt the player sees Sam. docs/re/bodies-anim.md, section 10

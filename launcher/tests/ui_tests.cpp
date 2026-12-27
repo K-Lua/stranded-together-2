@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // Clicks through the pages without a window or a graphics card. The places are those of a 960x700 window at 100 %:
 // look at them with  launcher_tool.exe --screenshot x.png --mock <state>.
 #include <windows.h>

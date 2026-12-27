@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // The name above every other player's body, with the label the game itself writes over people (HoloName).
 // Text, a place and other measures for the label's own parts go in; distance and hiding with the HUD are the game's. How it works: docs/re/nametag.md.
 #include <cmath>

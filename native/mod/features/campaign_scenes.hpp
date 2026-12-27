@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // Story scenes. A scene that begins for one begins for all who can see it: each game plays it with its own Sam. Nobody waits for a
 // player whose game does not have the scene at hand. A skip counts when everybody still watching wants it. Who is on the other map, dead, in

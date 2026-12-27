@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // launcher_tool.exe: what tests need of the launcher, without its window. Players do not get it.
 //
 //   --write-ini <dir> --role host|guest ...   writes <dir>\st2.ini as a player would get it

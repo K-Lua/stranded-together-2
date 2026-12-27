@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // One authenticated connection to one peer, after the handshake (node.cpp does that). Every peer gets its own Link with its own
 // sequence numbers, rate and reliable streams: a slow or lossy player never holds up another one. What all links of a game send

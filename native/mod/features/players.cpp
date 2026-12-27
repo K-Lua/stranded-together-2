@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // The other players as people: everyone sends their own Sam's place and pose, everyone draws one body per other player.
 // Bodies are kept per player number; nothing here knows how many there are.
 #include <algorithm>

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // The updater, on folders made for the test and with a server on 127.0.0.1. Usage: launcher_update_tests <group> <folder of the programs>
 #include <winsock2.h>
 #include <windows.h>

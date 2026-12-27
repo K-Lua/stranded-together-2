@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // Bounded little-endian reader / writer. A read past the end sets `bad` and yields zeros: decoders check ok() once at the end.
 #include <cstdint>

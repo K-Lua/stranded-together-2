@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // Shared by the parts of the campaign feature (campaign_*.hpp, all compiled as campaign.cpp).
 // The host's campaign is everybody's: the host's game decides and publishes, the guests ask and follow the table.

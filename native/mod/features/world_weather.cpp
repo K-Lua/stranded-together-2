@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // The weather, the time of day and earthquakes. Research: docs/re/world.md 6-8.
 //
 // The game's forecast is a table per layer (0 elsewhere, 1 Mexico, 2 Australia) of 64 regions, rolled every ten minutes by a hash of the

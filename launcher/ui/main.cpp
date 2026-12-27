@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // StrandedTogether2.exe: the window (Win32, Direct3D 11, Dear ImGui).
 //
 // The mod's winhttp.dll lies beside this program. It must never be loaded here: only Windows' own folder is searched for DLLs.

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // The characters a player can be. One list for the mod, which knows how to load them (features/players_bodies.cpp), and the launcher,
 // which offers them. `key` is what st2.ini and the other players get: never change one that was released.

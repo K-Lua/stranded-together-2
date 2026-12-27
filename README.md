@@ -134,4 +134,6 @@ tools/package.sh            launcher + mod, tested, as a zip (dist/)
 
 [GPL-3.0](LICENSE). Uses [Dear ImGui](https://github.com/ocornut/imgui) (MIT) and [MinHook](https://github.com/TsudaKageyu/minhook) (BSD 2-Clause).
 
+If you use code from this mod, you must credit it: see [NOTICE.md](NOTICE.md).
+
 A fan project, not affiliated with Kojima Productions or Sony Interactive Entertainment. You need your own copy of the game.

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // When the body of another player may be solid. It must never hold, push or throw the local player: what stands in him, moves fast or is
 // in no shape for an upright capsule lets everybody through. Knows only distances and times.

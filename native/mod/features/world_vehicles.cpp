@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // Vehicles: bikes, trucks, coffin boards. docs/re/world.md 5.
 //
 // A vehicle is one row, made by the host. The row's owner is the player who drives it, otherwise the host: only the owner tells where it

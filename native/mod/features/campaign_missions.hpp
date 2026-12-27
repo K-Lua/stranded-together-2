@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // Orders. Every request in the game, whoever makes it, ends in one queue; on a guest the requests are taken out of it and sent to the
 // host, whose game decides. What then happened there is state in the table, and every game is brought to it with the game's own requests.

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 TrollTaylor and contributors, GPL-3.0. Stranded Together 2.
+// Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // A datagram transport: unordered, lossy, at most kMaxDatagram bytes. Reliability, order, authentication and sessions live above
 // it (link.hpp), so Steam, UDP and the in-memory test network behave the same.
