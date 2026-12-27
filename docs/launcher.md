@@ -37,9 +37,7 @@ A normal start from Steam is always the untouched game. To take the mod out, del
 another one from a list. Each is shown with its play time, where that is known, and its date. The page says when another save of the same campaign was played clearly longer than the
 newest, and when a file of a session is damaged, of another version or held by another program. After the start it is the menu again.
 
-**Characters** come from `native/mod/characters.hpp`. Until somebody picks, a host is Sam and a guest is Tomorrow. While Tomorrow is picked, the Host and Join
-pages and the test with two windows offer the colour of her suit; it is `[session] suit=` in `st2.ini`, empty for "like your own suit". The choice is
-hidden while the launcher has no colours to offer (`ui::App::suits`).
+**Characters** come from `native/mod/characters.hpp`. Until somebody picks, a host is Sam and a guest is Tomorrow.
 
 ## Files
 
@@ -130,7 +128,7 @@ The player's program has nothing in it that he does not use. What tests need is 
 
 ```
 launcher_tool.exe --write-ini <dir> --role host|guest [--code <join code>] [--udp [port]] [--loopback]
-                  [--name <name>] [--model <character>] [--suit <key>] [--players <2..16>] [--start menu|continue|slot:<type>:<n>|session:<n>]
+                  [--name <name>] [--model <character>] [--players <2..16>] [--start menu|continue|slot:<type>:<n>|session:<n>]
 launcher_tool.exe --screenshot page.png --page host|join|session|settings|debug [--mock <state>] [--scale 1.5] [--size 960x700]
 launcher_tool.exe --screenshot <folder> [--scale 1.5]
 launcher_tool.exe --check-update <zip> <version>

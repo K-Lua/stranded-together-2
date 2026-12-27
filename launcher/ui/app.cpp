@@ -407,19 +407,6 @@ std::string& App::Picked(Whose whose) {
     return whose == Whose::player ? set.character : whose == Whose::test_host ? set.test.host : set.test.guest;
 }
 
-std::string& App::PickedSuit(Whose whose) {
-    Settings& set = l_.s.set;
-    return whose == Whose::player ? set.suit : whose == Whose::test_host ? set.test.host_suit : set.test.guest_suit;
-}
-
-void App::SuitButton(const char* id, Whose whose, float width) {
-    const Role role = whose == Whose::test_host ? Role::host : whose == Whose::test_guest ? Role::guest : page == Page::join ? Role::guest : Role::host;
-    if (suits.empty() || CharacterFor(Picked(whose), role) != kRecommendedCharacter) return;
-    std::string name = kOwnSuit;            // also for a key that is not in the list any more
-    for (const SuitColour& c : suits) if (PickedSuit(whose) == c.key) name = c.name;
-    if (CharacterCard(id, {width, Px(42)}, false, "Suit: " + name, "", "Change")) PickSuit(whose);
-}
-
 // The two recommended ones at hand, all the others behind the third card.
 void App::Characters(Role role) {
     Label("YOUR CHARACTER");
@@ -435,7 +422,6 @@ void App::Characters(Role role) {
     }
     const int more = static_cast<int>(std::size(kCharacters)) - 2;
     if (CharacterCard("##more", {width, Px(68)}, !shown, shown ? "More characters" : NameOf(now), shown ? std::to_string(more) + " others to choose from" : "Press to choose another one")) PickCharacter(Whose::player, role);
-    SuitButton("##suit", Whose::player, 2 * width + gap);
 }
 
 void App::CharacterButton(const char* id, Whose whose, float width) {
@@ -914,12 +900,10 @@ void App::TestCard() {
         ImGui::BeginGroup();
         Label("HOST'S CHARACTER");
         CharacterButton("##hostchar", Whose::test_host, k.width);
-        SuitButton("##hostsuit", Whose::test_host, k.width);
         ImGui::EndGroup();
         k.Next();
         Label("GUEST'S CHARACTER");
         CharacterButton("##guestchar", Whose::test_guest, k.width);
-        SuitButton("##guestsuit", Whose::test_guest, k.width);
         k.End();
         Label("FRAMES PER SECOND, EACH GAME");
         constexpr int rates[] = {30, 60, 120, 0};
@@ -1002,14 +986,13 @@ void App::PlacePage() {
 // ---------------------------------------------------------------- over the page
 void App::Popups() {
     if (popup == Popup::none) return;
-    const bool list = popup == Popup::characters, colours = popup == Popup::suits, saves = popup == Popup::saves;
+    const bool list = popup == Popup::characters, saves = popup == Popup::saves;
     if (!ImGui::IsPopupOpen("##popup")) ImGui::OpenPopup("##popup");
     const ImGuiViewport* v = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos({v->Pos.x + v->Size.x / 2, v->Pos.y + v->Size.y / 2}, 0, {0.5f, 0.5f});
     const float rows = std::ceil(static_cast<float>(std::size(kCharacters)) / 3);
     ImGui::SetNextWindowSize(list ? ImVec2(std::min(Px(760), v->Size.x - Px(40)), std::min(Px(145 + 72 * rows), v->Size.y - Px(60)))
-                             : saves ? ImVec2(Px(520), std::min(Px(98 + 46 * static_cast<float>(l_.s.saves.all.size() - 1)), v->Size.y - Px(60)))
-                             : colours ? ImVec2(Px(520), std::min(Px(98 + 46 * static_cast<float>(suits.size() + 1)), v->Size.y - Px(60))) : ImVec2(Px(520), 0));
+                             : saves ? ImVec2(Px(520), std::min(Px(98 + 46 * static_cast<float>(l_.s.saves.all.size() - 1)), v->Size.y - Px(60))) : ImVec2(Px(520), 0));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Px(26, 22));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, Px(12));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, std::max(1.0f, Px(1)));
@@ -1019,7 +1002,6 @@ void App::Popups() {
     ImGui::PopStyleVar(3);
     if (!open) return;
     if (list) CharacterList();
-    else if (colours) SuitList();
     else if (saves) SaveList();
     else BackupQuestion();
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) popup = Popup::none;
@@ -1059,30 +1041,6 @@ void App::CharacterList() {
     ImGui::PopStyleVar();
     if (!n) Hint(Icon::info, col::kFaint, "Nobody has a name like that.");
     Gap(2);
-    ImGui::EndChild();
-}
-
-void App::SuitList() {
-    Text("The colour of her suit", col::kText, kHeading, F().semibold);
-    ImGui::SameLine();
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + Room() - ButtonWidth("Cancel", Icon::none));
-    if (Button("Cancel", Look::secondary)) popup = Popup::none;
-    ImGui::BeginChild("##colours", {0, 0}, ImGuiChildFlags_NavFlattened);
-    ImGui::SetCursorPos(Px(4, 4));
-    const float left = ImGui::GetCursorPosX(), width = (Room() - Px(12)) / Px(1);
-    std::string& picked = PickedSuit(whose_);
-    const auto line = [&](const char* key, const char* name) {
-        ImGui::SetCursorPosX(left);
-        ImGui::PushID(key);
-        if (Button(name, picked == key ? Look::primary : Look::secondary, Icon::none, true, {width, 38})) {
-            picked = key;
-            l_.Save();
-            popup = Popup::none;
-        }
-        ImGui::PopID();
-    };
-    line("", kOwnSuit);
-    for (const SuitColour& c : suits) line(c.key, c.name);
     ImGui::EndChild();
 }
 

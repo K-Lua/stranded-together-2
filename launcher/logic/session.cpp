@@ -73,9 +73,6 @@ Settings LoadSettings(const fs::path& file) {
     s.test.save_folder = Wide(get("test_saves"));
     s.test.host = get("test_host");
     s.test.guest = get("test_guest");
-    s.suit = get("suit");
-    s.test.host_suit = get("test_host_suit");
-    s.test.guest_suit = get("test_guest_suit");
     s.test.fps = Number(get("test_fps"), 0, 240, s.test.fps);
     s.test.load = get("test_load") == "1";
     return s;
@@ -99,9 +96,6 @@ bool SaveSettings(const fs::path& file, const Settings& s) {
     set("test_saves", PathText(s.test.save_folder));
     set("test_host", s.test.host);
     set("test_guest", s.test.guest);
-    set("suit", s.suit);
-    set("test_host_suit", s.test.host_suit);
-    set("test_guest_suit", s.test.guest_suit);
     set("test_fps", std::to_string(s.test.fps));
     set("test_load", s.test.load ? "1" : "0");
     const std::string text = ini.Text();
@@ -109,8 +103,6 @@ bool SaveSettings(const fs::path& file, const Settings& s) {
 }
 
 std::string CharacterFor(const std::string& picked, Role role) { return !picked.empty() ? picked : role == Role::host ? kHostCharacter : kRecommendedCharacter; }
-
-std::string SuitFor(const std::string& character, const std::string& suit) { return character == kRecommendedCharacter ? suit : ""; }
 
 std::string HostCode(const std::string& secret, const std::string& address, const std::string& version) {
     return secret.empty() || address.empty() ? "" : FormatCode({secret, address, version});
@@ -173,7 +165,6 @@ void WriteSession(Ini& ini, const Session& s) {
     if (guest && !ValidToken(ini.Get("session", "token"))) set("token", NewToken());
     set("max_players", std::to_string(s.max_players));
     set("model", s.model);
-    set("suit", s.suit);
     set("version", s.version);
     ini.Set("game", "redirect", guest ? "1" : "0");
     ini.Set("game", "start", guest ? "join" : s.start);

@@ -147,25 +147,6 @@ int main() {
     p.Click(800, 99);
     CHECK(app.popup == ui::Popup::none && set.character == "sam");
 
-    // The colour of Tomorrow's suit: only with colours to offer, and only while she is picked.
-    p.State("suit");
-    CHECK(set.suit == "blue");
-    p.Click(455, 530);
-    CHECK(app.popup == ui::Popup::suits);
-    p.Key(ImGuiKey_Escape);
-    CHECK(app.popup == ui::Popup::none && set.suit == "blue");
-    p.State("suit-list");
-    p.Click(480, 282);                                  // the first: like your own suit
-    CHECK(app.popup == ui::Popup::none && set.suit.empty());
-    p.State("suit");
-    p.Click(350, 468);                                  // Sam: the choice is gone
-    p.Click(455, 530);
-    CHECK(set.character == "sam" && app.popup == ui::Popup::none);
-    p.State("ready");
-    p.Click(584, 468);
-    p.Click(455, 530);
-    CHECK(set.character == "tomorrow" && app.popup == ui::Popup::none);       // no colours, no choice
-
     // The side bar; a page without a session cannot be opened.
     p.Click(100, 293);
     CHECK(app.page == ui::Page::host);

@@ -248,7 +248,6 @@ bool Launcher::Start(Role role, const JoinCode& code, std::string& error, bool a
     session.port = s.set.port;
     session.name = s.set.name;
     session.model = CharacterFor(s.set.character, role);
-    session.suit = SuitFor(session.model, s.set.suit);
     session.start = StartValue(s);
     session.version = s.version;
     session.max_players = s.set.max_players;

@@ -216,15 +216,10 @@ void TestSession() {
     CHECK(SaveSettings(t.dir / L"launcher.ini", s));
     CHECK(t.Get(L"launcher.ini").find("; note\n[launcher]\nextra=1\n") == 0);
     s.name = CleanName(s.name);
-    s.suit = "blue";
-    s.test.host_suit = "red";
     CHECK(SaveSettings(t.dir / L"launcher.ini", s));
     const Settings r = LoadSettings(t.dir / L"launcher.ini");
     CHECK(r.role == Role::guest && r.host_secret == kSecret && r.lan && r.port == 30000 && r.max_players == 12 && r.lan_address == "10.0.0.2" && r.debug && r.character == "fragile");
     CHECK(!r.update_check);
-    CHECK(r.suit == "blue" && r.test.host_suit == "red" && r.test.guest_suit.empty());
-    SAME(SuitFor("tomorrow", "blue"), "blue");
-    CHECK(SuitFor("sam", "blue").empty() && SuitFor("tomorrow", "").empty());
     CHECK(r.test.save_folder == s.test.save_folder && r.test.host == "sam" && r.test.guest == "porter" && r.test.fps == 0 && r.test.load);
     SAME(r.name, "Sam the  porter");
     SAME(CleanName(std::string(100, 'a')), std::string(32, 'a'));
@@ -247,7 +242,7 @@ void TestSession() {
     h.version = "0.1.0";
     WriteSession(ini, h);
     SAME(ini.Text(), std::string("[session]\ntoken=77\nrole=host\ntransport=steam\nsecret=") + kSecret +
-                         "\nhost=\nport=27020\nloopback=0\nname=Sam\nmax_players=8\nmodel=sam\nsuit=\nversion=0.1.0\n[test]\npipe=x ; keep\n\n[game]\nredirect=0\nstart=menu\noffline=1\n");
+                         "\nhost=\nport=27020\nloopback=0\nname=Sam\nmax_players=8\nmodel=sam\nversion=0.1.0\n[test]\npipe=x ; keep\n\n[game]\nredirect=0\nstart=menu\noffline=1\n");
     // A guest never does.
     Session g;
     g.role = Role::guest;
@@ -525,10 +520,8 @@ void TestStart(const fs::path& fake) {
     CHECK(Notices(l.s).size() == 1 && !Notices(l.s)[0].blocks);                               // an unknown build is a warning
     SetEnvironmentVariableW(L"ST2_FAKE_MS", L"1500");
     SetEnvironmentVariableW(L"ST2_DIR", L"must be replaced");
-    l.s.set.suit = "blue";                                                                    // a guest is Tomorrow until he picks
     CHECK(l.Start(Role::guest, code, why));
     SAME(why, "");
-    SAME(Ini::Parse(t.Get(instance / L"st2.ini")).Get("session", "suit"), "blue");
     CHECK(l.s.play == Play::starting);
     for (int i = 0; i < 40 && l.s.play == Play::starting; ++i) { Sleep(50); l.ReadLive(); }
     CHECK(l.s.play == Play::running && l.s.live.state == "joining" && l.s.role == Role::guest);
@@ -552,7 +545,6 @@ void TestStart(const fs::path& fake) {
     l.s.begin = "continue";
     l.s.saves.all = {{"continue", 1}};
     CHECK(l.Start(Role::host, {}, why));
-    SAME(Ini::Parse(t.Get(instance / L"st2.ini")).Get("session", "suit"), "blue");           // he had picked Tomorrow, as host too
     CHECK(l.s.begin.empty());                                                               // the choice was for this start only
     SAME(l.s.live_code, HostCode(l.s));
     l.ReadLive();
@@ -611,9 +603,6 @@ void TestLocal(const fs::path& fake) {
     t.Put(mine / L"autosave1.dat", "newest");
     t.Put(mine / L"profile.dat", "the player's");
     l.s.set.test.guest = "fragile";
-    l.s.set.test.guest_suit = "red";            // she is not Tomorrow: nothing of it is written
-    l.s.set.test.host = "tomorrow";
-    l.s.set.test.host_suit = "blue";
     l.s.set.test.fps = 30;
     SetEnvironmentVariableW(L"ST2_FAKE_MS", L"60000");
     CHECK(l.StartTest(why) && l.test.Running() && l.s.test_runs);
@@ -632,10 +621,8 @@ void TestLocal(const fs::path& fake) {
     CHECK(host.Get("session", "secret") == guest.Get("session", "secret") && host.Get("session", "port") == guest.Get("session", "port") && host.Get("session", "secret") != l.s.set.host_secret);
     SAME(host.Get("game", "start"), "menu");
     SAME(guest.Get("game", "start"), "join");
-    SAME(host.Get("session", "model"), "tomorrow");
+    SAME(host.Get("session", "model"), "sam");
     SAME(guest.Get("session", "model"), "fragile");
-    SAME(host.Get("session", "suit"), "blue");
-    SAME(guest.Get("session", "suit"), "");
     SAME(host.Get("local", "window") + host.Get("local", "input"), "lefthost");
     SAME(guest.Get("local", "window") + guest.Get("local", "input"), "rightguest");
     SAME(guest.Get("session", "host"), "127.0.0.1:" + host.Get("session", "port"));

@@ -34,17 +34,12 @@ struct Settings {
         std::string host, guest;    // characters, as above
         int fps = 60;               // 0: no limit
         bool load = false;          // the host loads the copied save at once, instead of waiting in the menu
-        std::string host_suit, guest_suit;
     } test;                         // the test with two windows
-    std::string suit;               // the colour of Tomorrow's porter suit; empty: like the player's own suit
 };
 Settings LoadSettings(const fs::path& file);
 bool SaveSettings(const fs::path& file, const Settings& s);
 // Who the player is: what he picked, else Sam as a host and the recommended one as a guest.
 std::string CharacterFor(const std::string& picked, Role role);
-
-// The colour that goes into st2.ini: only Tomorrow has the choice.
-std::string SuitFor(const std::string& character, const std::string& suit);
 
 bool ValidSecret(std::string_view s);
 bool ValidPort(int port);
@@ -69,7 +64,7 @@ struct Session {
     JoinCode code;                  // host: address may be empty
     bool lan = false, loopback = false;
     int port = kDefaultPort;        // host; a guest takes it from the code
-    std::string name, model = "sam", suit, start = "menu", version;
+    std::string name, model = "sam", start = "menu", version;
     int max_players = kUsualPlayers;
     fs::path sandbox;               // where a guest's game keeps its files when that is not <ST2_DIR>\sandbox
 };

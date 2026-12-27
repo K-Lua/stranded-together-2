@@ -89,7 +89,6 @@ bool LocalTest::Start(const How& how, std::string& error) {
         s.port = kPort;
         s.name = host ? "Host" : "Guest";
         s.model = CharacterFor(host ? how.set.host : how.set.guest, side);
-        s.suit = SuitFor(s.model, host ? how.set.host_suit : how.set.guest_suit);
         s.start = how.set.load ? "continue" : "menu";
         s.version = how.version;
         s.max_players = kMinPlayers;
