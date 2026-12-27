@@ -232,6 +232,7 @@ int RunWindow(const std::vector<std::wstring>& arguments) {
             if (launcher.s.update.step == UpdateStep::restart) { run = false; ShowWindow(win.handle, SW_HIDE); }
             if (std::exchange(win.focus, false)) app.OnFocus();
             if (run && !IsIconic(win.handle)) win.Draw();
+            else if (run) app.Work();                               // minimized: the game still starts when the copy is done
         }
         win.app = nullptr;
     }

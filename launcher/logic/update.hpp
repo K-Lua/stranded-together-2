@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "http.hpp"
+#include "system.hpp"
 #include "update_rules.hpp"
 #include "util.hpp"
 
@@ -41,6 +42,8 @@ public:
     bool CleanUp(const std::string& version);
 
     std::function<bool(const std::string&)> before;     // tests: asked before every change on disk. False: it fails
+    // Who signed a program. When the running launcher is signed, both new programs have to be signed by the same one.
+    std::function<std::string(const fs::path&)> signer = Signer;
     int patience_ms = 2000;                             // how long a file may be held by somebody
     std::uint32_t number = 0;                           // Windows' error of the last failure
     std::string file;                                   // and the file it was about

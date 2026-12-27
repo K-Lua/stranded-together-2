@@ -2,6 +2,7 @@
 // Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // Copies of the player's own saves, made before he hosts: <game>\stranded_together_2\backups\<date time>. The saves are only read.
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -21,7 +22,14 @@ struct Backup {
 };
 Backup NewestBackup(const fs::path& backups);
 
-// Copies the account folders of `saves` when a save in them differs from the newest copy, then deletes the copies of ours that may go. True: the newest copy is as the saves are (also when there are none). False: `error` has a sentence for the player.
-bool BackUp(const fs::path& saves, const fs::path& backups, std::string& error);
+// What the window sees of a copy that is being made, and how it stops it.
+struct BackupWatch {
+    std::atomic<int> done = 0, total = 0;       // files
+    std::atomic<bool> stop = false;             // looked at between two files
+};
+
+// Copies the account folders of `saves` when a save in them differs from the newest copy, then deletes the copies of ours that may go. True: the newest copy is as the saves are (also when there are none). False: `error` has a sentence for the player,
+// or is empty: `watch` said stop, and nothing of the unfinished copy is left.
+bool BackUp(const fs::path& saves, const fs::path& backups, std::string& error, BackupWatch* watch = nullptr);
 
 } // namespace st2

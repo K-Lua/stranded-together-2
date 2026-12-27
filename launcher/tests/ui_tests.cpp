@@ -147,6 +147,25 @@ int main() {
     p.Click(800, 99);
     CHECK(app.popup == ui::Popup::none && set.character == "sam");
 
+    // The colour of Tomorrow's suit: only with colours to offer, and only while she is picked.
+    p.State("suit");
+    CHECK(set.suit == "blue");
+    p.Click(455, 530);
+    CHECK(app.popup == ui::Popup::suits);
+    p.Key(ImGuiKey_Escape);
+    CHECK(app.popup == ui::Popup::none && set.suit == "blue");
+    p.State("suit-list");
+    p.Click(480, 282);                                  // the first: like your own suit
+    CHECK(app.popup == ui::Popup::none && set.suit.empty());
+    p.State("suit");
+    p.Click(350, 468);                                  // Sam: the choice is gone
+    p.Click(455, 530);
+    CHECK(set.character == "sam" && app.popup == ui::Popup::none);
+    p.State("ready");
+    p.Click(584, 468);
+    p.Click(455, 530);
+    CHECK(set.character == "tomorrow" && app.popup == ui::Popup::none);       // no colours, no choice
+
     // The side bar; a page without a session cannot be opened.
     p.Click(100, 293);
     CHECK(app.page == ui::Page::host);
@@ -226,6 +245,40 @@ int main() {
     p.Click(316, 411);
     CHECK(app.popup == ui::Popup::none && app.error.starts_with("The game did not start."));
     CloseHandle(locked);
+
+    // While the saves are copied: start without the copy, or not at all; and it starts while the window is not drawn.
+    const auto copy = [&] {
+        p.State("ready");
+        launcher.s.game.exe = dir / L"no such program.exe";
+        for (int i = 0; i < 40; ++i) CHECK(WriteFile(mine.parent_path() / (L"autosave" + std::to_wstring(i) + L".dat"), std::string(200000, static_cast<char>('a' + i % 20 + g_checks % 5))));
+        launcher.StartBackup();
+    };
+    const auto wait = [&] { for (int i = 0; i < 500 && launcher.s.copying; ++i) { Sleep(10); app.Work(); } };
+    copy();
+    wait();                                             // no frame is drawn
+    CHECK(!launcher.s.copying && app.error.starts_with("The game did not start.") && launcher.s.copy_done == launcher.s.copy_total && launcher.s.copy_total == 41);
+    copy();
+    p.Frames(1);
+    if (launcher.s.copying) p.Click(285, 661);          // Start without a copy
+    wait();
+    p.Frames(2);
+    CHECK(!launcher.s.copying && app.popup == ui::Popup::none && app.error.starts_with("The game did not start."));
+    p.State("copying");
+    p.Click(445, 661);                                  // Cancel
+    launcher.s.game.exe = dir / L"no such program.exe";
+    launcher.s.copying = false;
+    p.Frames(2);
+    CHECK(app.error.empty() && launcher.s.play == Play::idle);
+    // Every address can be chosen, also the fourth and fifth; the chosen one that is gone is not replaced.
+    p.State("settings-lan-many");
+    CHECK(set.lan_address == "26.114.203.117" && !HostAddress(launcher.s).empty());
+    p.State("settings-lan-gone");
+    CHECK(HostAddress(launcher.s).empty());
+    // The launcher inside the zip offers no button to a folder that has only itself.
+    p.State("in-zip");
+    opened.clear();
+    p.Click(297, 455);
+    CHECK(opened.empty());
 
     // New versions: every button of the cards.
     const auto page = [](const char* version) { return fs::path(Wide(PageAddress(version))); };

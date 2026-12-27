@@ -216,10 +216,15 @@ void TestSession() {
     CHECK(SaveSettings(t.dir / L"launcher.ini", s));
     CHECK(t.Get(L"launcher.ini").find("; note\n[launcher]\nextra=1\n") == 0);
     s.name = CleanName(s.name);
+    s.suit = "blue";
+    s.test.host_suit = "red";
     CHECK(SaveSettings(t.dir / L"launcher.ini", s));
     const Settings r = LoadSettings(t.dir / L"launcher.ini");
     CHECK(r.role == Role::guest && r.host_secret == kSecret && r.lan && r.port == 30000 && r.max_players == 12 && r.lan_address == "10.0.0.2" && r.debug && r.character == "fragile");
     CHECK(!r.update_check);
+    CHECK(r.suit == "blue" && r.test.host_suit == "red" && r.test.guest_suit.empty());
+    SAME(SuitFor("tomorrow", "blue"), "blue");
+    CHECK(SuitFor("sam", "blue").empty() && SuitFor("tomorrow", "").empty());
     CHECK(r.test.save_folder == s.test.save_folder && r.test.host == "sam" && r.test.guest == "porter" && r.test.fps == 0 && r.test.load);
     SAME(r.name, "Sam the  porter");
     SAME(CleanName(std::string(100, 'a')), std::string(32, 'a'));
@@ -242,7 +247,7 @@ void TestSession() {
     h.version = "0.1.0";
     WriteSession(ini, h);
     SAME(ini.Text(), std::string("[session]\ntoken=77\nrole=host\ntransport=steam\nsecret=") + kSecret +
-                         "\nhost=\nport=27020\nloopback=0\nname=Sam\nmax_players=8\nmodel=sam\nversion=0.1.0\n[test]\npipe=x ; keep\n\n[game]\nredirect=0\nstart=menu\noffline=1\n");
+                         "\nhost=\nport=27020\nloopback=0\nname=Sam\nmax_players=8\nmodel=sam\nsuit=\nversion=0.1.0\n[test]\npipe=x ; keep\n\n[game]\nredirect=0\nstart=menu\noffline=1\n");
     // A guest never does.
     Session g;
     g.role = Role::guest;
@@ -284,6 +289,27 @@ void TestSession() {
     CHECK(SandboxFor(L"C:\\Games\\DS2\\stranded_together_2", L"D:\\x") == L"C:\\Games\\DS2\\stranded_together_2\\sandbox");
     const fs::path deep = L"C:\\" + std::wstring(180, L'g') + L"\\stranded_together_2";
     CHECK(SandboxFor(deep, L"D:\\x") == L"D:\\x");
+
+    // The code: nothing before the login (the account is only the last one used here), and never another LAN address than the chosen one.
+    State st;
+    st.version = "0.1.0";
+    st.set.host_secret = kSecret;
+    st.steam = {{}, true, false, {76561197960265738ull, "Porter"}};
+    CHECK(HostAddress(st).empty() && HostCode(st).empty());
+    st.steam.logged_in = true;
+    SAME(HostAddress(st), "76561197960265738");
+    st.set.lan = true;
+    CHECK(HostAddress(st).empty() && MissingAddress(st).empty());
+    st.lan = {{"192.168.1.5", "Ethernet"}, {"26.1.2.3", "Radmin VPN"}};
+    SAME(HostAddress(st), "192.168.1.5:27020");
+    st.set.lan_address = "26.1.2.3";
+    SAME(HostAddress(st), "26.1.2.3:27020");
+    CHECK(MissingAddress(st).empty());
+    st.lan.pop_back();                          // the VPN is not up
+    CHECK(HostAddress(st).empty() && HostCode(st).empty());
+    SAME(MissingAddress(st), "26.1.2.3");
+    st.set.lan = false;
+    CHECK(MissingAddress(st).empty() && !HostAddress(st).empty());
 
     // The guest's options go into the sandbox, saves do not, and his own folder stays as it is.
     const fs::path game = kGameFolder;
@@ -399,6 +425,16 @@ void TestBackup() {
     CloseHandle(locked);
     SAME(t.Get(mine / L"checkpointsave0.dat"), "changed again");
 
+    // Progress is counted, and a stop takes the unfinished copy away and leaves the others.
+    BackupWatch watch;
+    t.Put(mine / L"checkpointsave0.dat", "once more");
+    const std::size_t had = copies();
+    watch.stop = true;
+    why = "old";
+    CHECK(!BackUp(saves, backups, why, &watch) && why.empty() && watch.total > 0 && watch.done == 0 && copies() == had);
+    watch.stop = false;
+    CHECK(BackUp(saves, t.dir / L"watched", why, &watch) && watch.done == watch.total && watch.total == 5 && NewestBackup(t.dir / L"watched").made_ms != 0);
+
     // Paths longer than Windows' old limit.
     const fs::path deep = t.dir / std::wstring(120, L'a') / std::wstring(120, L'b');
     CHECK(BackUp(saves, deep, why) && NewestBackup(deep).made_ms != 0);
@@ -421,6 +457,33 @@ struct Place {
         l.s.steam = {{}, true, true, {76561197960265738ull, "Porter"}};
     }
 };
+
+// A session of 0.1.0 that cannot be copied: nothing of ours is written, the player is told, and it is tried again.
+void TestTakeOver(const fs::path& fake) {
+    Place at(fake);
+    const Temp& t = at.t;
+    const fs::path session = fs::path(L"old") / kept::kFolder / L"session0.st2";
+    t.Put(L"old/launcher.ini", std::string("[launcher]\nhost_secret=") + kOther + "\n");
+    t.Put(session, "kept");
+    const HANDLE locked = CreateFileW((t.dir / session).c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    Launcher l(at.Dirs(), "0.2.0");
+    CHECK(l.s.placed && l.s.takeover.find("session0.st2") != std::string::npos && l.s.takeover.find("Windows says") != std::string::npos);
+    CHECK(!t.Has(at.instance / L"launcher.ini"));
+    l.NewCode();
+    l.Save();
+    CHECK(!t.Has(at.instance / L"launcher.ini"));
+    at.Ready(l);
+    const auto notices = Notices(l.s);
+    CHECK(!notices.empty() && notices[0].blocks && notices[0].title == "Your sessions from version 0.1.0 could not be taken over");
+    std::string why;
+    CHECK(!l.Start(Role::host, {}, why) && why.find("0.1.0") != why.npos);
+    CloseHandle(locked);
+    Launcher again(at.Dirs(), "0.2.0");
+    CHECK(again.s.takeover.empty() && again.s.writable);
+    SAME(again.s.set.host_secret, kOther);
+    SAME(t.Get(at.instance / kept::kFolder / L"session0.st2"), "kept");
+    CHECK(t.Has(at.instance / L"launcher.ini"));
+}
 
 // A whole start with a fake game: st2.ini, environment, status, end.
 void TestStart(const fs::path& fake) {
@@ -462,8 +525,10 @@ void TestStart(const fs::path& fake) {
     CHECK(Notices(l.s).size() == 1 && !Notices(l.s)[0].blocks);                               // an unknown build is a warning
     SetEnvironmentVariableW(L"ST2_FAKE_MS", L"1500");
     SetEnvironmentVariableW(L"ST2_DIR", L"must be replaced");
+    l.s.set.suit = "blue";                                                                    // a guest is Tomorrow until he picks
     CHECK(l.Start(Role::guest, code, why));
     SAME(why, "");
+    SAME(Ini::Parse(t.Get(instance / L"st2.ini")).Get("session", "suit"), "blue");
     CHECK(l.s.play == Play::starting);
     for (int i = 0; i < 40 && l.s.play == Play::starting; ++i) { Sleep(50); l.ReadLive(); }
     CHECK(l.s.play == Play::running && l.s.live.state == "joining" && l.s.role == Role::guest);
@@ -487,6 +552,7 @@ void TestStart(const fs::path& fake) {
     l.s.begin = "continue";
     l.s.saves.all = {{"continue", 1}};
     CHECK(l.Start(Role::host, {}, why));
+    SAME(Ini::Parse(t.Get(instance / L"st2.ini")).Get("session", "suit"), "blue");           // he had picked Tomorrow, as host too
     CHECK(l.s.begin.empty());                                                               // the choice was for this start only
     SAME(l.s.live_code, HostCode(l.s));
     l.ReadLive();
@@ -514,6 +580,14 @@ void TestStart(const fs::path& fake) {
     for (int i = 0; i < 80 && second.s.play == Play::running; ++i) { Sleep(50); second.ReadLive(); }
     CHECK(second.s.play == Play::closed && second.s.after.size() == 1 && second.s.after[0].title == "The game crashed");
 
+    {
+        second.s.set.lan = true;
+        second.s.set.lan_address = "26.1.2.3";
+        CHECK(!second.Start(Role::host, {}, why));
+        CHECK(why.find("26.1.2.3") != why.npos && why.find("Settings") != why.npos);
+        second.s.set.lan_address.clear();
+    }
+
     // Without friends: the local line only, and no code that somebody could be given.
     SetEnvironmentVariableW(L"ST2_FAKE_MS", L"0");
     second.s.set.lan = false;
@@ -537,6 +611,9 @@ void TestLocal(const fs::path& fake) {
     t.Put(mine / L"autosave1.dat", "newest");
     t.Put(mine / L"profile.dat", "the player's");
     l.s.set.test.guest = "fragile";
+    l.s.set.test.guest_suit = "red";            // she is not Tomorrow: nothing of it is written
+    l.s.set.test.host = "tomorrow";
+    l.s.set.test.host_suit = "blue";
     l.s.set.test.fps = 30;
     SetEnvironmentVariableW(L"ST2_FAKE_MS", L"60000");
     CHECK(l.StartTest(why) && l.test.Running() && l.s.test_runs);
@@ -555,8 +632,10 @@ void TestLocal(const fs::path& fake) {
     CHECK(host.Get("session", "secret") == guest.Get("session", "secret") && host.Get("session", "port") == guest.Get("session", "port") && host.Get("session", "secret") != l.s.set.host_secret);
     SAME(host.Get("game", "start"), "menu");
     SAME(guest.Get("game", "start"), "join");
-    SAME(host.Get("session", "model"), "sam");
+    SAME(host.Get("session", "model"), "tomorrow");
     SAME(guest.Get("session", "model"), "fragile");
+    SAME(host.Get("session", "suit"), "blue");
+    SAME(guest.Get("session", "suit"), "");
     SAME(host.Get("local", "window") + host.Get("local", "input"), "lefthost");
     SAME(guest.Get("local", "window") + guest.Get("local", "input"), "rightguest");
     SAME(guest.Get("session", "host"), "127.0.0.1:" + host.Get("session", "port"));
@@ -568,6 +647,21 @@ void TestLocal(const fs::path& fake) {
     CHECK(!l.test.Reset(why) && !why.empty());
     l.CloseTest();
     CHECK(!l.test.Running() && !ProcessRuns(pids[0], l.s.game.exe) && !ProcessRuns(pids[1], l.s.game.exe));
+
+    // Closing the launcher closes both, also the guest's that has not started yet.
+    {
+        std::uint32_t both[2]{};
+        {
+            Launcher closed(at.Dirs(), "0.2.0");
+            at.Ready(closed);
+            CHECK(closed.StartTest(why));
+            for (int i = 0; i < 240 && closed.test.games[1].play != Play::running; ++i) { Sleep(50); closed.ReadLive(); }
+            both[0] = closed.test.games[0].live.pid;
+            both[1] = closed.test.games[1].live.pid;
+            CHECK(both[0] && both[1] && ProcessRuns(both[0], closed.s.game.exe) && ProcessRuns(both[1], closed.s.game.exe));
+        }
+        CHECK(!ProcessRuns(both[0], l.s.game.exe) && !ProcessRuns(both[1], l.s.game.exe));
+    }
 
     // The copies go on from the last test until they are reset. The player's own files never change.
     t.Put(box / L"autosave1.dat", "played on");
@@ -611,9 +705,21 @@ void TestStatus() {
     SAME(v.players[2].name, "Player 4");
     SAME(v.players[2].doing, "Connection lost, the place is kept");
 
-    for (const char* reason : {"wrong join code", "different mod version", "the session is full", "removed by the host", "the host closed the session", "something else"}) {
+    // Full: the game goes on asking, so nobody is told to quit.
+    v = ReadStatus(R"({"state":"rejected","role":"guest","reason":"the session is full"})", "", now);
+    CHECK(v.tone == Tone::busy && v.title == "Waiting for a free place" && v.text.find("Quit") == v.text.npos && v.text.find("by itself") != v.text.npos);
+    CHECK(v.problems.size() == 1 && v.problems[0].title == "The session is full" && v.problems[0].advice.find("next start") != std::string::npos);
+    // Another version of the game, with and without the host's build.
+    v = ReadStatus(R"({"state":"rejected","role":"guest","reason":"game_version","host_game":"1.5.80.0"})", "", now);
+    CHECK(v.problems.size() == 1 && v.problems[0].title == "You and the host have different versions of the game" && v.problems[0].advice.find("version 1.5.80.0 of the game") != std::string::npos &&
+          v.problems[0].advice.find("Steam update") != std::string::npos && v.host_version.empty());
+    for (const char* more : {"", R"(,"host_game":"<b>")"}) {
+        v = ReadStatus(std::string(R"({"state":"rejected","role":"guest","reason":"game_version")") + more + "}", "", now);
+        CHECK(v.problems.size() == 1 && v.problems[0].advice.find("same version of DEATH STRANDING 2") != std::string::npos && v.problems[0].advice.find("The host has") == std::string::npos);
+    }
+    for (const char* reason : {"wrong join code", "different mod version", "the session is full", "removed by the host", "something else"}) {
         v = ReadStatus(std::string(R"({"state":"rejected","role":"guest","reason":")") + reason + "\"}", "", now);
-        CHECK(v.tone == Tone::bad && v.problems.size() == 1 && !v.problems[0].advice.empty());
+        CHECK(v.tone == (std::string(reason) == "the session is full" ? Tone::busy : Tone::bad) && v.problems.size() == 1 && !v.problems[0].advice.empty());
         CHECK((v.problems[0].title == "The host did not let you in") == (std::string(reason) == "something else"));
     }
     // The host says his version with the refusal.
@@ -637,6 +743,15 @@ void TestStatus() {
     SAME(title("guest", "title", ""), "Waiting for the host");
     SAME(title("guest", "loading", R"({"id":0,"state":"here","phase":"world"})"), "Loading");
     SAME(title("host", "loading", R"({"id":1,"state":"here","phase":"world"})"), "Playing together");      // he travels, the others play on
+    // A guest who went back to the menu himself has to choose the line there; without the key all is as before.
+    const auto left = [&](const char* role, const char* phase, const char* more) {
+        return ReadStatus(std::string(R"({"state":"up","role":")") + role + R"(","game_state":{"phase":")" + phase + R"("},"players":[],"title":)" + more + "}", "", now);
+    };
+    v = left("guest", "title", R"({"ready":true,"line":"Join Bridget again","again":true})");
+    CHECK(v.title == "You left the host's world" && v.text == "Choose \"Join Bridget again\" in the game's menu to go back in." && v.tone == Tone::warn);
+    CHECK(left("guest", "title", R"({"again":true})").text == "Choose \"Join again\" in the game's menu to go back in.");
+    for (const char* other : {R"({"ready":true,"line":"x"})", R"({"again":false})", "null"}) CHECK(left("guest", "title", other).title == "Waiting for the host");
+    CHECK(left("host", "title", R"({"again":true})").title == "Choose a save in the game" && left("guest", "world", R"({"again":true})").title == "You are in");
     CHECK(title("host", "world", "") != "Choose a save in the game" && title("guest", "world", R"({"id":0,"state":"here","phase":"world"})") != "Waiting for the host");
     CHECK(ReadStatus(R"({"state":"up","players":[{"name":"D","ping":300,"loss":0.1}],"features":{"a_b":{"state":"failed","note":"x"},"c":{"state":"degraded"},"d":{"state":"new"}}})", "", now).problems.size() == 3);
     CHECK(ReadStatus(R"({"state":"up","t":1735000070000})", "", now).problems.size() == 1);   // silent for 30 s
@@ -737,7 +852,7 @@ int wmain(int argc, wchar_t** argv) {
     else if (group == "files") TestFiles(program);
     else if (group == "backup") TestBackup();
     else if (group == "localtest") TestLocal(program);
-    else if (group == "start") TestStart(program);
+    else if (group == "start") { TestTakeOver(program); TestStart(program); }
     else if (group == "status") TestStatus();
     else if (group == "report") TestReport();
     else if (group == "write_ini") TestWriteIni(program);

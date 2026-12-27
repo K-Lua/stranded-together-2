@@ -38,11 +38,15 @@ struct State {
     Game game;
     Steam steam;
     bool game_runs_alone = false;       // the game runs, but we did not start it
+    std::string takeover;               // why the sessions of 0.1.0 could not be taken over; empty: nothing is left to do
+    bool alone_here = false;            // when not placed: winhttp.dll is not beside the launcher, as when it was opened inside the zip
     bool test_runs = false;             // the test with two windows
     std::vector<LanAddress> lan;
     Saves saves;
     Backup backup;
     bool copying = false;               // a copy is being made right now
+    int copy_done = 0, copy_total = 0;  // its files; total 0: still looking
+    bool copy_stopping = false;         // told to stop, the file it is at has to end first
     std::string begin;                  // a Save::start chosen on the Host page, for the next start only: after that it is the menu again
     Play play = Play::idle;
     Role role = Role::host;             // of the running or last game
@@ -58,9 +62,11 @@ std::vector<Notice> Notices(const State& s);
 std::string WhyNoUpdate(const State& s);
 // What the next start as host begins with, as st2.ini says it: the save that was chosen while it is there, else "menu".
 std::string StartValue(const State& s);
-// The address in the host's code: SteamID64 or ip:port. Empty: not known.
+// The address in the host's code: SteamID64 or ip:port. Empty: not known, or the chosen one of this PC is not there.
 std::string HostAddress(const State& s);
 std::string HostCode(const State& s);
+// In LAN mode: the address that was chosen in the settings, when this PC does not have it right now; else empty.
+std::string MissingAddress(const State& s);
 
 struct Folders {
     fs::path own;                       // the launcher and winhttp.dll: the game's folder
@@ -72,6 +78,7 @@ struct Folders {
 class Launcher {
 public:
     Launcher(Folders folders, std::string version, std::shared_ptr<Http> http = SystemHttp(), Source releases = GitHub());
+    ~Launcher() { StopBackup(); }                       // a copy that goes on would keep the program running without a window
 
     State s;
     LocalTest test;
@@ -86,7 +93,8 @@ public:
 
     // A host plays on his own saves: they are copied first, beside the window, because OneDrive may have to fetch them.
     void StartBackup();
-    bool BackupDone(std::string& error);                // true once, when it has ended; `error` is empty when all is well
+    void StopBackup();                                  // after the file it is at
+    bool BackupDone(std::string& error);                // true once, when it has ended; `error` is empty when all is well or it was stopped
 
     // Judges by `s` as it is: LookAround first. alone: a host whom nobody can join, for looking for faults. False: `error` says why.
     bool Start(Role role, const JoinCode& code, std::string& error, bool alone = false);
@@ -112,6 +120,7 @@ private:
     std::string About() const;
     Folders dirs_;
     bool open_ = false;                                 // the settings were read, and could be written
+    std::shared_ptr<BackupWatch> watch_;                // of the copy that is being made
     std::future<std::string> backup_;
     std::uint32_t pid_ = 0;                             // what we started
     std::int64_t started_ = 0, seen_alive_ = 0;         // unix ms

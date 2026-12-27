@@ -2,10 +2,15 @@
 // Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #include "mock.hpp"
 
+#include "../../native/mod/characters.hpp"
+
 namespace st2::ui {
 namespace {
 
 constexpr char kSecret[] = "7QK2MX9RT4PB8WZ3HCNA", kFriend[] = "K4M8TW2ZR6XC0VJ5DQ9P";
+
+// Made-up colours: only to see the choice with something in it.
+constexpr SuitColour kColours[] = {{"red", "Red"}, {"blue", "Blue"}, {"black", "Black"}};
 
 std::string Player(int id, const char* name, const char* state, const char* phase, int ping, double loss, int behind, const char* types) {
     std::string s = "{\"id\":" + std::to_string(id) + ",\"name\":\"" + name + "\",\"state\":\"" + state + "\",\"phase\":\"" + phase + "\",\"ping\":" + std::to_string(ping);
@@ -29,17 +34,17 @@ const std::string kThree = Player(1, "Bridget", "here", "world", 43, 0, 0, "\"ca
 
 const std::vector<Mock>& Mocks() {
     static const std::vector<Mock> all = {
-        {"ready", Page::host}, {"many", Page::host}, {"session-saves", Page::host}, {"session-older", Page::host}, {"session-list", Page::host}, {"session-damaged", Page::host}, {"other-character", Page::host}, {"copying", Page::host}, {"backup-failed", Page::host},
-        {"lan-host", Page::host}, {"new-build", Page::host}, {"steam-off", Page::host}, {"not-placed", Page::host}, {"not-placed-unknown", Page::host},
+        {"ready", Page::host}, {"many", Page::host}, {"session-saves", Page::host}, {"session-older", Page::host}, {"session-list", Page::host}, {"session-damaged", Page::host}, {"other-character", Page::host}, {"copying", Page::host}, {"copying-stop", Page::host}, {"backup-failed", Page::host},
+        {"lan-host", Page::host}, {"lan-gone", Page::host}, {"takeover", Page::host}, {"in-zip", Page::host}, {"new-build", Page::host}, {"steam-off", Page::host}, {"not-placed", Page::host}, {"not-placed-unknown", Page::host},
         {"dll-missing", Page::host}, {"dll-old", Page::host}, {"dll-foreign", Page::host}, {"dll-unreadable", Page::host}, {"not-writable", Page::host}, {"start-failed", Page::host},
-        {"characters", Page::host},
+        {"characters", Page::host}, {"suit", Page::host}, {"suit-list", Page::host}, {"suit-join", Page::join},
         {"update", Page::host}, {"update-game-runs", Page::host}, {"update-loading", Page::host}, {"update-installing", Page::host}, {"update-failed", Page::host}, {"update-stuck", Page::host}, {"update-stuck-exe", Page::host}, {"update-interrupted", Page::host}, {"updated", Page::host},
         {"join-empty", Page::join}, {"characters-search", Page::join}, {"join-good", Page::join}, {"join-typo", Page::join}, {"join-version", Page::join}, {"join-own", Page::join}, {"join-lan", Page::join},
         {"join-older", Page::join}, {"join-hint", Page::join}, {"join-update", Page::join}, {"join-update-looking", Page::join}, {"join-update-unknown", Page::join}, {"join-update-failed", Page::join}, {"join-refused", Page::join},
         {"starting", Page::live}, {"host-menu", Page::live}, {"alone", Page::live}, {"playing", Page::live}, {"eight", Page::live}, {"problems", Page::live}, {"joining", Page::live}, {"guest-menu", Page::live},
-        {"joined", Page::live}, {"long-names", Page::live}, {"rejected", Page::live}, {"refused-newer", Page::live}, {"refused-older", Page::live}, {"closed", Page::live}, {"crashed", Page::live},
-        {"settings", Page::settings}, {"settings-lan", Page::settings}, {"settings-long", Page::settings}, {"report", Page::settings}, {"settings-update", Page::settings}, {"settings-update-off", Page::settings}, {"settings-latest", Page::settings}, {"settings-look-failed", Page::settings}, {"settings-unusable", Page::settings}, {"playing-settings", Page::settings}, {"playing-host", Page::host},
-        {"debug", Page::debug}, {"debug-folder", Page::debug}, {"debug-running", Page::debug}, {"debug-ended", Page::debug},
+        {"joined", Page::live}, {"long-names", Page::live}, {"rejected", Page::live}, {"full", Page::live}, {"game-version", Page::live}, {"guest-left", Page::live}, {"refused-newer", Page::live}, {"refused-older", Page::live}, {"closed", Page::live}, {"crashed", Page::live},
+        {"settings", Page::settings}, {"settings-lan", Page::settings}, {"settings-lan-many", Page::settings}, {"settings-lan-gone", Page::settings}, {"settings-long", Page::settings}, {"report", Page::settings}, {"settings-update", Page::settings}, {"settings-update-off", Page::settings}, {"settings-latest", Page::settings}, {"settings-look-failed", Page::settings}, {"settings-unusable", Page::settings}, {"playing-settings", Page::settings}, {"playing-host", Page::host},
+        {"debug", Page::debug}, {"debug-folder", Page::debug}, {"debug-suit", Page::debug}, {"debug-running", Page::debug}, {"debug-ended", Page::debug},
     };
     return all;
 }
@@ -57,6 +62,7 @@ bool ApplyMock(const std::string& name, Launcher& launcher, App& app) {
     s.lan = {{"192.168.178.24", "Ethernet"}, {"10.147.20.8", "ZeroTier One"}};
     app.page = mock->page;
     app.popup = Popup::none;
+    app.suits = {};
     app.error.clear();
     app.search.clear();
     launcher.test.games = {};
@@ -76,14 +82,24 @@ bool ApplyMock(const std::string& name, Launcher& launcher, App& app) {
         if (name == "session-damaged") s.saves.trouble = "A save of a session is damaged. It stays where it is.";
     }
     if (name == "other-character") s.set.character = "fragile";
+    if (name.starts_with("suit") || name == "debug-suit") app.suits = kColours;
+    if (name.starts_with("suit")) { s.set.character = kRecommendedCharacter; s.set.suit = "blue"; }
+    if (name == "suit-list") app.PickSuit(App::Whose::player);
+    if (name == "debug-suit") { s.set.test.host = kRecommendedCharacter; s.set.test.host_suit = "red"; }
     if (name == "backup-failed") {
         app.popup = Popup::backup_failed;
         app.backup_error = "\"checkpointsave0.dat\" could not be copied. Windows says: There is not enough space on the disk.";
     }
-    if (name == "copying") s.copying = true;
+    if (name.starts_with("copying")) { s.copying = true; s.copy_done = 12; s.copy_total = 40; s.copy_stopping = name == "copying-stop"; }
     if (name == "characters" || name == "characters-search") app.PickCharacter(App::Whose::player, mock->page == Page::join ? Role::guest : Role::host);
     if (name == "characters-search") app.search = "sam";
-    if (name == "lan-host" || name == "settings-lan") s.set.lan = true;
+    if (name == "lan-host" || name == "lan-gone" || name.starts_with("settings-lan")) s.set.lan = true;
+    if (name.ends_with("lan-gone")) s.set.lan_address = "26.12.7.3";
+    if (name == "settings-lan-many") {
+        s.lan = {{"192.168.178.24", "Ethernet"}, {"172.29.64.1", "vEthernet (WSL)"}, {"192.168.56.1", "VirtualBox Host-Only"}, {"10.147.20.8", "ZeroTier One"}, {"26.114.203.117", "Radmin VPN"}};
+        s.set.lan_address = "26.114.203.117";
+    }
+    if (name == "takeover") s.takeover = "\"session0.st2\" could not be copied. Windows says: There is not enough space on the disk.";
     if (name == "new-build") s.game.build = "24100000";
     if (name == "steam-off") s.steam = {L"C:\\Steam", false, false, {}};
     if (name.starts_with("not-placed")) {
@@ -91,6 +107,7 @@ bool ApplyMock(const std::string& name, Launcher& launcher, App& app) {
         if (name == "not-placed") s.elsewhere = s.game.dir;
         s.game = {};
     }
+    if (name == "in-zip") { s.placed = false; s.alone_here = true; s.elsewhere = s.game.dir; s.game = {}; }
     if (name == "dll-missing") s.mod = {ModFile::missing, ""};
     if (name == "dll-old") s.mod = {ModFile::other_version, "0.1.0"};
     if (name == "dll-foreign") s.mod = {ModFile::foreign, ""};
@@ -153,6 +170,9 @@ bool ApplyMock(const std::string& name, Launcher& launcher, App& app) {
              Player(2, far.c_str(), "away", "", 0, 0, 0, ""));
     }
     if (name == "rejected") Live(s, "guest", "rejected", "", ",\"reason\":\"different mod version\"");
+    if (name == "full") Live(s, "guest", "rejected", "", ",\"reason\":\"the session is full\"");
+    if (name == "game-version") Live(s, "guest", "rejected", "", ",\"reason\":\"game_version\",\"host_game\":\"1.5.80.0\"");
+    if (name == "guest-left") Live(s, "guest", "up", Player(0, "Bridget", "here", "world", 43, 0, 0, ""), ",\"title\":{\"ready\":true,\"line\":\"Join Bridget again\",\"again\":true}", 600, "title");
     if (name.starts_with("refused")) {
         Live(s, "guest", "rejected", "", std::string(",\"reason\":\"different mod version\",\"host_version\":\"") + (name == "refused-newer" ? "9.0.0" : "0.1.0") + "\"");
         s.play = Play::closed;

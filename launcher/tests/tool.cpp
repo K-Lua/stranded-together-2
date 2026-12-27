@@ -135,7 +135,7 @@ int WriteIni(const Arguments& a) {
               "  --code <join code>   guest: the host's code (needed). host: use its secret, and its port when it is a LAN code\n"
               "  --udp [port]         host: LAN mode. A guest takes it from the code\n"
               "  --loopback           this PC only: the host's code gets the address 127.0.0.1\n"
-              "  --name <name>  --model <name>  --players <2..16>  --start menu|continue|slot:<type>:<n>|session:<n>\n");
+              "  --name <name>  --model <name>  --suit <key, for tomorrow>  --players <2..16>  --start menu|continue|slot:<type>:<n>|session:<n>\n");
         return 2;
     };
     const std::string dir = a.Get("--write-ini"), role = a.Get("--role"), typed = a.Get("--code");
@@ -156,6 +156,7 @@ int WriteIni(const Arguments& a) {
     if (!ValidPort(s.port)) return wrong("The port is a number from 1024 to 65535.");
     s.name = a.Get("--name");
     s.model = CharacterFor(a.Get("--model"), s.role);
+    s.suit = SuitFor(s.model, a.Get("--suit"));
     s.start = a.Get("--start", "menu");
     if (!ValidStart(s.start)) return wrong("--start is menu, continue, slot:<type>:<n> or session:<n>.");
     s.max_players = std::atoi(a.Get("--players", std::to_string(kUsualPlayers)).c_str());

@@ -41,7 +41,7 @@ fs::path FindSaveFolder(const fs::path& picked) {
     return best;
 }
 
-LocalTest::~LocalTest() { for (int i = 0; i < 2; ++i) Forget(i); }
+LocalTest::~LocalTest() { Close(); }                   // without the launcher nobody else would close them
 
 bool LocalTest::Running() const { return guest_at_ || processes_[0].handle || processes_[1].handle; }
 
@@ -89,6 +89,7 @@ bool LocalTest::Start(const How& how, std::string& error) {
         s.port = kPort;
         s.name = host ? "Host" : "Guest";
         s.model = CharacterFor(host ? how.set.host : how.set.guest, side);
+        s.suit = SuitFor(s.model, host ? how.set.host_suit : how.set.guest_suit);
         s.start = how.set.load ? "continue" : "menu";
         s.version = how.version;
         s.max_players = kMinPlayers;

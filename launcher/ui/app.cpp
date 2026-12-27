@@ -185,9 +185,26 @@ void App::Start(Role role, bool alone) {
     error.clear();
     start_role_ = role;
     start_alone_ = alone;
+    start_dropped_ = false;
     l_.LookAround();
     if (role == Role::guest || Blocked()) StartNow();
-    else l_.StartBackup();                  // Frame goes on when it is done
+    else l_.StartBackup();                  // Work goes on when it is done
+}
+void App::Work() {
+    if (!l_.BackupDone(backup_error) || start_dropped_) return;
+    if (backup_error.empty()) StartNow();
+    else popup = Popup::backup_failed;
+}
+std::string App::CopyText() const {
+    const State& s = l_.s;
+    if (s.copy_stopping) return "Stopping after the file it is at.";
+    if (!s.copy_total) return "Looking at your saves before the start.";
+    return "Copying your saves: " + std::to_string(s.copy_done) + " of " + std::to_string(s.copy_total) + ". The game starts when that is done.";
+}
+void App::CopyButtons(ImVec2 size) {
+    if (Button("Start without a copy", Look::secondary, Icon::play, !l_.s.copy_stopping, size)) l_.StopBackup();
+    ImGui::SameLine(0, Px(8));
+    if (Button("Cancel", Look::quiet, Icon::cross, !l_.s.copy_stopping, {0, size.y})) { start_dropped_ = true; l_.StopBackup(); }
 }
 void App::StartNow() {
     if (l_.Start(start_role_, Check().code, error, start_alone_)) page = Page::live;
@@ -213,10 +230,7 @@ void App::Report() {
 void App::Frame(double time) {
     time_ = time;
     moving_ = l_.s.play == Play::starting || l_.s.test_runs || l_.s.copying || l_.s.update.step != UpdateStep::idle || note.until > time;
-    if (l_.BackupDone(backup_error)) {
-        if (backup_error.empty()) StartNow();
-        else popup = Popup::backup_failed;
-    }
+    Work();
     if (page == Page::debug && !l_.s.set.debug) page = Page::settings;
     if (l_.s.play != last_play_) {
         if (Playing() && last_play_ != Play::starting) page = Page::live;
@@ -393,6 +407,19 @@ std::string& App::Picked(Whose whose) {
     return whose == Whose::player ? set.character : whose == Whose::test_host ? set.test.host : set.test.guest;
 }
 
+std::string& App::PickedSuit(Whose whose) {
+    Settings& set = l_.s.set;
+    return whose == Whose::player ? set.suit : whose == Whose::test_host ? set.test.host_suit : set.test.guest_suit;
+}
+
+void App::SuitButton(const char* id, Whose whose, float width) {
+    const Role role = whose == Whose::test_host ? Role::host : whose == Whose::test_guest ? Role::guest : page == Page::join ? Role::guest : Role::host;
+    if (suits.empty() || CharacterFor(Picked(whose), role) != kRecommendedCharacter) return;
+    std::string name = kOwnSuit;            // also for a key that is not in the list any more
+    for (const SuitColour& c : suits) if (PickedSuit(whose) == c.key) name = c.name;
+    if (CharacterCard(id, {width, Px(42)}, false, "Suit: " + name, "", "Change")) PickSuit(whose);
+}
+
 // The two recommended ones at hand, all the others behind the third card.
 void App::Characters(Role role) {
     Label("YOUR CHARACTER");
@@ -408,6 +435,7 @@ void App::Characters(Role role) {
     }
     const int more = static_cast<int>(std::size(kCharacters)) - 2;
     if (CharacterCard("##more", {width, Px(68)}, !shown, shown ? "More characters" : NameOf(now), shown ? std::to_string(more) + " others to choose from" : "Press to choose another one")) PickCharacter(Whose::player, role);
+    SuitButton("##suit", Whose::player, 2 * width + gap);
 }
 
 void App::CharacterButton(const char* id, Whose whose, float width) {
@@ -431,8 +459,9 @@ void App::Footer() {
     for (const Notice& n : notices) if (n.blocks && !blocked) blocked = &n;
     const CodeCheck c = Check();
     const bool playing = Playing(), copying = l_.s.copying, ready = !playing && !blocked && !copying && (host || c.joins());
-    bool pressed;
-    if (playing) pressed = Button("Show the session", Look::secondary, Icon::live, true, {210, 52});
+    bool pressed = false;
+    if (copying) CopyButtons({210, 52});
+    else if (playing) pressed = Button("Show the session", Look::secondary, Icon::live, true, {210, 52});
     else pressed = Button(host ? "Start and host" : "Join the game", Look::primary, Icon::play, ready, {210, 52});
     ImGui::SameLine(0, Px(20));
     Tone tone = Tone::quiet;
@@ -440,7 +469,7 @@ void App::Footer() {
                      : StartValue(s) == "menu" ? "Starts the game. Choose a save in its main menu. Friends can join at any time."
                                                     : "Starts the game and loads your world. Friends can join at any time.";
     if (playing) text = "The game is running. What you change here counts from the next start.";
-    else if (copying) { tone = Tone::busy; text = "Copying your saves first. The game starts in a moment."; }
+    else if (copying) { tone = Tone::busy; text = CopyText(); }
     else if (!error.empty()) { tone = Tone::bad; text = error; }
     else if (blocked && blocked->fix == Fix::update) { tone = blocked->tone; text = blocked->title + ". " + blocked->text; }
     else if (blocked) { tone = Tone::bad; text = blocked->title + ". See above for what to do."; }
@@ -468,7 +497,10 @@ void App::HostPage() {
     BeginCard("##code");
     Label("YOUR JOIN CODE");
     if (code.empty()) {
-        Text(s.set.lan ? "This PC is not in a network right now." : "The code appears as soon as Steam is running and you are logged in.", col::kDim);
+        const std::string gone = MissingAddress(s);
+        Text(!gone.empty() ? "The address you chose, " + gone + ", is not there right now. Start the VPN or choose another one in Settings."
+             : s.set.lan   ? std::string("This PC is not in a network right now.")
+                           : std::string("The code appears as soon as Steam is running and you are logged in."), col::kDim);
     } else {
         const ImVec2 p = ImGui::GetCursorScreenPos();
         Put(F().mono, 21, p, col::kAccent, code, Room());
@@ -741,14 +773,19 @@ void App::SettingsPage() {
         Label("ADDRESS OF THIS PC");
         if (s.lan.empty()) Text("This PC is not in a network right now.", col::kDim);
         else {
-            int which = 0;
-            std::vector<std::string> names;
-            for (std::size_t i = 0; i < s.lan.size() && i < 3; ++i) {
-                names.push_back(s.lan[i].ip);
-                if (s.lan[i].ip == s.set.lan_address) which = static_cast<int>(i);
+            // All of them: a VPN is often the last one. -1: the chosen one is not there, so none is marked.
+            const int count = static_cast<int>(s.lan.size());
+            int which = s.set.lan_address.empty() ? 0 : -1;
+            for (int i = 0; i < count; ++i) if (s.lan[i].ip == s.set.lan_address) which = i;
+            const float one = std::min(Room() / 3, Px(160));
+            for (int row = 0; row < count; row += 3) {
+                std::vector<std::string> names;
+                for (int i = row; i < count && i < row + 3; ++i) names.push_back(s.lan[i].ip);
+                int in_row = which >= row && which < row + 3 ? which - row : -1;
+                if (Segmented(("##address" + std::to_string(row)).c_str(), names, in_row, one * static_cast<float>(names.size()))) { which = row + in_row; s.set.lan_address = s.lan[which].ip; l_.Save(); }
             }
-            if (Segmented("##address", names, which, std::min(Room(), Px(160) * static_cast<float>(names.size())))) { s.set.lan_address = s.lan[which].ip; l_.Save(); }
-            Hint(Icon::network, col::kFaint, "Network: " + s.lan[which].adapter);
+            if (which >= 0) Hint(Icon::network, col::kFaint, "Network: " + s.lan[which].adapter);
+            else Hint(Icon::warning, col::kWarn, "The address you chose, " + s.set.lan_address + ", is not there right now. Start the VPN or choose another one.");
         }
         ImGui::EndGroup();
         Text("For PCs in the same network, or in a VPN that connects them. The join code on the Host page then contains this address. "
@@ -816,7 +853,10 @@ void App::DebugPage() {
     Columns c;
     ImGui::BeginGroup();
     Label("START WITHOUT FRIENDS");
-    if (Button("Start alone", Look::secondary, Icon::play, !Playing() && !s.test_runs && !l_.s.copying && !Blocked())) Start(Role::host, true);
+    if (l_.s.copying) {
+        CopyButtons({0, 0});
+        Text(CopyText(), col::kDim, kSmall, nullptr, c.width);
+    } else if (Button("Start alone", Look::secondary, Icon::play, !Playing() && !s.test_runs && !l_.s.copying && !Blocked())) Start(Role::host, true);
     Text("You host on your own saves, which are copied first. The mod does all it does, but nobody can join.", col::kDim, kSmall, nullptr, c.width);
     ImGui::EndGroup();
     c.Next();
@@ -853,7 +893,7 @@ void App::TestCard() {
     BeginCard("##test");
     Text("Two games on this PC", col::kText, kHeading, F().semibold);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Px(5));
-    Text("Host on the left, guest on the right, joined without Steam. Both play on copies; your own saves are only read.", col::kDim, kSmall);
+    Text("Host on the left, guest on the right, joined without Steam. Both play on copies; your own saves are only read. Closing the launcher closes both.", col::kDim, kSmall);
     if (!s.test_runs) {
         Columns c;
         ImGui::BeginGroup();
@@ -874,10 +914,12 @@ void App::TestCard() {
         ImGui::BeginGroup();
         Label("HOST'S CHARACTER");
         CharacterButton("##hostchar", Whose::test_host, k.width);
+        SuitButton("##hostsuit", Whose::test_host, k.width);
         ImGui::EndGroup();
         k.Next();
         Label("GUEST'S CHARACTER");
         CharacterButton("##guestchar", Whose::test_guest, k.width);
+        SuitButton("##guestsuit", Whose::test_guest, k.width);
         k.End();
         Label("FRAMES PER SECOND, EACH GAME");
         constexpr int rates[] = {30, 60, 120, 0};
@@ -943,25 +985,31 @@ void App::PlacePage() {
     }
     EndCard();
     Gap(0);
-    BeginCard("##here");
-    Label("THIS LAUNCHER IS HERE NOW");
-    Text(PathText(l_.folders().own), col::kDim, kSmall);
-    if (Button("Open this folder", Look::secondary, Icon::folder) && shell_.open) shell_.open(l_.folders().own);
-    EndCard();
-    Hint(Icon::info, col::kFaint, "Close this window, drag the three over, then start StrandedTogether2.exe there. If Windows asks whether to replace a winhttp.dll that is not from this mod, "
-                                  "choose Skip: another mod uses that file.");
+    if (s.alone_here) {
+        Hint(Icon::warning, col::kWarn, "You opened the launcher inside the zip, or without its other files. Close this window, extract the whole zip into the game's folder, "
+                                        "then start StrandedTogether2.exe there. If Windows asks whether to replace a winhttp.dll that is not from this mod, choose Skip: another mod uses that file.", col::kText);
+    } else {
+        BeginCard("##here");
+        Label("THIS LAUNCHER IS HERE NOW");
+        Text(PathText(l_.folders().own), col::kDim, kSmall);
+        if (Button("Open this folder", Look::secondary, Icon::folder) && shell_.open) shell_.open(l_.folders().own);
+        EndCard();
+        Hint(Icon::info, col::kFaint, "Close this window, drag the three over, then start StrandedTogether2.exe there. If Windows asks whether to replace a winhttp.dll that is not from this mod, "
+                                      "choose Skip: another mod uses that file.");
+    }
 }
 
 // ---------------------------------------------------------------- over the page
 void App::Popups() {
     if (popup == Popup::none) return;
-    const bool list = popup == Popup::characters, saves = popup == Popup::saves;
+    const bool list = popup == Popup::characters, colours = popup == Popup::suits, saves = popup == Popup::saves;
     if (!ImGui::IsPopupOpen("##popup")) ImGui::OpenPopup("##popup");
     const ImGuiViewport* v = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos({v->Pos.x + v->Size.x / 2, v->Pos.y + v->Size.y / 2}, 0, {0.5f, 0.5f});
     const float rows = std::ceil(static_cast<float>(std::size(kCharacters)) / 3);
     ImGui::SetNextWindowSize(list ? ImVec2(std::min(Px(760), v->Size.x - Px(40)), std::min(Px(145 + 72 * rows), v->Size.y - Px(60)))
-                             : saves ? ImVec2(Px(520), std::min(Px(98 + 46 * static_cast<float>(l_.s.saves.all.size() - 1)), v->Size.y - Px(60))) : ImVec2(Px(520), 0));
+                             : saves ? ImVec2(Px(520), std::min(Px(98 + 46 * static_cast<float>(l_.s.saves.all.size() - 1)), v->Size.y - Px(60)))
+                             : colours ? ImVec2(Px(520), std::min(Px(98 + 46 * static_cast<float>(suits.size() + 1)), v->Size.y - Px(60))) : ImVec2(Px(520), 0));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Px(26, 22));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, Px(12));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, std::max(1.0f, Px(1)));
@@ -971,6 +1019,7 @@ void App::Popups() {
     ImGui::PopStyleVar(3);
     if (!open) return;
     if (list) CharacterList();
+    else if (colours) SuitList();
     else if (saves) SaveList();
     else BackupQuestion();
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) popup = Popup::none;
@@ -1010,6 +1059,30 @@ void App::CharacterList() {
     ImGui::PopStyleVar();
     if (!n) Hint(Icon::info, col::kFaint, "Nobody has a name like that.");
     Gap(2);
+    ImGui::EndChild();
+}
+
+void App::SuitList() {
+    Text("The colour of her suit", col::kText, kHeading, F().semibold);
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + Room() - ButtonWidth("Cancel", Icon::none));
+    if (Button("Cancel", Look::secondary)) popup = Popup::none;
+    ImGui::BeginChild("##colours", {0, 0}, ImGuiChildFlags_NavFlattened);
+    ImGui::SetCursorPos(Px(4, 4));
+    const float left = ImGui::GetCursorPosX(), width = (Room() - Px(12)) / Px(1);
+    std::string& picked = PickedSuit(whose_);
+    const auto line = [&](const char* key, const char* name) {
+        ImGui::SetCursorPosX(left);
+        ImGui::PushID(key);
+        if (Button(name, picked == key ? Look::primary : Look::secondary, Icon::none, true, {width, 38})) {
+            picked = key;
+            l_.Save();
+            popup = Popup::none;
+        }
+        ImGui::PopID();
+    };
+    line("", kOwnSuit);
+    for (const SuitColour& c : suits) line(c.key, c.name);
     ImGui::EndChild();
 }
 

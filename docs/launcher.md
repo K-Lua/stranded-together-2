@@ -7,9 +7,11 @@ Direct3D 11, Dear ImGui. It never writes a save of the player, and the only prog
 ## For players
 
 The zip's root is the game's folder: extract it there, so that `StrandedTogether2.exe`, `winhttp.dll` and `stranded_together_2` lie beside `DS2.exe`, and start
-`StrandedTogether2.exe`. Started from anywhere else it shows one page: put these files into the game's folder, with a button that opens it.
+`StrandedTogether2.exe`. Started from anywhere else it shows one page: put these files into the game's folder, with a button that opens it. Without
+`winhttp.dll` beside it, as when it is opened inside the zip, the page says to extract the whole zip.
 
-- **Host**: copy the join code, send it to your friends, press *Start and host*, choose a save in the game's main menu. The code stays the same until you press *New code*.
+- **Host**: copy the join code, send it to your friends, press *Start and host*, choose a save in the game's main menu. The code stays the same until you press *New code*. It appears only once Steam
+  is logged in, because it holds the account; in LAN mode only while this PC has the chosen address.
 - **Join**: paste the code (a code that is already in the clipboard is filled in when you switch to the launcher), press *Join the game*. The game waits in its
   main menu until the host's world is there and loads it by itself; your own saves are never opened or changed. Your key bindings and options come along.
 - **Session**: while the game runs: who is there, ping, who still lacks something of the world, and what to do about problems.
@@ -28,14 +30,16 @@ A normal start from Steam is always the untouched game. To take the mod out, del
 | Not in the game's folder | writes nothing. Shows where the game is: Steam's folder from the registry, every library in `libraryfolders.vdf`, the manifest in each |
 | Checks `winhttp.dll` | reads its version information: ours with the same version, ours with another one, somebody else's, missing, not readable. 0.1.0 had none and is known by the name `ST2_DIR` in it. Everything but the first is said on the page with what to do, and Start is off. A foreign file is the player's to move |
 | Is in the way too | the folder cannot be written, Steam not running or not logged in, the game already running |
-| Copies the saves | before every start as host, below |
+| Copies the saves | before every start as host, below. The page counts the files and offers to start without the copy, or not at all. It goes on while the window is minimized |
 | Starts | `DS2.exe -nolauncher` with `ST2_DIR`, `SteamAppId`, `SteamGameId` |
 
 **What the game starts with**: its main menu, for host and guest. On the Host page the newest save can be chosen for one start, whichever of the game's own and the mod's it is, or
 another one from a list. Each is shown with its play time, where that is known, and its date. The page says when another save of the same campaign was played clearly longer than the
 newest, and when a file of a session is damaged, of another version or held by another program. After the start it is the menu again.
 
-**Characters** come from `native/mod/characters.hpp`. Until somebody picks, a host is Sam and a guest is Tomorrow.
+**Characters** come from `native/mod/characters.hpp`. Until somebody picks, a host is Sam and a guest is Tomorrow. While Tomorrow is picked, the Host and Join
+pages and the test with two windows offer the colour of her suit; it is `[session] suit=` in `st2.ini`, empty for "like your own suit". The choice is
+hidden while the launcher has no colours to offer (`ui::App::suits`).
 
 ## Files
 
@@ -47,7 +51,8 @@ newest, and when a file of a session is damaged, of another version or held by a
 - `reports\`: problem reports.
 - `update\`: only during an update. `update.log`: what the updates did, at most 64 KB, without paths.
 
-0.1.0 kept its files in `%LOCALAPPDATA%\StrandedTogether2`. When there is no `launcher.ini` yet, `launcher.ini`, `st2.ini` and `saves\` are copied from there once; the old ones stay.
+0.1.0 kept its files in `%LOCALAPPDATA%\StrandedTogether2`. When there is no `launcher.ini` yet, `launcher.ini`, `st2.ini` and `saves\` are copied from there once; the old ones stay. `launcher.ini` is copied last: when a file cannot be copied,
+none of ours is written, the page says why, Start is off, and it is tried again every few seconds.
 
 **Very long paths**: the game cannot use paths of more than 260 letters. When a sandbox below the instance folder would get too long, it is in `%LOCALAPPDATA%\StrandedTogether2`
 instead and `[game] sandbox=` in `st2.ini` says so.
@@ -64,7 +69,7 @@ guest changes while playing stays until he changes the real ones.
 
 **The test with two windows**: host left, guest right, over loopback, with a secret of its own, both with `redirect=1`. The host gets a copy of the player's newest save, or of all saves
 in a folder he picked; it goes on from test to test until *Reset the copies*. The guest's game starts 8 seconds after the host's. *Close both games* ends the two
-processes that were started, by their handles. After the launcher itself was closed it no longer has them: then the games have to be closed by hand.
+processes that were started, by their handles, and so does closing the launcher. Only when the launcher is ended by force do they stay open.
 
 **Problem report**: `about.txt`, `st2.ini`, `status.json`, `update.log`, `st2.log`, `st2.prev.log` (the last 4 MB of each) and the text files of `crash\`; with debug mode on also those of the two test
 games. Removed: secret, token, join codes, account numbers but for four digits, the Windows user name in paths. Never in it: saves and their copies, `launcher.ini`, and the crash dumps
@@ -80,14 +85,23 @@ A release counts only when it is no draft and no pre-release (both have to be sa
 uploaded, at the address we expect, and GitHub gives its SHA-256. When none counts, or the newest does not, the page is offered instead of saying "you have the latest version".
 The checksum protects against a damaged download, not against somebody who can publish in the account.
 
+**Signatures.** When the running launcher has a signature that Windows accepts, both new programs have to be signed by the same subject, else nothing
+is installed. An unsigned launcher, as all released ones are, checks no signature. Windows is asked without going online. After one signed release,
+every later one has to be signed by the same subject, or players have to put it in place by hand.
+
+`tools/package.sh` signs both programs when `ST2_SIGN_CERT` names a certificate (thumbprint in the Windows store, or a `.pfx` file with
+`ST2_SIGN_PASSWORD`), and stops when Windows does not accept the result. Without it the script says `not signed`.
+
 **Everybody needs the same version** (the mod compares it exactly), so the offer says: update together. A code from a newer host offers exactly the host's version; so does the Session page after
 a host refused, with `host_version` from `status.json`. A code from an older version is only a warning, because its secret stays good when the host updates. There is no way back to an
 older version but the page.
+The game has to be the same version too: after the reason `game_version` the Session page says that Steam should update it, with the host's version of the game from
+`host_game` when known. A full session is not an end: the page says that the game goes on asking.
 
 **Installing**, only after a press:
 
 1. The zip is loaded into memory. Size, checksum and contents are checked: the two programs and `stranded_together_2/<name>.txt`, nothing else.
-2. The files are written to `update\new`, read again, and both programs have to be x64 and carry our names and the right version. What an earlier update left has to be gone first.
+2. The files are written to `update\new`, read again, and both programs have to be x64, carry our names and the right version, and be signed as above. What an earlier update left has to be gone first.
 3. The window lets it go on when no dialog is open and no game runs. From then on it cannot be closed; that takes seconds.
 4. `update\journal.ini` is written. Then file by file the present one moves to `update\old` and the new one into place: texts, `winhttp.dll`, the launcher last. Before each program it looks for
    the game again, because Steam can start it for an invitation.
@@ -116,7 +130,7 @@ The player's program has nothing in it that he does not use. What tests need is 
 
 ```
 launcher_tool.exe --write-ini <dir> --role host|guest [--code <join code>] [--udp [port]] [--loopback]
-                  [--name <name>] [--model <character>] [--players <2..16>] [--start menu|continue|slot:<type>:<n>|session:<n>]
+                  [--name <name>] [--model <character>] [--suit <key>] [--players <2..16>] [--start menu|continue|slot:<type>:<n>|session:<n>]
 launcher_tool.exe --screenshot page.png --page host|join|session|settings|debug [--mock <state>] [--scale 1.5] [--size 960x700]
 launcher_tool.exe --screenshot <folder> [--scale 1.5]
 launcher_tool.exe --check-update <zip> <version>

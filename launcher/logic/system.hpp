@@ -24,6 +24,10 @@ std::uint64_t FreeCommit();                                                // by
 struct LanAddress { std::string ip, adapter; };
 std::vector<LanAddress> LanAddresses();                                    // the most likely one first
 
+// Who signed a program: the subject of its certificate, when Windows accepts the signature. Empty: not signed, or not to be trusted.
+// Nothing is asked over the network.
+std::string Signer(const fs::path& file);
+
 fs::path DocumentsFolder();
 fs::path LocalAppData();
 fs::path OwnFolder();                                                      // where the launcher is

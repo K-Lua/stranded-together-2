@@ -9,6 +9,9 @@
 #include <bcrypt.h>
 #include <shlobj.h>
 #include <tlhelp32.h>
+#include <softpub.h>
+#include <wincrypt.h>
+#include <wintrust.h>
 
 #include <algorithm>
 #include <map>
@@ -106,6 +109,31 @@ std::vector<LanAddress> LanAddresses() {
     }
     with_gateway.insert(with_gateway.end(), others.begin(), others.end());
     return with_gateway;
+}
+
+std::string Signer(const fs::path& file) {
+    WINTRUST_FILE_INFO info{};
+    info.cbStruct = sizeof info;
+    info.pcwszFilePath = file.c_str();
+    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    WINTRUST_DATA data{};
+    data.cbStruct = sizeof data;
+    data.dwUIChoice = WTD_UI_NONE;
+    data.fdwRevocationChecks = WTD_REVOKE_NONE;
+    data.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+    data.dwUnionChoice = WTD_CHOICE_FILE;
+    data.pFile = &info;
+    data.dwStateAction = WTD_STATEACTION_VERIFY;
+    const HWND nobody = static_cast<HWND>(INVALID_HANDLE_VALUE);
+    wchar_t subject[1024]{};
+    if (WinVerifyTrust(nobody, &action, &data) == ERROR_SUCCESS)
+        if (CRYPT_PROVIDER_DATA* from = WTHelperProvDataFromStateData(data.hWVTStateData))
+            if (CRYPT_PROVIDER_SGNR* by = WTHelperGetProvSignerFromChain(from, 0, FALSE, 0))
+                if (CRYPT_PROVIDER_CERT* cert = WTHelperGetProvCertFromChain(by, 0))
+                    CertNameToStrW(X509_ASN_ENCODING, &cert->pCert->pCertInfo->Subject, CERT_X500_NAME_STR, subject, 1024);
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(nobody, &action, &data);
+    return Utf8(subject);
 }
 
 static fs::path Known(const KNOWNFOLDERID& id) {

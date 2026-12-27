@@ -92,7 +92,7 @@ Backup NewestBackup(const fs::path& backups) {
     return b;
 }
 
-bool BackUp(const fs::path& saves_folder, const fs::path& backups_folder, std::string& error) {
+bool BackUp(const fs::path& saves_folder, const fs::path& backups_folder, std::string& error, BackupWatch* watch) {
     const fs::path saves = LongPath(saves_folder), backups = LongPath(backups_folder);
     std::error_code ec;
     Tree now, before;
@@ -113,11 +113,18 @@ bool BackUp(const fs::path& saves_folder, const fs::path& backups_folder, std::s
     };
     fs::create_directories(work, ec);
     if (ec) return give_up("The folder for the copy could not be made.");
+    if (watch) watch->total = static_cast<int>(now.size());
     for (const auto& [path, entry] : now) {
+        if (watch && watch->stop) {
+            error.clear();
+            fs::remove_all(work, ec);
+            return false;
+        }
         fs::create_directories((work / path).parent_path(), ec);
         if (!ec) fs::copy_file(saves / path, work / path, ec);
         if (!ec) fs::last_write_time(work / path, entry.time, ec);
         if (ec) return give_up("\"" + PathText(path.filename()) + "\" could not be copied.");
+        if (watch) ++watch->done;
     }
     if (!WriteFile(work / kNote, std::string(kFirstLine) + "\r\n\r\nTo go back to it:\r\n1. Close the game.\r\n2. Open this folder: " + PathText(saves_folder) +
                                  "\r\n3. Move the folder with the long number out of it, for example to the desktop. Do not copy over it: newer saves would stay in between.\r\n"

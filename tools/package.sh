@@ -4,7 +4,8 @@
 cd "$(dirname "$0")/.." || exit 1
 V=$(sed -n 's/^project(StrandedTogether2 VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
 [ -n "$V" ] || { echo "no version in CMakeLists.txt"; exit 1; }
-case $V in 0.1.0|0.2.0|0.2.1) echo "$V is released: its files stay as they are"; exit 1;; esac
+case $V in 0.1.0|0.2.0|0.2.1|0.3.0) echo "$V is released: its files stay as they are"; exit 1;; esac
+mkdir -p build dist     # a fresh copy of the repository has neither, and the logs go there
 BUILD=build-package FEATURES= tools/build.sh > build/package-mod.log 2>&1 &
 mod=$!
 { cmake -S launcher -B build-launcher -G "Visual Studio 17 2022" -A x64 && cmake --build build-launcher --config Release -- -v:m -nologo; } > build/package-launcher.log 2>&1 &
@@ -18,6 +19,26 @@ wait $b || { tail -30 build/package-test2.log; exit 1; }
 D="dist/StrandedTogether2-$V"
 rm -rf "$D" "$D.zip"; mkdir -p "$D/stranded_together_2"
 cp build-launcher/Release/StrandedTogether2.exe build-package/Release/winhttp.dll "$D/" || exit 1
+# Signed only when a certificate is named: ST2_SIGN_CERT is the thumbprint of one in the Windows store, or a .pfx file (password:
+# ST2_SIGN_PASSWORD). ST2_SIGN_TIMESTAMP: another time server, or empty for none. ST2_SIGNTOOL: another signtool.exe.
+if [ -n "$ST2_SIGN_CERT" ]; then
+  tool=${ST2_SIGNTOOL:-$(ls "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/signtool.exe 2>/dev/null | sort -V | tail -1)}
+  [ -f "$tool" ] || { echo "a certificate is named but there is no signtool.exe: not packed"; exit 1; }
+  if [ -f "$ST2_SIGN_CERT" ]; then
+    set -- /f "$(cygpath -w "$ST2_SIGN_CERT")"
+    [ -n "$ST2_SIGN_PASSWORD" ] && set -- "$@" /p "$ST2_SIGN_PASSWORD"
+  else set -- /sha1 "$ST2_SIGN_CERT"; fi
+  stamp=${ST2_SIGN_TIMESTAMP-http://timestamp.digicert.com}
+  [ -n "$stamp" ] && set -- "$@" /tr "$stamp" /td SHA256
+  # MSYS_NO_PATHCONV: Git Bash would turn the options into paths. verify /pa: as Windows judges it for a player.
+  MSYS_NO_PATHCONV=1 "$tool" sign /fd SHA256 "$@" "$D/StrandedTogether2.exe" "$D/winhttp.dll" &&
+  MSYS_NO_PATHCONV=1 "$tool" verify /pa /q "$D/StrandedTogether2.exe" "$D/winhttp.dll" || { echo "signing failed: not packed"; exit 1; }
+  SIGNED="signed"
+  WARNS="This program is new, so Windows may still warn about it, and"
+else
+  SIGNED="not signed"
+  WARNS="This program is new and not signed yet, so Windows may warn about it, and"
+fi
 { printf 'Dear ImGui\n\n'; cat third_party/imgui/LICENSE.txt; printf '\n\nMinHook\n\n'; cat third_party/minhook/LICENSE.txt; } | sed 's/\r*$/\r/' > "$D/stranded_together_2/THIRD-PARTY.txt" || exit 1
 sed 's/\r*$/\r/' LICENSE > "$D/stranded_together_2/LICENSE.txt" || exit 1
 sed 's/\r*$/\r/' NOTICE.md > "$D/stranded_together_2/NOTICE.txt" || exit 1
@@ -56,22 +77,23 @@ REMOVE
   Delete the three from the game's folder. Your settings and the copies of your saves are in stranded_together_2: keep what you want to keep.
 
 VIRUS SCANNERS
-  This program is new and not signed yet, so Windows may warn about it, and a virus scanner may call it suspicious or take it away: it starts a
+  $WARNS a virus scanner may call it suspicious or take it away: it starts a
   game, loads its own updates from the address below when you press Update, and winhttp.dll changes how that game works, which is what a
   scanner looks out for. You do not have to take our word for it. The complete source is
-  public (address below), you can read it and build the same files from it, or wait until there is a signed version. If you think that the
+  public (address below), you can read it and build the same files from it. If you think that the
   warning is wrong, you can report the file to Microsoft: https://www.microsoft.com/wdsi/filesubmission
 
 HELP
   Known problems and new versions: https://github.com/TrollTaylor/stranded-together-2
 TEXT
-# The user's name in a path would be in every copy.
-if grep -raqi "Users.\{1,2\}$(basename "$HOME")" "$D"; then echo "a file names this PC's user: not packed"; exit 1; fi
-# Packed, then read again: the zip itself is looked at, not the folder it was made from.
-python - "$D" <<'PACK' || { rm -f "$D.zip"; exit 1; }
+# Packed, then read again: the zip itself is looked at, not the folder it was made from. No file may name this PC's user or the folder
+# the programs were built in, in either kind of text: that would be in every copy.
+python -I - "$D" "$(basename "$HOME")" "$(pwd -W)" <<'PACK' || { rm -f "$D.zip"; exit 1; }
 import os, sys, zipfile
-top = sys.argv[1]
+top, user, repo = sys.argv[1:4]
 want = ["StrandedTogether2.exe", "stranded_together_2/LICENSE.txt", "stranded_together_2/NOTICE.txt", "stranded_together_2/README.txt", "stranded_together_2/THIRD-PARTY.txt", "winhttp.dll"]
+paths = ["users" + slash + user for slash in ["\\", "/"]] + [repo, repo.replace("/", "\\")]
+never = [p.encode(e).lower() for p in paths for e in ["utf-8", "utf-16-le"]]
 with zipfile.ZipFile(top + ".zip", "w", zipfile.ZIP_DEFLATED) as z:
     for folder, _, files in os.walk(top):
         for f in files:
@@ -81,10 +103,13 @@ with zipfile.ZipFile(top + ".zip") as z:
     have = sorted(z.namelist())
     if have != want: sys.exit("other files in the zip than expected: " + ", ".join(have))
     for n in have:
-        if z.read(n) != open(os.path.join(top, n), "rb").read(): sys.exit(n + " is damaged in the zip")
+        data = z.read(n)
+        if data != open(os.path.join(top, n), "rb").read(): sys.exit(n + " is damaged in the zip")
+        if any(word in data.lower() for word in never): sys.exit(n + " names a folder of this PC: not packed")
 print("the zip holds exactly: " + ", ".join(have))
 PACK
 # The launchers that players have must be able to take it: the same check that they do.
 build-launcher/Release/launcher_tool.exe --check-update "$D.zip" "$V" || { rm -f "$D.zip"; exit 1; }
 sha256sum "$D.zip"
+echo "$SIGNED"
 tail -3 build/package-test1.log | head -1; tail -3 build/package-test2.log | head -1; ls -la "$D" "$D/stranded_together_2" "$D.zip"

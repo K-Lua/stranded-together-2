@@ -886,6 +886,40 @@ void TestWork() {
     CHECK(fs::file_size(t.dir / L"update.log") <= (61u << 10));
 }
 
+// ---------------------------------------------------------------- signatures
+void TestSigned() {
+    // Windows' own check, on programs that are there: ours are not signed, Windows' kernel is, and no longer after one byte is changed.
+    wchar_t windows[MAX_PATH];
+    GetSystemDirectoryW(windows, MAX_PATH);
+    const fs::path signed_file = fs::path(windows) / L"ntoskrnl.exe";
+    CHECK(Signer(g_programs / L"launcher_next_exe.exe").empty() && Signer(g_programs / L"no such program.exe").empty());
+    CHECK(Signer(signed_file).find("Microsoft") != std::string::npos);
+    Temp t;
+    std::string data = ReadFile(signed_file).value_or("");
+    CHECK(data.size() > 100000);
+    if (data.size() > 100000) data[data.size() / 2] ^= 1;
+    CHECK(WriteFile(t.dir / L"changed.exe", data) && Signer(t.dir / L"changed.exe").empty());
+
+    // What the updater makes of it. The names are of the running launcher, the new one and the new dll.
+    const auto stage = [](const char* running, const char* exe, const char* dll) {
+        Place p;
+        UpdateFolder f(p.game, p.instance);
+        f.signer = [&](const fs::path& file) -> std::string {
+            if (file.parent_path().filename() != L"new") return running;
+            return file.filename() == L"winhttp.dll" ? dll : exe;
+        };
+        CHECK(f.Lock(0));
+        const std::string why = f.Stage(NewZip(), kOld, kNew);
+        CHECK(p.Is(p.old) && p.Is(p.mine));
+        return why;
+    };
+    CHECK(stage("", "", "").empty() && stage("", "CN=Other", "CN=Other").empty());          // not signed ourselves: nothing to compare with
+    CHECK(stage("CN=Us", "CN=Us", "CN=Us").empty());
+    CHECK(stage("CN=Us", "", "CN=Us") == "StrandedTogether2.exe in the download is not signed by the maker of this launcher.");
+    CHECK(stage("CN=Us", "CN=Other", "CN=Us").find("StrandedTogether2.exe") == 0);
+    CHECK(stage("CN=Us", "CN=Us", "CN=Other").find("winhttp.dll") == 0 && stage("CN=Us", "CN=Us", "").find("winhttp.dll") == 0);
+}
+
 // ---------------------------------------------------------------- from end to end
 struct Windows { std::vector<HWND> all; };
 void CloseLaunchers(HDESK desk) {
@@ -1007,7 +1041,7 @@ int wmain(int argc, wchar_t** argv) {
     if (group == "module") return FromSystem() ? 0 : 1;
     if (group == "zip") TestZip();
     else if (group == "feed") TestFeed();
-    else if (group == "files") TestFiles();
+    else if (group == "files") { TestFiles(); TestSigned(); }
     else if (group == "http") TestHttp();
     else if (group == "work") TestWork();
     else if (group == "end_to_end") { EndToEnd(true); EndToEnd(false); }

@@ -41,7 +41,7 @@ target_compile_options(st2_launcher_imgui PRIVATE /W3)
 add_library(st2_launcher_logic STATIC
   logic/util.cpp logic/ini.cpp logic/json.cpp logic/system.cpp logic/steam.cpp logic/modfile.cpp logic/session.cpp logic/status.cpp
   logic/report.cpp logic/backup.cpp logic/localtest.cpp logic/zip.cpp logic/http.cpp logic/update_rules.cpp logic/update.cpp logic/launcher.cpp ../native/net/join_code.cpp ../native/core/crypto.cpp)
-target_link_libraries(st2_launcher_logic PUBLIC bcrypt iphlpapi ws2_32 shell32 ole32 advapi32 version)
+target_link_libraries(st2_launcher_logic PUBLIC bcrypt iphlpapi ws2_32 shell32 ole32 advapi32 version wintrust crypt32)
 
 add_library(st2_launcher_ui STATIC ui/graphics.cpp ui/app.cpp ui/theme.cpp)
 target_include_directories(st2_launcher_ui PRIVATE resources)

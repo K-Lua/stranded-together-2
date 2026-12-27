@@ -33,14 +33,17 @@ std::string Capital(std::string s) {
 }
 std::string Count(int n, const char* one, const char* many) { return std::to_string(n) + ' ' + (n == 1 ? one : many); }
 
-Problem WhyRejected(const std::string& reason, const std::string& host_version) {
+Problem WhyRejected(const std::string& reason, const std::string& host_version, const std::string& host_game) {
+    if (reason == "game_version")            // before "version": the mod is not the matter here
+        return {Tone::bad, "You and the host have different versions of the game",
+                "Both need the same version of DEATH STRANDING 2. Let Steam update it on both PCs, then start the game again." +
+                    (host_game.empty() ? "" : " The host has version " + host_game + " of the game.")};
     const auto has = [&](const char* w) { return reason.find(w) != reason.npos; };
     if (has("join code")) return {Tone::bad, "The join code is not the current one", "Ask the host for the code again, quit the game, then join with the new code."};
     if (has("version")) return {Tone::bad, "You and the host have different versions of the mod", host_version.empty() ? "Both need the same version of Stranded Together 2. Update the older one."
                                                                    : "The host has version " + host_version + ". Quit the game: this page then says what to do."};
-    if (has("full")) return {Tone::bad, "The session is full", "The host can allow more players on the Host page, then start again."};
+    if (has("full")) return {Tone::warn, "The session is full", "The host can allow more players on the Host page; that counts from his next start."};
     if (has("removed")) return {Tone::bad, "The host removed you from the session", "Talk to the host if you think this was a mistake."};
-    if (has("closed")) return {Tone::bad, "The host has closed the session", "Wait until the host plays again. The code stays the same, so you can join again with it."};
     return {Tone::bad, "The host did not let you in", reason.empty() ? "Ask the host what the launcher shows on their side." : "The reason: " + reason + "."};
 }
 
@@ -104,7 +107,14 @@ LiveView ReadStatus(std::string_view text, const std::string& own_name, std::int
     const int others = static_cast<int>(v.players.size()) - 1;
 
     const std::string phase = j["game_state"]["phase"].Str();
-    if (v.state == "up" && (phase == "title" || phase == "boot")) {
+    if (v.state == "up" && guest && phase == "title" && j["title"]["again"].Bool()) {
+        // He went back to the menu himself: the mod waits for him to choose its line there.
+        std::string line = j["title"]["line"].Str();
+        if (line.empty()) line = "Join again";
+        v.tone = Tone::warn;
+        v.title = "You left the host's world";
+        v.text = "Choose \"" + line + "\" in the game's menu to go back in.";
+    } else if (v.state == "up" && (phase == "title" || phase == "boot")) {
         v.tone = Tone::busy;
         std::string hosts;                                  // the host is player 0
         for (const Json& p : j["players"].items) if (p["id"].Num(-1) == 0) hosts = p["phase"].Str();
@@ -149,7 +159,14 @@ LiveView ReadStatus(std::string_view text, const std::string& own_name, std::int
         v.text = "Quit the game before you try again.";
         v.host_version = j["host_version"].Str();
         if (!ValidVersion(v.host_version)) v.host_version.clear();
-        v.problems.push_back(WhyRejected(reason, v.host_version));
+        std::string game = j["host_game"].Str();
+        if (game.size() > 24 || game.find_first_not_of("0123456789.") != game.npos) game.clear();
+        v.problems.push_back(WhyRejected(reason, v.host_version, game));
+        if (reason.find("full") != reason.npos) {       // the game goes on asking: nothing to quit
+            v.tone = Tone::busy;
+            v.title = "Waiting for a free place";
+            v.text = "Your game keeps asking and joins by itself when a place is free.";
+        }
     } else if (v.state == "failed") {
         v.tone = Tone::bad;
         v.title = "Playing together does not work right now";

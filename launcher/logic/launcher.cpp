@@ -32,19 +32,33 @@ bool CrashedSince(const fs::path& instance, std::int64_t since) {
     return false;
 }
 // 0.1.0 kept its files in %LOCALAPPDATA%. They are copied once; the old ones stay. launcher.ini comes last: when it is there, all is.
-void TakeOver(const fs::path& old, const fs::path& instance) {
+// Empty: nothing is left to do, else why a file could not be copied.
+std::string TakeOver(const fs::path& old, const fs::path& instance) {
     std::error_code ec;
-    if (fs::exists(instance / L"launcher.ini", ec) || !fs::exists(old / L"launcher.ini", ec)) return;
+    if (fs::exists(instance / L"launcher.ini", ec) || !fs::exists(old / L"launcher.ini", ec)) return "";
+    std::vector<std::pair<fs::path, fs::path>> files;
+    for (int n = 0; n < kept::kOldFiles; ++n) files.emplace_back(kept::PathOf(old / kept::kFolder, 0, n, true), kept::PathOf(instance / kept::kFolder, 0, n, true));
+    for (const wchar_t* name : {L"st2.ini", L"launcher.ini"}) files.emplace_back(old / name, instance / name);
     fs::create_directories(instance / kept::kFolder, ec);
-    for (int n = 0; n < kept::kOldFiles; ++n) fs::copy_file(kept::PathOf(old / kept::kFolder, 0, n, true), kept::PathOf(instance / kept::kFolder, 0, n, true), fs::copy_options::skip_existing, ec);
-    for (const wchar_t* name : {L"st2.ini", L"launcher.ini"}) fs::copy_file(old / name, instance / name, fs::copy_options::skip_existing, ec);
+    for (const auto& [from, to] : files) {
+        std::error_code failed;
+        if (!fs::exists(from, failed)) continue;
+        fs::copy_file(from, to, fs::copy_options::skip_existing, failed);
+        if (!failed) continue;
+        SetLastError(static_cast<DWORD>(failed.value()));
+        return "\"" + PathText(from.filename()) + "\" could not be copied. " + LastErrorText();
+    }
+    return "";
 }
 }  // namespace
 
 std::string HostAddress(const State& s) {
-    if (!s.set.lan) return s.steam.account.id ? std::to_string(s.steam.account.id) : "";
+    if (!s.set.lan) return s.steam.logged_in && s.steam.account.id ? std::to_string(s.steam.account.id) : "";
     for (const LanAddress& a : s.lan) if (a.ip == s.set.lan_address) return a.ip + ":" + std::to_string(s.set.port);
-    return s.lan.empty() ? "" : s.lan[0].ip + ":" + std::to_string(s.set.port);
+    return s.lan.empty() || !s.set.lan_address.empty() ? "" : s.lan[0].ip + ":" + std::to_string(s.set.port);     // never another one than he chose
+}
+std::string MissingAddress(const State& s) {
+    return s.set.lan && !s.set.lan_address.empty() && std::ranges::none_of(s.lan, [&](const LanAddress& a) { return a.ip == s.set.lan_address; }) ? s.set.lan_address : "";
 }
 std::string HostCode(const State& s) { return HostCode(s.set.host_secret, HostAddress(s), s.version); }
 
@@ -73,7 +87,9 @@ std::vector<Notice> Notices(const State& s) {
         folder("winhttp.dll cannot be opened", "Another program holds it, or a virus scanner has blocked it. Close the game and wait a moment. README.txt in the folder stranded_together_2 has more about virus scanners.");
         break;
     }
-    if (!s.writable)
+    if (!s.takeover.empty())
+        n.push_back({Tone::bad, "Your sessions from version 0.1.0 could not be taken over", s.takeover + " They are in %LOCALAPPDATA%\\StrandedTogether2. Make room on the game's drive; the launcher tries again by itself."});
+    else if (!s.writable)
         folder("The game's folder cannot be written to", "The mod keeps its settings, logs and copies of your saves in stranded_together_2 there. Check that your Windows account may write in this folder and that the disk is not full.");
     if (!s.steam.running)
         n.push_back({Tone::bad, "Steam is not running", "The game needs it. Start Steam and log in; this message goes away by itself.", Fix::start_steam, "Start Steam"});
@@ -112,7 +128,8 @@ Launcher::Launcher(Folders folders, std::string version, std::shared_ptr<Http> h
 
 // Nothing is written outside the game's folder, and nothing at all as long as the launcher is somewhere else.
 void Launcher::Open() {
-    TakeOver(dirs_.old, dirs_.instance);
+    s.takeover = TakeOver(dirs_.old, dirs_.instance);
+    if (!s.takeover.empty()) { s.writable = true; return; }       // a launcher.ini of ours would end the trying
     const std::string made = s.set.host_secret;
     s.set = LoadSettings(dirs_.instance / L"launcher.ini");
     if (s.set.host_secret.empty()) s.set.host_secret = made;
@@ -129,6 +146,7 @@ void Launcher::LookAround() {
     s.game = GameAt(dirs_.own);
     s.placed = !s.game.dir.empty();
     s.elsewhere = s.placed ? fs::path() : FindGame(s.steam.dir).dir;
+    s.alone_here = !s.placed && ReadModDll(dirs_.own / L"winhttp.dll", s.version).what == ModFile::missing;
     if (!s.placed) return;
     if (!open_) Open();
     if (s.update.step < UpdateStep::stuck) s.mod = ReadModDll(dirs_.own / L"winhttp.dll", s.version);        // else the file is just being moved
@@ -187,16 +205,27 @@ void Launcher::NewCode() {
 
 void Launcher::StartBackup() {
     s.copying = true;
-    backup_ = std::async(std::launch::async, [from = dirs_.documents / kDocumentsGame, to = BackupFolder()] {
+    s.copy_done = s.copy_total = 0;
+    s.copy_stopping = false;
+    watch_ = std::make_shared<BackupWatch>();
+    backup_ = std::async(std::launch::async, [from = dirs_.documents / kDocumentsGame, to = BackupFolder(), watch = watch_] {
         std::string error;
-        BackUp(from, to, error);
+        BackUp(from, to, error, watch.get());
         return error;
     });
 }
+void Launcher::StopBackup() {
+    if (!watch_) return;
+    watch_->stop = true;
+    s.copy_stopping = s.copying;
+}
 bool Launcher::BackupDone(std::string& error) {
-    if (!backup_.valid() || backup_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+    if (!backup_.valid()) return false;
+    s.copy_done = watch_->done;
+    s.copy_total = watch_->total;
+    if (backup_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
     error = backup_.get();
-    s.copying = false;
+    s.copying = s.copy_stopping = false;
     s.backup = NewestBackup(BackupFolder());
     return true;
 }
@@ -206,7 +235,9 @@ bool Launcher::Start(Role role, const JoinCode& code, std::string& error, bool a
     for (const Notice& n : Notices(s)) if (n.blocks) { error = n.title + ". " + n.text; return false; }
     const std::string own_code = alone ? "" : HostCode(s);
     if (role == Role::host && !alone && own_code.empty()) {
-        error = s.set.lan ? "This PC has no network address, so nobody could join. Connect it to the network first." : "Your Steam account could not be read. Restart Steam, then try again.";
+        error = !MissingAddress(s).empty() ? "The address you chose, " + MissingAddress(s) + ", is not there right now. Start the VPN or choose another one in Settings."
+                : s.set.lan                ? "This PC has no network address, so nobody could join. Connect it to the network first."
+                                           : "Your Steam account could not be read. Restart Steam, then try again.";
         return false;
     }
     Session session;
@@ -217,6 +248,7 @@ bool Launcher::Start(Role role, const JoinCode& code, std::string& error, bool a
     session.port = s.set.port;
     session.name = s.set.name;
     session.model = CharacterFor(s.set.character, role);
+    session.suit = SuitFor(session.model, s.set.suit);
     session.start = StartValue(s);
     session.version = s.version;
     session.max_players = s.set.max_players;

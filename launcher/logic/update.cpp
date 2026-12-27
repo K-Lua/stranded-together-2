@@ -174,6 +174,7 @@ std::string UpdateFolder::Stage(const ZipReader& zip, const std::string& from, c
     }
     std::ranges::stable_sort(journal_.files, {}, Rank);
     // Read again when all are there: a virus scanner that takes one away does it before anything of the player's has moved.
+    const std::string ours = signer(Place(kExeName));
     for (const ZipEntry& e : zip.entries()) {
         const fs::path p = Aside(L"new", e.name);
         std::string data;
@@ -182,6 +183,7 @@ std::string UpdateFolder::Stage(const ZipReader& zip, const std::string& from, c
         if (!Rank(e.name)) continue;
         const OwnFile info = ReadOwnFile(p);
         if (!Program64(data) || info.name != e.name || info.version != to) { file = Short(e.name); return file + " in the download is not that of version " + to + "."; }
+        if (!ours.empty() && signer(p) != ours) { file = Short(e.name); return file + " in the download is not signed by the maker of this launcher."; }
     }
     return "";
 }
