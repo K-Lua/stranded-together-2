@@ -70,7 +70,12 @@ inline std::string FirstLine(const Situation& s, bool& press) {
 // The steps the game's menu goes through, and what was chosen last. A new game asks for the difficulty and then for the birthday.
 constexpr u8 kMainList = 4, kDifficulty = 5, kOnTheWay = 6, kBirthday = 7;
 constexpr i32 kChoseDifficulty = 4;
-constexpr bool AsksForNew(u8 step, i32 chosen) { return step == kDifficulty || ((step == kOnTheWay || step == kBirthday) && chosen == kChoseDifficulty); }
+enum class Cursor : u8 { elsewhere, main_list, difficulty };
+// After "back" the step is that of a page before: 4 though the difficulty is asked for, 6 though the list is there. The list that has the cursor is right.
+constexpr bool AsksForNew(u8 step, i32 chosen, Cursor at) {
+    if (at != Cursor::elsewhere) return at == Cursor::difficulty;
+    return step == kDifficulty || ((step == kOnTheWay || step == kBirthday) && chosen == kChoseDifficulty);
+}
 
 // The host's menu (title.cpp). offer: 0 the game's own menu, 1 the session comes first and the game's entries moved down by one, 2 it comes
 // first and there is no save of the game's.

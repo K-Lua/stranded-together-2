@@ -41,6 +41,7 @@ bind::Fn<void(u8* mgr, u8* desc)> RequestCreate{"structures", "Construction_Requ
 bind::Fn<void(void* array)> FreeUsers{"structures", "Construction_FreeUserArray"};
 bind::Fn<u64(u8* mgr, u8* reader)> LoadSave{"structures", "Construction_LoadSave"};
 bind::Fn<void(u8* o, const i32* m, u8 silent)> AddMaterials{"structures", "ConstructionObject_AddOwnMaterials"};
+bind::Fn<i32(u8* o)> LevelByMaterials{"structures", "ConstructionObject_LevelByMaterials"};
 bind::Fn<void(u8* o)> MarkMaterials{"structures", "ConstructionObject_MarkMaterials"};
 bind::Fn<void(u8* o, float delta, u8 reason)> AddDamage{"structures", "ConstructionObject_AddDamage"};
 bind::Fn<void(u8* o, u8 reason, u8 b, u8 c)> RemoveInternal{"structures", "ConstructionObject_RemoveInternal"};
@@ -75,7 +76,7 @@ struct Thing {                       // one row of the table, as known here
     u64 lay_ms = 0;                  // not before: he laid it himself, and the table is about to say so
     bool comes_back = false;         // taken away here only to be made again
 };
-struct Seen { StateWire st; u64 first_ms = 0, asked_ms = 0, paid_ms = 0, repaired_ms = 0, moved_ms = 0; u8 place[60]{}; bool held = false; };
+struct Seen { StateWire st; u64 first_ms = 0, asked_ms = 0, paid_ms = 0, repaired_ms = 0, moved_ms = 0; u8 place[60]{}; bool held = false; u32 level_checked = 0; };
 struct Open { u32 seq, id; u8 what; Bytes data; };        // a guest's word the host has not confirmed
 struct Note1 { u32 id; u8 what, category, reason, net; i32 m[6]; double pos[3]; u16 area; };
 
@@ -240,11 +241,13 @@ public:
         });
     }
     void Setup() override {
+        other_map_ = g_set.on("structures.other_map", false);
         const bool all = hook::Install(LoadSave, &OnLoad, &o_load) & hook::Install(AddMaterials, &OnAdd, &o_add) & hook::Install(AddDamage, &OnDamage, &o_damage) &
                          hook::Install(RemoveInternal, &OnRemove, &o_remove);
         ready_ = all;
         if (!all) { state = FeatureState::failed; Note("a hook is missing: structures stay as each game has them"); }
     }
+    void Stopped() override { g_mode = 0; }
     void SessionStart() override {
         inbox_.clear();
         if (session::Host()) {     // the table is this game's: a new session gets it again
@@ -718,7 +721,7 @@ private:
     void Census(u8* m, u64 now) {
         const u32 count = At<u32>(m, 0xB8), chunk = count / 30 + 1;      // everything about twice a second
         if (cursor_ >= count) { cursor_ = 0; missing_shown_ = missing_; missing_ = 0; }
-        for (u8* o : Objects(m, cursor_, chunk)) if (!At<u8>(o, 0x3CC) && CatOf(o) != kShell) session::Host() ? LookHost(o, now) : LookGuest(o, now);
+        for (u8* o : Objects(m, cursor_, chunk)) if (!At<u8>(o, 0x3CC) && CatOf(o) != kShell) { Levels(o); session::Host() ? LookHost(o, now) : LookGuest(o, now); }
         cursor_ += chunk;
     }
     // Host: another course for a rope that is known, or that came with the save and has no row or record yet. o: nullptr while it is away here.
@@ -753,6 +756,13 @@ private:
         if (CatOf(o) == kRopeCat && Held(ReadRope(o))) { s.first_ms = s.moved_ms = now; s.held = true; return false; }
         if (!s.moved_ms || std::memcmp(s.place, o + 0xF0, sizeof s.place)) { std::memcpy(s.place, o + 0xF0, sizeof s.place); s.moved_ms = now; }
         return (!At<u8>(o, 0x3B7) && now - s.moved_ms >= 1000) || now - s.first_ms > 15000;
+    }
+    // Paid for by somebody on the map where this player was not: the game works a level out only near its player, on a mark no save holds.
+    void Levels(u8* o) {
+        if (!other_map_ || At<u16>(o, 0x32) != g_world.area || !At<u8*>(o, 0x38)) return;
+        if (std::exchange(seen_[IdOf(o)].level_checked, g_world.serial) == g_world.serial || LevelByMaterials(o) <= At<u8>(o, 0x3F5)) return;
+        MarkMaterials(o);
+        ++counters["level_nudged"];
     }
     void LookHost(u8* o, u64 now) {
         const u32 id = IdOf(o);
@@ -870,7 +880,7 @@ private:
         }
         return v;
     }
-    // Finished and taken away only in the area this player is in, as the game's own functions do it. In the other one the lists are not looked after.
+    // Taken away only in the area this player is in, as the game's own functions do it. In the other one the lists are not looked after.
     static bool InThisArea(const Section& s) {
         u8* m = *Roads;
         Srw l(m + 0x28, false);
@@ -928,7 +938,11 @@ private:
                 // Gone for all only when it is gone where the host is, and stays so: never because a list is just being filled.
                 if (last.done && !s.now.done && (!InThisArea(s) || !Insist(s.key, now, 3000))) continue;
                 if (TrackMoved(s.now, last)) PutRoad(s.key, last = s.now);
-                else if (row != roads_.end() && row->second.done && !s.now.done) { if (!s.building && InThisArea(s) && Insist(s.key, now, 10000)) { Finish(s); ++counters["roads_completed"]; } continue; }
+                else if (row != roads_.end() && row->second.done && !s.now.done) {
+                    // Also on the map he is not on: there it stays "being built" at its last step, which the save keeps, and the game finishes it as soon as somebody comes there.
+                    if (!s.building && (other_map_ || InThisArea(s)) && Insist(s.key, now, 10000)) { Finish(s); ++counters["roads_completed"]; }
+                    continue;
+                }
                 road_wrong_.erase(s.key);
                 continue;
             }
@@ -1060,6 +1074,8 @@ private:
     }
 
     bool ready_ = false, settled_ = false;
+    // Not seen live, and it writes into the host's world: off unless st2.ini says so ([structures] other_map=1).
+    bool other_map_ = false;
     u32 loaded_ = 0, cursor_ = 0, serial_ = 0;
     int missing_ = 0, missing_shown_ = 0;
     u64 settled_since_ = 0, next_roads_ = 0;

@@ -67,11 +67,11 @@ extern std::atomic<CRITICAL_SECTION* (*)()> g_held_by_the_game;
 // Always by one of these: after a fault that Guarded catches the lock is given back too, or the game stands still for ever, some frames later.
 class HoldSrw {
 public:
-    enum How { shared, exclusive, try_shared };      // try_shared: may fail, ask with if (hold)
-    HoldSrw(void* lock, How how) : l_(static_cast<SRWLOCK*>(lock)), exclusive_(how == exclusive) {
+    enum How { shared, exclusive, try_shared, try_exclusive };      // try_: may fail, ask with if (hold)
+    HoldSrw(void* lock, How how) : l_(static_cast<SRWLOCK*>(lock)), exclusive_(how == exclusive || how == try_exclusive) {
         if (how == exclusive) AcquireSRWLockExclusive(l_);
         else if (how == shared) AcquireSRWLockShared(l_);
-        else if (!TryAcquireSRWLockShared(l_)) l_ = nullptr;
+        else if (!(exclusive_ ? TryAcquireSRWLockExclusive(l_) : TryAcquireSRWLockShared(l_))) l_ = nullptr;
     }
     ~HoldSrw() { if (l_) exclusive_ ? ReleaseSRWLockExclusive(l_) : ReleaseSRWLockShared(l_); }
     HoldSrw(const HoldSrw&) = delete;

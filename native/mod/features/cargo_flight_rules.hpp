@@ -245,6 +245,7 @@ private:
 class Lag {
 public:
     void Heard(double late, double gap) {
+        if (gap > 500) gap = 66;                   // it stood still, and there was nothing to tell
         const double want = std::clamp(late + gap + 15, 60.0, 400.0);
         ms_ += (want - ms_) * (want > ms_ ? 0.2 : 0.01);
     }

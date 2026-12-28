@@ -1,0 +1,50 @@
+[
+ {
+  "name": "LikeManagerPtr",
+  "kind": "global",
+  "va": "0x14623f9b8",
+  "proto": "DSLikeManager*",
+  "confidence": "proven",
+  "note": "+0 table of targets {i32 count, +8 Record**, +0x10 last id, +0x48 id of the one being liked, +0x61 u8 icon}, +0x10 SRWLOCK of it, +0x18 its settings (0: not ready), +0x20 and +0x28 likes received from the game's people and from others. Record: +0 id, +4 user (0 none), +0xC given by this player, +0xB8 flags (1 on, 8 liked already)"
+ },
+ {
+  "name": "Likes_AddTarget",
+  "kind": "func",
+  "va": "0x141e133e0",
+  "proto": "i32(void* unused, String* name, u32* user, u8 type, WorldTransform* at)",
+  "confidence": "proven",
+  "note": "EDSLikeTargetType: 50 is another player's echo. With user 0 nothing of a like leaves this game"
+ },
+ {
+  "name": "Likes_RemoveTarget",
+  "kind": "func",
+  "va": "0x141e13470",
+  "proto": "void(void* unused, i32 id)",
+  "confidence": "proven",
+  "note": "waits by itself while the player still likes it"
+ },
+ {
+  "name": "Likes_MoveTarget",
+  "kind": "func",
+  "va": "0x141e13730",
+  "proto": "void(void* unused, i32 id, WorldTransform* at)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "LikeCounter_Show",
+  "kind": "func",
+  "va": "0x1416364b0",
+  "proto": "void(LikeCounter* rcx = *(DSUIController+0xA8), Shown* rdx)",
+  "confidence": "proven",
+  "note": "only shows: the sums are raised by its caller 0x141e141b0. Shown: +0 i64 before, +8 i64 more, +0x10 i32 -1, +0x14 u32 *(settings+0x38), +0x18 u32, +0x1C u32 user, +0x20 u8, +0x21 u8 from another player, +0x28 i64 of each icon [13]"
+ },
+ {
+  "name": "InfoLog_Add",
+  "kind": "func",
+  "va": "0x141632b40",
+  "proto": "void(InfoLog* rcx = *(DSUIController+0x10), Item* rdx, u8 r8b, Arg*, Arg*, Arg*, Arg*)",
+  "confidence": "proven",
+  "note": "a line of the game's notices. Items: *(log+0x28), count +0x20, array +0x28, the item's name hash at +0x20. Arg: +0 value, +8 u8 kind (0 none, 1 i32, 6 text), +0x10 String"
+ }
+]

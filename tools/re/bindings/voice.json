@@ -1,0 +1,16 @@
+[
+ {"name": "Talk_BeginLine", "kind": "func", "va": "0x140388380", "proto": "u8* (Talk*, u8* out)", "confidence": "proven", "note": "makes and starts the sound of the talk's present line. Talk: +0x48 Guid of the speaker, +0x68 u32 flags (bit 0 = no subtitle), +0xc8 -> {SentenceResource*, sound wrapper*, ...}, +0xd8 the wrapper"},
+ {"name": "Talk_EndLine", "kind": "func", "va": "0x140387f40", "proto": "void (Talk*)", "confidence": "proven", "note": "the present line is over, played to its end or cut"},
+ {"name": "RTTI_DSTalkComponent", "kind": "rtti", "va": "0x144208eb0", "proto": "", "confidence": "proven", "note": "+0x40 its representation, whose +0x48 is the speaker's Guid; +0x48 the entity"},
+ {"name": "SoundComponent_Play", "kind": "func", "va": "0x1401ef500", "proto": "void (SoundComponentRep*, SoundResource*, u8 how, OrientationHelperLink*, u8)", "confidence": "proven", "note": "every sound component plays here; how: 0 once, 1 begin, 2 end. Rep: +0x20 the component, whose +0x48 is the entity"},
+ {"name": "RTTI_SoundResource", "kind": "rtti", "va": "0x146057df0", "proto": "", "confidence": "proven", "note": "the base of every sound's description"},
+ {"name": "RTTI_MorphemeAnimationManager", "kind": "rtti", "va": "0x1441e6e20", "proto": "", "confidence": "proven", "note": "component of the player; +0x30 its resource, whose +0x80 is the MorphemeEventMappingsResource"},
+ {"name": "RTTI_MorphemeEventMappingsResource", "kind": "rtti", "va": "0x1444edba0", "proto": "", "confidence": "proven", "note": "+0x40 hash map of the sounds of animations {entries, i32, i32 room}: entry 0x90, +8 SoundResource*, +0x70 number of the event, +0x80 not 0: in use (read by 0x1421f222f)"},
+ {"name": "SoundSystem_Create", "kind": "func", "va": "0x142696990", "proto": "SoundInstance* (SoundSystem*, u64, SoundResource*, i32)", "confidence": "proven", "note": "every sound the game makes from a description"},
+ {"name": "SoundInstance_SetPosition", "kind": "func", "va": "0x14270ff00", "proto": "void (SoundInstance*, const f64*)", "confidence": "proven", "note": "as Sound_At does"},
+ {"name": "WwisePostEvent", "kind": "func", "va": "0x142868030", "proto": "u32 (u32 event, u64 object, u32 flags, callback, void* cookie, u32 externals, void* external, u32 playing)", "confidence": "proven", "note": "exported; the object is the address of the SoundInstance. Speech has externals = 1, its recording in the listener's language"},
+ {"name": "WwiseSetOutputBusVolume", "kind": "func", "va": "0x14286dc80", "proto": "i32 (u64 object, u64 listener, float)", "confidence": "proven", "note": "exported; one caller, 0x1426c1ec8, which sets the level of an instance anew whenever it changed"},
+ {"name": "WwiseSetAuxSends", "kind": "func", "va": "0x14286db80", "proto": "i32 (u64 object, void* sends, u32 count)", "confidence": "proven", "note": "exported; the reverb of an instance"},
+ {"name": "RefObject_Release", "kind": "func", "va": "0x140109d80", "proto": "void (RTTIRefObject*)", "confidence": "proven", "note": "gives back one reference (count: low 22 bits of +0x08)"},
+ {"name": "PlayVoice", "kind": "func", "va": "0x140d958c0", "proto": "void (char** situation, u32 hash, u8 now, u8 again, u8 kind)", "confidence": "proven", "note": "script PlayPlayerVoice: Sam says something that fits; with an empty name the hash counts. The queue may refuse"}
+]

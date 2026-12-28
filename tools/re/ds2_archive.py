@@ -371,12 +371,12 @@ class Parser:
             return self.link(t, c == "StreamingRef")
         if k == 2:
             e = ds.q(t + 8); l = self.u("<I")
-            if l > 5000000: raise Bad("count %d" % l)
             if n.startswith("Hash"):
                 r = []
                 for _ in range(l): self.u("<I"); r.append(self.val(e))
                 return r
             en = T.name(e); z = struct.calcsize(NUM_FMT[en]) if en in NUM_FMT else RAW.get(en, 0)
+            if l > 5000000 and not (z and T.kind(e) in (0, 7)): raise Bad("count %d" % l)   # a sound bank has 14 MB of bytes
             if T.kind(e) in (0, 7) and z and l > 64: return "<%d x %s>" % (l, en) if self.raw(l * z) is not None else ""
             return [self.val(e) for _ in range(l)]
         if k == 4: return str(uuid.UUID(bytes_le=self.raw(16))) if n == "GGUUID" else self.fields(t)

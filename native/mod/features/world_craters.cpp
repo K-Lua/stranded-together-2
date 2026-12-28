@@ -171,6 +171,7 @@ public:
         ready_ = hook::Install(Add, &OnAdd, &o_add) && hook::Install(Take, &OnTake, &o_take) && hook::Install(Update, &OnUpdate, &o_update);
         if (!ready_) { state = FeatureState::failed; Note("a hook is missing: a crater stays in the game it was made in"); }
     }
+    void Stopped() override { g_on = false; std::lock_guard l(g_mutex); g_closed.clear(); }
     void SessionStart() override {
         if (session::Host()) { for (const auto& [place, r] : rows_) Write(r.c); return; }
         rows_.clear();
@@ -204,8 +205,11 @@ public:
             Same();
         }
         std::vector<Guid> closed;
-        if (with) {
+        // From the first moment of his load on, long before the world has its number: the save says nothing of a crater being held, the
+        // game's first update would open it, and take the structures in it away.
+        if (session::Host() || session::GuestRole())
             for (const auto& [place, r] : rows_) if (!r.c.open && !r.c.gone) closed.push_back(place);
+        if (with) {
             for (const auto& [place, t] : told_) if (!t.c.gone) closed.push_back(place);
         }
         std::lock_guard l(g_mutex);

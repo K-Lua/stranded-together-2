@@ -132,6 +132,13 @@ static void DarkAndSlow() {
     CHECK(campaign::Missed(false, 30000, false));                    // somewhere else
     CHECK(!campaign::Missed(false, 30000, true));                    // he was here before: nothing leads him back
 }
+static void LostCargo() {
+    CHECK(campaign::IsLost(0x0000000710000001) && campaign::IsLost(0x0000400712000007) && campaign::IsLost(0x0000200710000003));
+    CHECK(!campaign::IsLost(0x0000000700000000) && !campaign::IsLost(0x0000000110000001));       // no number; an order of the story
+    CHECK(!campaign::IsLost(0x0010000710000001) && !campaign::IsLost(0x0000800710000001));       // a piece of one; from the online service
+    CHECK_EQ(campaign::LostRange(0x0000000710000005), 0);
+    CHECK_EQ(campaign::LostRange(0x0000400713000005), 3);
+}
 static void StepsOfAnOrder() {
     using campaign::StepAct;
     using campaign::StepWait;
@@ -155,52 +162,52 @@ static void StepsOnlyOnce() {
     using campaign::StepOnce;
     {   // a slow player: the others began and finished it while his game had put it off
         StepOnce s;
-        s.Table(true, 1, true);
-        s.Table(false, 1, true);
+        s.Table(100, true, 1, true);
+        s.Table(100, false, 1, true);
         CHECK(!s.Script(1000) && !s.Script(1001));                   // twice in the game's queue
         CHECK(s.Script(60000) && s.knew() == 1);                     // it begins a second time in the same order: news
     }
-    { StepOnce s; s.Table(false, 1, true); CHECK(!s.Script(1000)); } // he never even heard that it was on
+    { StepOnce s; s.Table(100, false, 1, true); CHECK(!s.Script(1000)); } // he never even heard that it was on
     {   // he only came later, and it is still on
         StepOnce s;
-        s.Table(true, 1, true);
+        s.Table(100, true, 1, true);
         CHECK(!s.Through());                                         // it has to begin here
         s.Followed(true);
         CHECK(s.Script(1000) && s.Through());
-        s.Table(false, 1, true);
+        s.Table(100, false, 1, true);
         CHECK(s.Script(90000));                                      // his script had come to it: this is another begin
     }
     {   // followed, finished, and only then his script comes to it
         StepOnce s;
-        s.Table(true, 1, true);
+        s.Table(100, true, 1, true);
         s.Followed(true);
-        s.Table(false, 1, true);
+        s.Table(100, false, 1, true);
         s.Followed(false);
         CHECK(!s.Script(1000));
     }
     {   // his own begin: the others hear of it, it is over here before the host has answered
         StepOnce s;
         CHECK(s.Script(1000) && s.knew() == 0);
-        s.Table(true, 1, true);
+        s.Table(100, true, 1, true);
         CHECK(s.Through());
-        s.Table(false, 1, true);
+        s.Table(100, false, 1, true);
         CHECK(!s.Through() && s.Script(20000) && s.knew() == 1);
     }
     {   // begun here and ended here, nobody was told; then another player begins it: it has to begin here too
         StepOnce s;
         CHECK(s.Script(1000));
         s.Followed(false);
-        s.Table(true, 1, true);
+        s.Table(100, true, 1, true);
         CHECK(!s.Through());
     }
     {   // the next run of the order: what belongs to the last one is forgotten, what the others began before it starts here is not
         StepOnce s;
-        s.Table(false, 1, true);
+        s.Table(100, false, 1, true);
         s.OrderStarts();
         CHECK(s.Script(1000));
         StepOnce n;
-        n.Table(true, 1, false);
-        n.Table(false, 1, false);
+        n.Table(100, true, 1, false);
+        n.Table(100, false, 1, false);
         n.OrderStarts();
         CHECK(!n.Script(1000));
         n.OrderStarts();
@@ -210,12 +217,62 @@ static void StepsOnlyOnce() {
         StepOnce s;
         s.Base(true, 7, true);
         CHECK(s.Through());
-        s.Table(false, 7, true);
+        s.Table(100, false, 7, true);
         CHECK(s.Script(1000) && s.knew() == 7);
         s.Base(true, 7, false);
         CHECK(!s.Through());
         s.Base(false, 7, false);
         CHECK(s.Script(1000));
+    }
+    // A refused begin that was meant: the order stands still, and it is made up for.
+    const auto stands = [](StepOnce& s, u64& t, u64 ms, bool waits = false, bool runs = true) { for (const u64 to = t + ms; t < to; t += 500) if (s.MakeUp(t, runs, waits)) return true; return false; };
+    const auto followed = [] { StepOnce s; s.Table(1000, true, 1, true); s.Followed(true); s.Table(5000, false, 1, true); s.Followed(false); return s; };
+    {   // only followed the first time, then his script alone begins it again
+        StepOnce s = followed();
+        u64 t = 60000;
+        CHECK(!s.Script(t) && s.owed() && !stands(s, t, 14000) && stands(s, t, 2000));
+        CHECK(!s.owed() && s.Script(t) && s.knew() == 1);            // the mod's own switch goes through, and is news
+        CHECK(!campaign::LateBegin(false, 1, s.knew()));
+    }
+    {   // a later step is on: he is only late. The next one begins, and it is forgotten
+        StepOnce s = followed(), next;
+        next.Table(5000, true, 1, true);
+        CHECK(next.OnSince(s));
+        u64 t = 60000;
+        CHECK(!s.Script(t) && !stands(s, t, 600000, true) && s.owed());
+        s.Moved(t);
+        CHECK(!s.owed() && !stands(s, t, 60000));
+    }
+    {   // one that has been on since before says nothing, nor one that the same script begins along with it
+        StepOnce s = followed(), always;
+        always.Table(500, true, 1, true);
+        CHECK(!always.OnSince(s));
+        u64 t = 60000;
+        CHECK(!s.Script(t));
+        s.Moved(t + 1000);
+        CHECK(s.owed());
+    }
+    {   // the game put his script's begin off before the others were through: late, whatever comes
+        StepOnce s;
+        s.Table(1000, true, 1, true);
+        for (u64 t = 2000; t < 50000; t += 100) { s.PutOff(t); if (t == 5000) s.Table(t, false, 1, true); }
+        CHECK(!s.Script(50000) && !s.owed());
+        s = followed();
+        for (u64 t = 6000; t < 50000; t += 100) s.PutOff(t);         // put off, but asked for later
+        CHECK(!s.Script(50000) && s.owed());
+    }
+    {   // others begin it, or the order is over: nothing is owed
+        StepOnce s = followed();
+        u64 t = 60000;
+        CHECK(!s.Script(t));
+        s.Table(t + 100, true, 2, true);
+        CHECK(!s.owed());
+        s = followed();
+        CHECK(!s.Script(t) && !stands(s, t, 60000, false, false) && !s.owed());
+        s = followed();
+        CHECK(!s.Script(t));
+        s.OrderStarts();
+        CHECK(!s.owed() && s.Script(t + 100));
     }
     // Two players' scripts begin the same step, the host was in a menu: the second one's question comes when it is over.
     CHECK(!campaign::LateBegin(false, 0, 0) && campaign::LateBegin(false, 1, 0) && !campaign::LateBegin(true, 1, 0) && !campaign::LateBegin(false, 1, 1));
@@ -260,6 +317,7 @@ static void SinceTheLoad() {
 int main() {
     WhoIsWaitedFor();
     DarkAndSlow();
+    LostCargo();
     StepsOfAnOrder();
     StepsOnlyOnce();
     StandsStill();

@@ -14,6 +14,7 @@
 #include "../world.hpp"
 #include "map_rules.hpp"
 #include "players.hpp"
+#include "players_status.hpp"
 
 namespace st2 {
 namespace {
@@ -460,13 +461,17 @@ private:
     // Everybody, however far, by his presence, and exactly where a body stands.
     void Blips(Picture& p, u64 now) const {
         std::map<u32, Blip> all;
+        const auto named = [](PlayerId id) {
+            const friends::Friend* f = friends::Find(id);
+            return f ? friends::With(NameOf(id), friends::Said(f->sign)) : NameOf(id);
+        };
         const auto put = [&](u32 who, const std::string& text, u16 area, const double* at) {
             all[who] = {who, area, {static_cast<float>(at[0]), static_cast<float>(at[1]), static_cast<float>(at[2]), static_cast<float>(at[2])}, TitleOf(text)};
         };
-        for (const auto& [id, s] : spots_) if (Seen(s, now)) put(id, NameOf(id), s.area, s.pos);
+        for (const auto& [id, s] : spots_) if (Seen(s, now)) put(id, named(id), s.area, s.pos);
         const Feature* bodies = FindFeature("players");
         if (bodies && (bodies->state == FeatureState::ok || bodies->state == FeatureState::degraded))     // or its list is an old one
-            for (const auto& b : players::Bodies()) put(b.id, NameOf(b.id), g_world.area, b.pos);
+            for (const auto& b : players::Bodies()) put(b.id, named(b.id), g_world.area, b.pos);
         if (far_metres_ != 0) {
             const double at[3] = {g_world.pos[0] + far_metres_, g_world.pos[1], g_world.pos[2]};
             put(kFar, "Far", g_world.area, at);

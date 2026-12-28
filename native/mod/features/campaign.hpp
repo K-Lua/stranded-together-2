@@ -26,6 +26,14 @@ struct Frame {
     PlayerId self = kNobody;
 };
 extern Frame g_f;
+
+// Parts that no real guest has played yet, and that could change how far the story is: off, unless the settings say so. Then all is as in 0.4.0.
+struct Untried {
+    bool lost_orders = false;      // campaign.lost_orders: orders for lost cargo are everybody's (campaign_lost.hpp)
+    bool offline_orders = false;   // campaign.offline_orders: what a guest ends, gives up or begins while his line is down is told when it is back
+    bool fact_sweep = false;       // campaign.fact_sweep: a guest's fact that stays different is set to the host's again, every 10 s
+};
+inline Untried g_untried;
 extern Feature* g_feature;
 
 inline i64& Count(const char* k) { return g_feature->counters[k]; }
@@ -46,7 +54,7 @@ inline bool ParseGuid(const std::string& s, Guid& g) {   // as Str() writes it
 
 // kEvMission carries every question of a guest to the host, and the host's answers. Each names the world it was asked in: a host who loads an
 // older save must not carry out what belongs to the world he left.
-enum AskKind : u8 { kAskMission, kAnswerMission, kAskFact, kAskQpid, kAskPoints, kAnswerPlace, kAskScene, kRefuseFact, kSceneEnded, kAskCorpus };
+enum AskKind : u8 { kAskMission, kAnswerMission, kAskFact, kAskQpid, kAskPoints, kAnswerPlace, kAskScene, kRefuseFact, kSceneEnded, kAskCorpus, kAskLost };
 #pragma pack(push, 1)
 struct Answer { u32 no = 0; u8 ok = 0; };
 #pragma pack(pop)

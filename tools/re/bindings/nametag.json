@@ -157,7 +157,7 @@
   "va": "0x140787e80",
   "proto": "void(HUDText* rcx, String* rdx, u8 force r8b)",
   "confidence": "proven",
-  "note": "used at the intro; not needed by the mod"
+  "note": "used at the intro; the mod puts other words into a label that is shown already"
  },
  {
   "name": "String_AssignBuffer",

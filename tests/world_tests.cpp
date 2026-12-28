@@ -155,6 +155,9 @@ static void Together() {
     const ride::Controls c{0.5f, -0.25f, -1.f, 1.5f, 0.8f, 0x100}, d = ride::Unpack(ride::Pack(c));
     CHECK(std::fabs(d.accel - c.accel) < 0.01f && std::fabs(d.lean - c.lean) < 0.01f && d.steer == -1 && std::fabs(d.scale - 1.5f) < 0.02f && std::fabs(d.throttle - 0.8f) < 0.01f && d.flags == 0x100);
     CHECK(ride::Unpack(ride::Pack({})).scale == 1 && ride::Pack({NAN, 9, -9, NAN, 0, 0x101}).lean == 127);
+    ride::Controls off = c;
+    off.dark = true;
+    CHECK(!d.dark && ride::Unpack(ride::Pack(off)).dark && ride::Unpack(ride::Pack(off)).flags == 0x100 && ride::Differ(ride::Pack(c), ride::Pack(off)));
     CHECK(!ride::Differ(ride::Pack(c), ride::Pack(d)) && ride::Differ(ride::Pack(c), ride::Pack({})));
     CHECK(ride::SeatFree(true, false, 0) && !ride::SeatFree(false, false, 0) && !ride::SeatFree(true, true, 0) && !ride::SeatFree(true, false, 5));
     float before = 0;
@@ -171,6 +174,7 @@ static void Resting() {
     CHECK(!RestAgain(false, 1, 0, 1000, 0) && RestAgain(false, 1, 0, 5000, 2) && !RestAgain(false, 1, 0, 5000, 3) && !RestAgain(false, 0.2, 0, 60000, 0));
     CHECK(!RestAgain(false, 9, 0, 5000, 0) && RestAgain(false, 9, 0, 31000, 3));
 }
+static void HitsTold() { CHECK(Told(true, true) && Told(true, false) && Told(false, false) && !Told(false, true)); }
 // On the roof of a truck that drives and turns.
 static void OnTheRoof() {
     const double at[3] = {10, 20, 5}, to[3] = {13, 24, 5.5};
@@ -182,4 +186,68 @@ static void OnTheRoof() {
     const double beside[3] = {12, 20, 7}, ground[3] = {10, 20, 5.1};
     CHECK(!Aboard(beside, at, straight) && !Aboard(ground, at, straight));
 }
-int main() { SavedBeside(); OnTheRoof(); Resting(); Together(); Creators(); Hits(); Areas(); ComingBack(); TwoAtOnce(); Structures(); Tracks(); OnAVehicle(); std::printf("ok\n"); }
+// Trains on a line of 1000 m, in two games that began at different times.
+static void TrainsInStep() {
+    CHECK(Ahead(10, 60, 1000, false) == 50 && Ahead(10, 60, 1000, true) == -50);
+    CHECK(Ahead(990, 20, 1000, false) == 30 && Ahead(20, 990, 1000, true) == 30);          // over the end, it begins again at the first stop
+    CHECK(Behind({100, 10, 0}, {150, 10, 0}, 1000, false, 10) == 5 && Behind({100, 0, 3}, {100, 0, 8}, 1000, false, 10) == 5);
+    const auto same = SameTrains({{950, 10, 0}, {200, 10, 0}, {600, 10, 0}}, {{30, 10, 0}, {280, 10, 0}, {680, 10, 0}}, 1000, false);
+    CHECK((same == std::vector<int>{0, 1, 2}));
+    CHECK(SameTrains({{1, 0, 0}}, {{1, 0, 0}, {5, 0, 0}}, 1000, false).empty() && SameTrains({}, {}, 1000, false).empty());
+    CHECK(TrainPace(0.2f, false) == 1 && TrainPace(60, false) == 3 && TrainPace(-60, false) == 0.1f && TrainPace(60, true) == 1.4f);
+
+    // Two games: the same train, one 12 s late. It waits 5 s at each of the stops, which lie 200 m apart.
+    struct Game { Train t; int stop; } a{{0, 0, 0}, 1}, b = a;
+    const auto step = [](Game& g, float dt) {
+        if (g.t.at >= static_cast<float>(g.stop) * 200) {
+            g.t.speed = 0; g.t.waited += dt;
+            if (g.t.waited < 5) return;
+            if (g.stop == 5) { g.t.at = 0; g.stop = 0; }
+            ++g.stop; g.t.waited = 0;
+            return;
+        }
+        g.t.speed = 10;
+        g.t.at = std::min(g.t.at + 10 * dt, static_cast<float>(g.stop) * 200);
+    };
+    for (int i = 0; i < 12 * 30; ++i) step(a, 1 / 30.f);
+    float pace = 1;
+    for (int i = 0; i < 60 * 30; ++i) {
+        if (i % 8 == 0) pace = TrainPace(Behind(b.t, a.t, 1000, false, 10), false);
+        step(a, 1 / 30.f);
+        step(b, pace / 30.f);
+    }
+    CHECK(std::fabs(Behind(b.t, a.t, 1000, false, 10)) < 0.6f);
+}
+static void Stores() {
+    const Amounts full{{100, 50}}, took{{-30, 0}}, left = Plus(full, took);
+    CHECK((left == Amounts{{70, 50}}) && (Less(left, full) == took) && took.any() && !Amounts{}.any());
+    const Amounts meanwhile = Plus(left, {{-20, 10}});         // a friend takes and brings something
+    CHECK((Undone(meanwhile, took) == Amounts{{80, 60}}));     // not 100 and 50, as the game would have it
+    CHECK((Plus(left, {{-90, 0}}) == Amounts{{0, 50}}));       // two take the same at once: never below nothing
+    Amounts owed{{40, 0, 5}};
+    CHECK((Settle({{0, 9, 5}}, owed) == Amounts{{0, 0, 5}}) && (owed == Amounts{{40}}));
+    CHECK((Settle({{100, 9}}, owed) == Amounts{{40}}) && !owed.any() && !Settle({{60, 9}}, owed).any());
+    Purse mine;
+    CHECK(mine.Now(1, 500) == 0);
+    mine.Note(1, 500, 510, 30);
+    mine.Note(1, 500, 900, 80);
+    CHECK(mine.Now(1, 500) == 80 && mine.Now(2, 1000) == 80);          // the host played on from a later save
+    CHECK(mine.Now(2, 600) == 30 && mine.Now(2, 505) == 0);            // he went back
+    CHECK(mine.Now(3, 1000) == 80);                                    // and then on from the later one after all, before anything was noted
+    mine.Note(2, 600, 610, 40);
+    CHECK(mine.had.size() == 2 && mine.Now(2, 600) == 40 && mine.Now(3, 1000) == 40);
+    for (u32 i = 0; i < 1000; ++i) mine.Note(2, 600, 700 + i, static_cast<i32>(i));
+    CHECK(mine.had.size() == 200 && mine.Now(2, 600) == 999);
+    Purses p;
+    p.of[0xFFFFFFFFFFFFFFFFull].had = {{0xFFFFFFFFFFFFFFFEull, 0xFFFFFFFFu, 0}};
+    p.of[7].had = {{1, 2, 3}, {4, 5, 1234}};
+    const std::string text = p.Text();
+    const auto same = Purses::Parse(text);
+    CHECK(same && same->Text() == text && same->of.size() == 2 && same->of.at(7).Now(4, 0) == 1234 && Purses::Parse(Purses{}.Text())->of.empty());
+    CHECK(!Purses::Parse("") && !Purses::Parse(text.substr(0, text.size() - 6)) && !Purses::Parse("st2 crystals 1\n7 1 1 -3\nend\n") && !Purses::Parse("st2 crystals 1\nx\nend\n"));
+    CHECK(InOrder(false, 0, 7) == Word::counts && InOrder(true, 7, 8) == Word::counts && InOrder(true, 8, 8) == Word::again && InOrder(true, 8, 10) == Word::early);
+    const std::map<u32, u32> heard{{5, 8}};
+    CHECK(InOrder(true, HeardBefore(heard, 6, 1), 2) == Word::early && InOrder(true, HeardBefore(heard, 6, 1), 1) == Word::counts);      // the first was lost
+    CHECK(InOrder(true, HeardBefore(heard, 5, 1), 9) == Word::counts && InOrder(true, HeardBefore(heard, 5, 1), 8) == Word::again);
+}
+int main() { Stores(); TrainsInStep(); SavedBeside(); OnTheRoof(); HitsTold(); Resting(); Together(); Creators(); Hits(); Areas(); ComingBack(); TwoAtOnce(); Structures(); Tracks(); OnAVehicle(); std::printf("ok\n"); }

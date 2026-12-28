@@ -18,6 +18,8 @@
 #include "cargo.hpp"
 #include "players.hpp"
 #include "players_bodies.hpp"
+#include "players_joints.hpp"
+#include "players_lights_rules.hpp"
 #include "players_rules.hpp"
 #include "players_suit.hpp"
 #include "world_common.hpp"
@@ -52,6 +54,7 @@ bind::Fn<float*(u8* helpers, float* out, const float* link, i32 joint, i32 entry
 bind::Fn<u8*(u8* e, u8* variation)> AddVariation{"gear", "Entity_AddVariation"};
 bind::Fn<void(u8* e, u8* component, u8 a)> RemoveComponent{"gear", "Entity_RemoveComponent"};
 bind::Fn<void(u8* controller, u8 on)> ShowPart{"gear", "ArtPartController_SetVisible"};
+bind::Fn<void(u8* parts, const u32* id, const float* value, i32 count, const u32* part)> SetVariable{"suit", "ArtParts_SetShaderVariable"};   // unknown parts: nothing
 bind::Var<u8*> Entities{"gear", "EntityManagerPtr"};
 bind::Var<SRWLOCK> TreeLock{"gear", "g_EntityTreeLock"};
 bind::Var<u8> ModelTable{"gear", "SkinnedModel_vt"};
@@ -69,6 +72,8 @@ bind::Var<u8> TVariation{"gear", "RTTI_ArtPartsVariationResource"};
 bind::Var<u8> TEffects{"gear", "RTTI_ArtPartsEffectContainerResource"};
 bind::Var<u8> TStencil{"gear", "RTTI_StencilBufferComponentResource"};
 bind::Var<u8> TAnimation{"gear", "RTTI_ExternalAnimationComponentResource"};
+bind::Var<u8> TLights{"gear", "RTTI_AttachedLightsComponent"};
+bind::Var<u8> TLightsResource{"gear", "RTTI_AttachedLightsComponentResource"};
 
 // Fields of a player's object: 0 = parts of the body itself, then the pieces, then how the gear holds its own joints. A piece keeps its field
 // as long as it exists.
@@ -121,7 +126,8 @@ const std::map<Guid, const char*>& Names() {
                  {"boomerang_holder", "72f7908f-3d60-b643-a4d0-4acfe2966f96"}, {"holster", "c3ead12a-c7ec-1f44-8b18-cfbee3a01f59"},
                  {"harmonica", "f1c8cb57-29fe-2344-b912-408555ee43b7"}, {"weapon_ring", "171882f0-6b35-534f-88db-f04060c78f69"},
                  {"hood_balloon", "3187d5df-38ef-a541-af25-fc912e0f5293"}, {"pod_cord", "60ee2653-b2ab-5d47-953f-58376d2690c0"},
-                 {"bb_11_months", "c9e25c8f-aaf6-df48-96bf-5501e1fd5bb7"}, {"tako_bb", "41427add-0767-a540-846b-a04b96584175"}})
+                 {"bb_11_months", "c9e25c8f-aaf6-df48-96bf-5501e1fd5bb7"}, {"tako_bb", "41427add-0767-a540-846b-a04b96584175"},
+                 {"hologram", "ead50368-050b-1541-9e02-2997f2c93bb7"}})
             m[Id(id)] = name;
         return m;
     }();
@@ -144,6 +150,13 @@ float HatTop(const Guid& resource) {
     const auto name = Names().find(resource);
     const auto it = name == Names().end() ? tops.end() : tops.find(name->second);
     return it == tops.end() ? 0 : it->second;
+}
+// Metres that a headpiece sits higher than the others on a head that is not Sam's (Kind::head): her hair comes through what lies close, and the rat covers it anyway.
+float HatLift(const Guid& resource) {
+    static const std::map<std::string, float> lifts = {{"cap", 0.03f}, {"knitted_hat", 0.03f}, {"rat", -0.025f}};
+    const auto name = Names().find(resource);
+    const auto it = name == Names().end() ? lifts.end() : lifts.find(name->second);
+    return it == lifts.end() ? 0 : it->second;
 }
 // What a piece hides of a head: bodies::kHat, kFace.
 u8 HeadUse(const Guid& resource) {
@@ -475,33 +488,66 @@ struct Dressed {
     std::array<Hung, kFields> hung;
     bool helpers = false;           // the body has the mounts that follow the pose
     Hung skeleton;                  // the exoskeleton, on a body that has none of its own
+    struct Lit { Guid on, resource; u8* component; };
+    std::vector<Lit> lights;        // the light components we gave to the body and what hangs on it
+    std::map<std::pair<Guid, u32>, lights::Glow> glow;   // by entity and part: as it was set
+    u32 glow_rev = 0;
+    u64 glow_next = 0;
 };
+// The values an entity's shaders have of its own, as the game's own setter 0x140347D30 keeps them: sorted by name and part.
+struct ShaderValue {
+    u32 part, name;                 // part 0: all of it
+    u32 again;                      // the name once more
+    float v[4];
+    u8 count, pad[3];
+    i32 index;                      // of the part
+    u32 flags;
+};
+static_assert(sizeof(ShaderValue) == 0x28);
+std::vector<ShaderValue> ShaderValues(u8* e) {
+    const u8* parts = At<u8*>(e, 0xD8);
+    const u8* own = parts ? At<u8*>(parts, 0xA0) : nullptr;
+    const i32 n = own ? At<i32>(own, 0x50) : 0;
+    const auto* v = own ? At<const ShaderValue*>(own, 0x58) : nullptr;
+    return v && n > 0 && n < 4096 ? std::vector<ShaderValue>(v, v + n) : std::vector<ShaderValue>{};
+}
+// Of a light component: +0x54 is its switch, the rest is a colour of its own.
+constexpr unsigned kLightOn = 0x54, kLightTinted = 0x55, kLightColour = 0x60;
 
 class Gear : public Feature {
 public:
     Gear() : Feature("gear", 11) {}
     void Types() override {
         on_ = g_set.on("gear.on", true);   // the type is known either way: the others may use it
+        shines_ = g_set.on("gear.lights", false);        // lamps and what glows: never seen on a friend yet
         TypeInfo t;
         t.fields = kAllFields;
         t.players_create = t.dies_with_owner = true;
         t.interval_ms = 50;
         session::Define(kGear, "gear", t);
+        t.fields = 2;                                    // the lights, and what glows
+        session::Define(kLights, "lights", t);
     }
     void SessionStart() override {
         // After a reconnect the replica tells only what differs from its copy, so what it already has is read here.
         others_.clear();
+        lights_.clear();
+        glow_.clear();
         for (const auto& u : session::All(kGear)) Take(u);
+        for (const auto& u : session::All(kLights)) TakeLights(u);
         if (on_) PublishAll();
     }
 
     void Before(float) override {
         for (const auto& u : session::Updates(kGear)) Take(u);
-        if (!session::Up()) others_.clear();
+        for (const auto& u : session::Updates(kLights)) TakeLights(u);
+        if (!session::Up()) { others_.clear(); lights_.clear(); glow_.clear(); }
         if (transfer::World()) brought_.World(transfer::World());
         if (!g_world.in || world_ != g_world.serial) {
             // Everything that hung in the old world went with it, and the copies name components that may be unloaded.
+            // By identity all the same: a moment of darkness counts as a new world too, and takes nothing out of the old one.
             world_ = g_world.serial;
+            for (auto& [id, b] : dressed_) Leave(b);
             dressed_.clear();
             copies_.clear();
             unfit_.clear();
@@ -512,12 +558,17 @@ public:
         static const Feature* const bodies_from = FindFeature("players");
         if (!bodies_from || bodies_from->state == FeatureState::failed) return;
         made_ = 0;
+        ClearLeft();
         // Who carries what says the shared table alone. Without it (the feature is off or has failed) the fields are believed.
         static const Feature* const cargo_from = FindFeature("cargo");
         const FeatureState cargo_state = cargo_from ? cargo_from->state.load() : FeatureState::off;
         table_ = session::Up() && (cargo_state == FeatureState::ok || cargo_state == FeatureState::degraded);
         const auto& bodies = players::Bodies();
-        std::erase_if(dressed_, [&](const auto& x) { return std::none_of(bodies.begin(), bodies.end(), [&](const Drawn& d) { return d.id == x.first; }); });
+        std::erase_if(dressed_, [&](auto& x) {
+            if (std::any_of(bodies.begin(), bodies.end(), [&](const Drawn& d) { return d.id == x.first; })) return false;
+            Leave(x.second);
+            return true;
+        });
         i64 hung = 0, missing = 0, load = 0;
         std::vector<std::pair<double, const Drawn*>> nearest;  // only few pieces are made per frame: those that are seen best come first
         for (const Drawn& d : bodies) nearest.push_back({std::hypot(d.pos[0] - g_world.pos[0], d.pos[1] - g_world.pos[1], d.pos[2] - g_world.pos[2]), &d});
@@ -525,7 +576,7 @@ public:
         for (const auto& [away, drawn] : nearest) {
             const Drawn& d = *drawn;
             Dressed& b = dressed_[d.id];
-            if (b.serial != d.serial) { b = {}; b.serial = d.serial; }   // what hung on the old body went with it
+            if (b.serial != d.serial) { Leave(b); b = {}; b.serial = d.serial; }
             static const Outfit nothing;
             const auto it = others_.find(d.id);
             const Outfit& o = d.id == players::kEcho ? mine_ : it != others_.end() ? it->second : nothing;
@@ -533,6 +584,7 @@ public:
             Dress(d, b, o, held, away);
             DressLoad(d, b, o, held, away);
             Exoskeleton(d, b, o, away);
+            if (shines_) { Shine(d, b); GlowOn(d, b); }
             Top(b);
             load += static_cast<i64>(b.load.size());
             for (unsigned f = 1; f < kFields; ++f) { hung += b.hung[f].entity != nullptr; missing += o.piece[f] && b.hung[f].fails; }
@@ -579,25 +631,72 @@ public:
         if (session::Up() && !session::Mine(Key())) PublishAll();   // the object was taken away: a renewed session, another number
     }
 
-    // gear list | bodies | components <player> <field> | only <name>|all      the test body is player 254
+    // ---- things that hang on nobody (props.cpp)
+    static Bytes Describe(u8* e) {
+        Piece p;
+        const u8* r = ResourceOf(e);
+        if (!r) return {};
+        p.parent = 1;                                    // it hangs on no joint
+        p.resource = p.mount = IdOf(r);
+        TellParts(e, p);
+        return Encode(p);
+    }
+    u8* StandAlone(const Bytes& told, const Transform& at, Guid& id, const char*& why) {
+        Piece p;
+        why = "not understood";
+        if (!on_ || !*Entities || !Decode(told, p)) return nullptr;
+        why = "this piece cannot be copied";
+        if (unfit_.contains(p.resource)) return nullptr;
+        id = NewId(0x50524F50);
+        u8* e = nullptr;
+        const bool whole = Guarded("a thing in flight", [&] {
+            u8* copy = CopyOf(p.resource, why);
+            if (!copy) return;
+            why = "not made";
+            e = Stand(copy, at, id);
+            if (e) { Looks(e, p); why = ""; }
+        });
+        if (!whole) {
+            unfit_.insert(p.resource);
+            why = "fault";
+            if (e) left_.push_back({id, NowMs()});
+            return nullptr;
+        }
+        return e;
+    }
+
+    // gear list | bodies | components <player> <field> | only <name>|all | lights | light <n> 0|1 | glow      the test body is player 254
     std::string Command(const std::vector<std::string>& a) override {
         if (!g_world.in || !Usable(g_world.entity) || !*Entities) return Fail("no world");
         if (a.size() == 1 && a[0] == "list") return ListOwn();
         if (a.size() == 1 && a[0] == "bodies") return ListBodies();
         if (a.size() == 3 && a[0] == "components") return ListComponents(std::atoi(a[1].c_str()), std::atoi(a[2].c_str()));
+        if (a.size() == 1 && a[0] == "lights") return ListLights();
+        if (a.size() == 1 && a[0] == "glow") return ListGlow();
+        if (a.size() == 3 && a[0] == "light") {          // one of the own, by its number in the list
+            const auto all = OwnLights();
+            const std::size_t n = static_cast<std::size_t>(std::atoi(a[1].c_str()));
+            if (n >= all.size()) return Fail("no such light");
+            At<u8>(all[n].second, kLightOn) = a[2] != "0";
+            return Ok();
+        }
         if (a.size() == 2 && a[0] == "only") {
             only_ = a[1] == "all" ? "" : a[1];
             for (auto& [id, b] : dressed_) for (Hung& h : b.hung) h.next = 0;
             return Ok();
         }
-        return Fail("list, bodies, components <player> <field>, only <name>|all");
+        return Fail("list, bodies, components <player> <field>, only <name>|all, lights, light <n> 0|1, glow");
     }
 
 private:
     static ObjKey Key() { return MakeKey(kGear, MadeId(session::Self(), 0)); }
+    static ObjKey LightsKey() { return MakeKey(kLights, MadeId(session::Self(), 0)); }
     void PublishAll() {
-        session::Create(Key());
-        for (unsigned f = 0; f < kAllFields; ++f) if (!own_[f].empty()) session::Set(Key(), f, own_[f]);
+        session::Create(Key());                          // empty fields too: the object may still be there, with what he wore before the line was lost
+        for (unsigned f = 0; f < kAllFields; ++f) session::Set(Key(), f, own_[f]);
+        session::Create(LightsKey());
+        session::Set(LightsKey(), 0, lights::Write(own_lights_));
+        session::Set(LightsKey(), 1, lights::Write(own_glow_.parts));
     }
     // Whose it is says the key: a removed object has no owner any more.
     void Take(const session::Update& u) {
@@ -609,14 +708,22 @@ private:
             if ((u.added || u.has(f)) && !o.Take(f, u.data[f])) ++counters["bad_pieces"];
     }
 
+    void TakeLights(const session::Update& u) {
+        const PlayerId who = MadeBy(u.key);
+        if (who == session::Self() || u.id() != MadeId(who, 0)) return;
+        if (u.removed) { lights_.erase(who); glow_.erase(who); return; }
+        if (!u.data.empty() && !lights::Read(u.data[0], lights_[who])) ++counters["bad_lights"];
+        if (u.data.size() < 2 || !(u.added || u.has(1))) return;
+        Glowing& g = glow_[who];
+        if (!lights::Read(u.data[1], g.parts)) ++counters["bad_lights"];
+        g.rev = ++glow_revs_;
+    }
+
     // ------------------------------------------------------------ the own Sam
     struct Node { u8* e; int parent; };                 // parent: index, -1 = Sam
     static std::vector<Node> Tree(u8* sam) {
         std::vector<Node> v;
-        const struct Shared {                           // given back after a fault too, or the game stands still
-            Shared() { AcquireSRWLockShared(&*TreeLock); }
-            ~Shared() { ReleaseSRWLockShared(&*TreeLock); }
-        } lock;
+        const HoldSrw lock(&*TreeLock, HoldSrw::shared);
         const auto children = [&](u8* e, int parent) {
             for (u8* c = At<u8*>(e, 0x88); c && v.size() < 400; c = At<u8*>(c, 0x90)) v.push_back({c, parent});
         };
@@ -680,14 +787,17 @@ private:
         p.joint = kNoJoint;
         p.from_joint = {};
         if (on_body && joint >= 0 && joint < kNoJoint) { p.joint = static_cast<u8>(joint); p.from_joint = ToRigid(f); }
-        for (const auto& [c, look] : Variations(e)) if (p.variations.size() < kMostVariations) p.variations.push_back(look);
         p.net = NetOf(e);
+        TellParts(e, p);
+        return nullptr;
+    }
+    static void TellParts(u8* e, Piece& p) {
+        for (const auto& [c, look] : Variations(e)) if (p.variations.size() < kMostVariations) p.variations.push_back(look);
         const Parts parts = PartsOf(e);
         p.part_count = static_cast<u16>(parts.count);
         p.parts.assign((p.part_count + 7u) / 8, 0);
         for (i32 i = 0; i < parts.count; ++i)
             if (At<u8>(parts.controllers, static_cast<std::size_t>(i) * kController + kOwnFlag)) p.parts[static_cast<std::size_t>(i) / 8] |= static_cast<u8>(1 << i % 8);
-        return nullptr;
     }
 
     struct Slot {
@@ -696,9 +806,7 @@ private:
         Piece sent;
         Rigid last;
         u64 still_since = 0;
-        std::vector<pose::Joint> joints, joints_sent;   // as they were at the last look, and as the others know them (empty: at rest)
-        pose::PiecePose posed;
-        u64 joints_still = 0, joints_ms = 0;
+        bodies::JointWatch bend;
     };
     void Scan(u8* sam, const std::vector<Node>& tree, u64 now) {
         for (Slot& s : slots_) s.there = s.used = false;
@@ -738,7 +846,7 @@ private:
             ++own;
             Offer(f, p, now);
             // A headpiece on the root gets its joints from the body, and hangs elsewhere for the others.
-            if (kind == Kind::gear && (p.parent || p.joint != 0)) joints |= Joints(slots_[f], n.e, now);
+            if (kind == Kind::gear && (p.parent || p.joint != 0)) joints |= slots_[f].bend.Look(ModelOf(n.e), now);
         };
         std::vector<std::pair<double, std::size_t>> cargo;
         std::vector<std::size_t> in_cargo;              // weapons in a case: they come after it
@@ -763,41 +871,67 @@ private:
         for (const auto& [z, i] : cargo) take(i, Kind::cargo, IdOf(ResourceOf(tree[i].e)));
         for (const std::size_t i : in_cargo) if (fields[static_cast<std::size_t>(tree[i].parent)]) take(i, Kind::gear, IdOf(ResourceOf(tree[i].e)));
         for (unsigned f = 1; f < kFields; ++f)
-            if (!slots_[f].used && slots_[f].entity) { joints |= !slots_[f].posed.empty(); slots_[f] = {}; Publish(f, {}); }
+            if (!slots_[f].used && slots_[f].entity) { joints |= !slots_[f].bend.posed.empty(); slots_[f] = {}; Publish(f, {}); }
         if (joints) PublishJoints();
+        if (shines_) {
+            std::vector<lights::Light> lit;
+            std::vector<lights::Glow> glow;
+            GlowOf(sam, 0, glow);
+            for (std::size_t i = 0; i < tree.size(); ++i) if (fields[i]) { LitOn(tree[i].e, fields[i], lit); GlowOf(tree[i].e, fields[i], glow); }
+            PublishLights(std::move(lit), now);
+            PublishGlow(std::move(glow), now);
+        }
         ScanBody(sam);
         counters["own"] = own;
         counters["left_out"] = left_out;
     }
-    // The joints of the piece itself. True: the others have to know. A big move at once, a small one when it is over: the Dollman never keeps still.
-    static bool Joints(Slot& s, u8* e, u64 now) {
-        std::vector<pose::Joint> at;
-        const pose::Joint* rest = nullptr;
-        u8* model = ModelOf(e);
-        if (!model || !bodies::JointsOf(model, at, rest)) return false;
-        const auto differ = [&at](const pose::Joint* o, float cosine, float metres) {
-            for (std::size_t i = 0; i < at.size(); ++i) if (pose::Differ(at[i], o[i], cosine, metres)) return true;
-            return false;
-        };
-        if (s.joints.size() != at.size() || differ(s.joints.data(), 0.9999f, 0.005f)) s.joints_still = now;   // 1.6 degrees
-        s.joints = at;
-        const pose::Joint* known = s.joints_sent.size() == at.size() ? s.joints_sent.data() : rest;
-        const bool big = differ(known, 0.97f, 0.05f), middle = now - s.joints_ms >= 2000 && differ(known, 0.995f, 0.02f);   // 28 and 11 degrees
-        if (!big && !middle && !(now - s.joints_still >= 500 && differ(known, 0.9998f, 0.004f))) return false;                // 2.3 degrees
-        s.joints_ms = now;
-        s.joints_sent = at;
-        s.posed = {};
-        s.posed.joints = static_cast<u8>(at.size());
-        for (std::size_t i = 0; i < at.size(); ++i) {
-            const u8 k = static_cast<u8>(i);
-            if (pose::Differ(at[i], rest[i], 0.99999f, 1e9f)) s.posed.rot.push_back({k, at[i].rot});
-            if (pose::Differ(at[i], rest[i], -1, 0.002f)) s.posed.pos.push_back({k, at[i].pos});
+    // The lamp of the Odradek, the glow of the pod, the lamp under a weapon: all are the same component on a piece. The Odradek has its only while it
+    // shines. Sam's own body has four too, for scenes and effects: they always read as on and show nothing, so nobody is told of them.
+    static void LitOn(u8* e, unsigned field, std::vector<lights::Light>& all) {
+        for (u8* c : Components(e)) {
+            if (!c || TypeOf(c) != TLights.at || !At<u8>(c, kLightOn) || all.size() >= lights::kMost) continue;
+            const u8* r = At<u8*>(c, 0x30);
+            if (!r) continue;
+            lights::Light l;
+            l.field = static_cast<u8>(field);
+            l.resource = IdOf(r);
+            l.tinted = At<u8>(c, kLightTinted) != 0;
+            for (unsigned k = 0; k < 4 && l.tinted; ++k) l.colour[k] = lights::Pack(At<float>(c, kLightColour + k * 4));
+            all.push_back(l);
         }
-        return true;
+    }
+    void PublishLights(std::vector<lights::Light> lit, u64 now) {
+        std::sort(lit.begin(), lit.end(), [](const auto& a, const auto& b) { return a.field != b.field ? a.field < b.field : a.resource < b.resource; });
+        counters["lights"] = static_cast<i64>(lit.size());
+        if (!lights::Tell(lit, own_lights_, static_cast<double>(now - lights_ms_))) return;
+        own_lights_ = std::move(lit);
+        lights_ms_ = now;
+        ++counters["lights_sent"];
+        if (session::Up()) session::Set(LightsKey(), 0, lights::Write(own_lights_));
+    }
+    // What the game gave a brightness or a colour of its own: the lines of the suit and the exoskeleton, the Odradek, a load, the Dollman.
+    static void GlowOf(u8* e, unsigned field, std::vector<lights::Glow>& all) {
+        std::map<u32, lights::Glow> parts;
+        for (const ShaderValue& v : ShaderValues(e))
+            for (unsigned n = 0; n < std::size(lights::kGlowNames); ++n) if (v.name == lights::kGlowNames[n] && v.count == lights::kGlowCounts[n]) parts[v.part].Put(n, v.v);
+        for (auto& [part, g] : parts) {
+            g.part = part;
+            g.field = static_cast<u8>(field);
+            all.push_back(g);
+        }
+    }
+    void PublishGlow(std::vector<lights::Glow> glow, u64 now) {
+        std::sort(glow.begin(), glow.end());
+        counters["glow"] = static_cast<i64>(glow.size());
+        if (!lights::Tell(glow, own_glow_.parts, static_cast<double>(now - glow_ms_))) return;
+        own_glow_ = {std::move(glow), ++glow_revs_};
+        glow_ms_ = now;
+        ++counters["glow_sent"];
+        if (session::Up()) session::Set(LightsKey(), 1, lights::Write(own_glow_.parts));
     }
     void PublishJoints() {
         std::vector<std::pair<u8, const pose::PiecePose*>> all;
-        for (unsigned f = 1; f < kFirstCargo; ++f) if (!slots_[f].posed.empty()) all.push_back({static_cast<u8>(f), &slots_[f].posed});
+        for (unsigned f = 1; f < kFirstCargo; ++f) if (!slots_[f].bend.posed.empty()) all.push_back({static_cast<u8>(f), &slots_[f].bend.posed});
         const auto fields = pose::Write(all);
         for (unsigned i = 0; i < kAllFields - kFields; ++i) Publish(kFields + i, i < fields.size() ? fields[i] : Bytes{});
         counters["joints_fields"] = static_cast<i64>(fields.size());
@@ -925,6 +1059,80 @@ private:
         b.top += (top - b.top) * 0.1f;                   // a name does not jump
     }
 
+    // The passive copies come without lights. One that is on at his gets made here, of the same resource; after that it is only switched.
+    void Shine(const Drawn& d, Dressed& b) {
+        static const std::vector<lights::Light> dark;
+        const auto it = lights_.find(d.id);
+        const auto& want = d.id == players::kEcho ? own_lights_ : it != lights_.end() ? it->second : dark;
+        if (want.empty() && b.lights.empty()) return;
+        const auto on = [&](unsigned field) -> u8* {
+            return field && field < kFields && b.hung[field].Alive() ? b.hung[field].entity : nullptr;
+        };
+        std::erase_if(b.lights, [](const Dressed::Lit& l) { return !Usable(FindEntity(nullptr, &l.on)); });   // it went with what it was on
+        std::vector<const u8*> lit;
+        for (const lights::Light& l : want) {
+            u8* e = on(l.field);
+            if (!e) continue;
+            const Guid id = IdOf(e);
+            auto has = std::find_if(b.lights.begin(), b.lights.end(), [&](const Dressed::Lit& x) { return x.on == id && x.resource == l.resource; });
+            if (has == b.lights.end()) {
+                u8* r = FindObject(nullptr, &l.resource);
+                if (!r || TypeOf(r) != TLightsResource.at) { ++counters["lights_missing"]; continue; }
+                u8* c = nullptr;
+                for (u8* x : Components(e)) if (x && TypeOf(x) == TLights.at && At<u8*>(x, 0x30) == r) c = x;
+                if (!c) { c = CreateComponent(e, r, 0); ++counters["lights_made"]; }
+                has = b.lights.insert(b.lights.end(), {id, l.resource, c});   // also when it could not be made: it is not tried in every frame
+            }
+            u8* c = has->component;
+            if (!c) continue;
+            At<u8>(c, kLightTinted) = l.tinted;
+            for (unsigned k = 0; k < 4 && l.tinted; ++k) At<float>(c, kLightColour + k * 4) = lights::Unpack(l.colour[k]);
+            At<u8>(c, kLightOn) = 1;
+            lit.push_back(c);
+        }
+        for (const Dressed::Lit& l : b.lights) if (l.component && std::find(lit.begin(), lit.end(), l.component) == lit.end()) At<u8>(l.component, kLightOn) = 0;
+    }
+
+    // The same values for the copies. What his body has is for Sam's suit: another character has it on the exoskeleton that hangs on him.
+    void GlowOn(const Drawn& d, Dressed& b) {
+        static const Glowing nothing;
+        const auto it = glow_.find(d.id);
+        const Glowing& want = d.id == players::kEcho ? own_glow_ : it != glow_.end() ? it->second : nothing;
+        const u64 now = NowMs();
+        if (b.glow_rev == want.rev && now < b.glow_next) return;
+        b.glow_rev = want.rev;
+        b.glow_next = now + 200;                         // a piece that was hung in the meantime
+        const auto set = [](u8* e, const lights::Glow& g) {
+            for (unsigned n = 0; n < std::size(lights::kGlowNames); ++n) {
+                if (!(g.has >> n & 1)) continue;
+                float v[4]{};
+                g.Get(n, v);
+                SetVariable(At<u8*>(e, 0xD8), &lights::kGlowNames[n], v, lights::kGlowCounts[n], &g.part);
+            }
+        };
+        auto before = std::move(b.glow);
+        b.glow.clear();
+        for (const lights::Glow& g : want.parts) {
+            u8* e = !g.field ? (d.model == kHostCharacter ? d.entity : b.skeleton.Alive() ? b.skeleton.entity : nullptr)
+                             : g.field < kFields && b.hung[g.field].Alive() ? b.hung[g.field].entity : nullptr;
+            if (!Usable(e) || !At<u8*>(e, 0xD8)) continue;
+            const auto key = std::make_pair(IdOf(e), g.part);
+            const auto was = before.find(key);
+            if (was == before.end() || !(was->second == g)) set(e, g);
+            if (was != before.end()) before.erase(was);
+            b.glow[key] = g;
+        }
+        for (auto& [key, g] : before) {                  // he told of it, and does no more
+            u8* e = FindEntity(nullptr, &key.first);
+            if (!Usable(e) || !At<u8*>(e, 0xD8)) continue;
+            const u8 has = g.has;
+            g = {};
+            g.has = has & 3;
+            g.part = key.second;
+            set(e, g);
+        }
+    }
+
     // Only Sam's porter suit has the exoskeletons, as parts of it. On everybody else a second one hangs with nothing else to be seen, and
     // takes over the joints of the body.
     void Exoskeleton(const Drawn& d, Dressed& b, const Outfit& o, double away) {
@@ -964,11 +1172,12 @@ private:
             if (std::find(kBodyParts, end, parts.names[i]) != end) continue;
             if (const bool on = parts.names[i] == kSuitGroup; (At<u8>(c, kOwnFlag) != 0) != on) ShowPart(c, on);
         }
-        AcquireSRWLockShared(&*TreeLock);                // his face is an entity of its own
-        std::array<u8*, 8> kids{};
+        std::array<u8*, 8> kids{};                       // his face is an entity of its own
         std::size_t n = 0;
-        for (u8* c = At<u8*>(h.entity, 0x88); c && n < kids.size(); c = At<u8*>(c, 0x90)) kids[n++] = c;
-        ReleaseSRWLockShared(&*TreeLock);
+        {
+            const HoldSrw lock(&*TreeLock, HoldSrw::shared);
+            for (u8* c = At<u8*>(h.entity, 0x88); c && n < kids.size(); c = At<u8*>(c, 0x90)) kids[n++] = c;
+        }
         for (std::size_t i = 0; i < n; ++i) if (Shown(kids[i])) SetVisible(kids[i], 0);
         if (!first && !Shown(h.entity)) SetVisible(h.entity, 1);
     }
@@ -1009,7 +1218,7 @@ private:
             if (std::any_of(o.piece.begin(), o.piece.end(), [&](const auto& p) { return p && !p->net && p->resource == l.model.resource; })) { Drop(l.hung); l.hung.next = now + 1000; continue; }
             if (l.hung.entity) {
                 l.hung.next = now + 1000;
-                if (!l.hung.Alive()) { ++counters["lost"]; l.hung.entity = nullptr; Later(l.hung, now, "it vanished"); continue; }
+                if (!l.hung.Alive()) { ++counters["lost"]; Leave(l.hung); Later(l.hung, now, "it vanished"); continue; }
                 // Not by its revision: that also counts every bit of damage.
                 const bool moved = l.as.slot != h.slot || (Placed(h) ? std::hypot(l.as.offset[0] - h.offset[0], l.as.offset[1] - h.offset[1], l.as.offset[2] - h.offset[2]) > 0.03f : l.height != below);
                 // Its colour may come later than its model: with the record, or with the table's row.
@@ -1087,17 +1296,39 @@ private:
         h.next = now + std::min<u64>(1000ull << std::min(h.fails, 6u), 60000);
         ++h.fails;
     }
+    // Let go, but not known to be out of the world: the engine may still be making it, or the body it hangs on lives on.
+    // Nobody else would take it out, and a weapon put away long ago would stay in the hand. An identity is never used twice.
+    struct Left { Guid id; u64 since; };
+    static inline std::vector<Left> left_;
+    static void Leave(Hung& h) {
+        if (h.entity) left_.push_back({h.id, NowMs()});
+        h.entity = nullptr;
+    }
+    static void Leave(Dressed& b) {
+        for (Hung& h : b.hung) Leave(h);
+        for (auto& [net, l] : b.load) Leave(l.hung);
+        Leave(b.skeleton);
+    }
+    void ClearLeft() {
+        const u64 now = NowMs();
+        std::erase_if(left_, [&](const Left& l) {
+            if (now - l.since < 100) return false;       // what goes together with its body is given the time to
+            u8* e = FindEntity(nullptr, &l.id);
+            if (Usable(e)) { RemoveEntity(e); ++counters["left_behind"]; return true; }
+            return now - l.since > 20000;                // what the engine has not made by then does not come any more
+        });
+    }
     // The entity is gone or going, and with it whatever hangs on it.
     static void Forget(Dressed& b, unsigned f) {
-        b.hung[f].entity = nullptr;
+        Leave(b.hung[f]);
         b.hung[f].posed.reset();
         b.hung[f].joints_rev = 0;
         b.hung[f].next = 0;
         for (unsigned k = 1; k < kFields; ++k) if (b.hung[k].entity && b.hung[k].as.parent == f) Forget(b, k);
     }
     static void Drop(Hung& h) {
-        if (h.Alive()) RemoveEntity(h.entity);
-        h.entity = nullptr;
+        if (h.Alive()) { RemoveEntity(h.entity); h.entity = nullptr; }
+        else Leave(h);
         h.next = 0;
     }
     static void Drop(Dressed& b, unsigned f) {
@@ -1105,6 +1336,21 @@ private:
         Forget(b, f);
     }
 
+    static u8* Stand(u8* copy, const Transform& at, const Guid& id) {
+        u8* e = CreateEntity(copy, &at, &id);
+        if (!e) return nullptr;
+        InitEntity(e, nullptr, 0, 2, 0xFF);
+        AddEntity(nullptr, e, 0);
+        SetCollision(e, 0, 0);
+        SetVisible(e, 1);
+        return e;
+    }
+    void Looks(u8* e, const Piece& p) {
+        const auto has = Variations(e);
+        for (const Guid& look : p.variations)
+            if (std::none_of(has.begin(), has.end(), [&](const auto& x) { return x.second == look; }) && !Vary(e, look)) ++counters["looks_missing"];
+        ShowParts(e, p);
+    }
     void Hang(const Drawn& d, Hung& h, u8* parent, const Piece& p, u64 now) {
         h.as = p;
         if (unfit_.contains(p.resource)) { Later(h, now, "this piece cannot be copied"); return; }
@@ -1118,23 +1364,15 @@ private:
             if (!Mount(parent, p, l)) return;
             why = "not made";
             if (FindEntity(nullptr, &h.id)) return;
-            const Transform t = At<Transform>(d.entity, 0xE8);
-            u8* e = CreateEntity(copy, &t, &h.id);
+            u8* e = Stand(copy, At<Transform>(d.entity, 0xE8), h.id);
             if (!e) return;
-            InitEntity(e, nullptr, 0, 2, 0xFF);
-            AddEntity(nullptr, e, 0);
             h.entity = e;
-            SetCollision(e, 0, 0);
-            SetVisible(e, 1);
             SetRate(e, 6);                               // the body's, or it trails behind
             why = "came without a model";
             if (!ModelOf(e)) return;
             why = "not attached";
             if (!Attach(parent, e, p, true)) return;
-            const auto has = Variations(e);
-            for (const Guid& look : p.variations)
-                if (std::none_of(has.begin(), has.end(), [&](const auto& x) { return x.second == look; }) && !Vary(e, look)) ++counters["looks_missing"];
-            ShowParts(e, p);
+            Looks(e, p);
             why = nullptr;
         });
         if (whole && !why) {
@@ -1153,7 +1391,8 @@ private:
             state = ++faults >= 3 ? FeatureState::failed : FeatureState::degraded;
             if (faults >= 3) Note("stopped after three faults");
         }
-        if (h.entity) Guarded("gear removal", [&] { if (h.Alive()) RemoveEntity(h.entity); });
+        if (h.entity) Guarded("gear removal", [&] { Drop(h); });
+        else if (!whole) left_.push_back({h.id, now});
         h.entity = nullptr;
         ++counters["failed"];
         Later(h, now, why);
@@ -1255,7 +1494,7 @@ private:
         i32 joint = -1;
         Mat at;
         if (!skeleton || At<i32>(skeleton, 0x20) < pose::kJoints || !Resolve(body, l, joint, at) || joint != pose::kHead) return;
-        const pose::Vec way = pose::FromHead(At<const pose::Joint*>(skeleton, 0x28), k->head);
+        const pose::Vec way = pose::FromHead(At<const pose::Joint*>(skeleton, 0x28), {k->head.x, k->head.y, k->head.z + HatLift(p.resource)});
         at.t[0] += way.x; at.t[1] += way.y; at.t[2] += way.z;
         l = ToLink(JointName(body, joint), ToRigid(at));
     }
@@ -1380,6 +1619,52 @@ private:
         }
         return Ok(Json().Str("only", only_).Int("copies", static_cast<i64>(copies_.size())).Raw("bodies", "[" + s + "]").Fields());
     }
+    // Every light there is on what is told of the own gear, lit or not: field and component.
+    std::vector<std::pair<unsigned, u8*>> OwnLights() const {
+        std::vector<std::pair<unsigned, u8*>> all;
+        const auto add = [&](u8* e, unsigned f) { for (u8* c : Components(e)) if (c && TypeOf(c) == TLights.at) all.push_back({f, c}); };
+        for (unsigned f = 1; f < kFields; ++f) if (slots_[f].entity) if (u8* e = FindEntity(nullptr, &slots_[f].entity); Usable(e)) add(e, f);
+        return all;
+    }
+    static std::string Light(const u8* c, unsigned field) {
+        const u8* r = At<u8*>(c, 0x30);
+        return Json().Int("field", field).Str("light", r ? Str(IdOf(r)) : "").Bool("on", At<u8>(c, kLightOn) != 0).Bool("tinted", At<u8>(c, kLightTinted) != 0)
+            .Raw("colour", Fmt("[%.2f,%.2f,%.2f,%.2f]", At<float>(c, kLightColour), At<float>(c, kLightColour + 4), At<float>(c, kLightColour + 8), At<float>(c, kLightColour + 12))).Object();
+    }
+    // What glows on the own Sam (player -1) and on the bodies, as it is in the engine; field -1: the exoskeleton that hangs on another character.
+    std::string ListGlow() {
+        std::string all;
+        const auto add = [&](int who, int field, u8* e) {
+            if (!Usable(e)) return;
+            std::vector<lights::Glow> glow;
+            GlowOf(e, 0, glow);
+            for (const lights::Glow& g : glow)
+                all += (all.empty() ? "" : ",") + Json().Int("player", who).Int("field", field).Str("part", Fmt("%08x", g.part)).Raw("v", Fmt("[%d,%d,%d,%d,%d]", g.v[0], g.v[1], g.v[2], g.v[3], g.v[4])).Object();
+        };
+        add(-1, 0, g_world.entity);
+        for (unsigned f = 1; f < kFields; ++f) if (slots_[f].entity) add(-1, static_cast<int>(f), FindEntity(nullptr, &slots_[f].entity));
+        for (const Drawn& d : players::Bodies()) {
+            add(d.id, 0, d.entity);
+            const auto it = dressed_.find(d.id);
+            if (it == dressed_.end()) continue;
+            for (unsigned f = 1; f < kFields; ++f) if (it->second.hung[f].Alive()) add(d.id, static_cast<int>(f), it->second.hung[f].entity);
+            if (it->second.skeleton.Alive()) add(d.id, -1, it->second.skeleton.entity);
+        }
+        return Ok(Json().Raw("parts", "[" + all + "]").Fields());
+    }
+    std::string ListLights() {
+        const std::string bodies = JsonList(dressed_, [&](const auto& x) {
+            const Dressed& b = x.second;
+            std::string all;
+            for (const Dressed::Lit& l : b.lights) {
+                unsigned field = 0;
+                for (unsigned f = 1; f < kFields; ++f) if (b.hung[f].Alive() && b.hung[f].id == l.on) field = f;
+                all += (all.empty() ? "" : ",") + (l.component ? Light(l.component, field) : Json().Int("field", field).Str("light", Str(l.resource)).Str("why", "not made").Object());
+            }
+            return Json().Int("player", x.first).Raw("lights", "[" + all + "]").Object();
+        });
+        return Ok(Json().Raw("own", JsonList(OwnLights(), [](const auto& l) { return Light(l.second, l.first); })).Raw("bodies", bodies).Fields());
+    }
     std::string ListComponents(int player, int field) {
         const auto it = dressed_.find(static_cast<PlayerId>(player));
         if (it == dressed_.end() || field < 0 || field >= static_cast<int>(kFields)) return Fail("no such player or field");
@@ -1390,8 +1675,16 @@ private:
         return Ok(Json().Raw("components", JsonList(Components(e), [](u8* c) { return Quote(c ? TypeName(c) : "?"); })).Fields());
     }
 
-    bool on_ = true;
+    bool on_ = true, shines_ = false;
     std::map<PlayerId, Outfit> others_;
+    std::map<PlayerId, std::vector<lights::Light>> lights_;
+    std::vector<lights::Light> own_lights_;     // as published
+    struct Glowing { std::vector<lights::Glow> parts; u32 rev = 0; };
+    std::map<PlayerId, Glowing> glow_;
+    Glowing own_glow_;                          // as published
+    u32 glow_revs_ = 0;
+    u64 glow_ms_ = 0;
+    u64 lights_ms_ = 0;
     std::array<Bytes, kAllFields> own_; // as published
     Outfit mine_;                       // the same, for the test body
     std::array<Slot, kFields> slots_;
@@ -1411,6 +1704,8 @@ float players::Top(PlayerId id) { return g_gear.TopOf(id); }
 unsigned players::PieceOf(const Guid& own) { return g_gear.PieceOf(own); }
 u8* players::Worn(PlayerId id, unsigned piece) { return g_gear.Worn(id, piece); }
 bool players::Covered(const Guid& resource, u8 covers, u8 chosen) { return (HeadUse(resource) & covers) || (Gear::HostsOwn(resource) && !(HeadUse(resource) & chosen)); }
+Bytes players::DescribePiece(u8* e) { return Gear::Describe(e); }
+u8* players::StandPiece(const u8* told, std::size_t n, const bodies::Transform& at, Guid& id, const char*& why) { return g_gear.StandAlone(Bytes(told, told + n), at, id, why); }
 void players::LikeSam(u8* body) { Gear::LikeSam(body, g_world.entity); OwnSuit(body); }
 void players::LikeMenuSam(u8* body, u8* sam) { Gear::LikeSam(body, sam); MenuSuit(body, sam); }
 } // namespace st2

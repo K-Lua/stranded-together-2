@@ -54,10 +54,11 @@ public:
         session::Put(MakeKey(kPresence, MadeId(session::Self(), 0)), 0, w);
         counters["players"] = static_cast<i64>(session::Count(kPresence));
     }
-    // accept <text>: what happens when the player accepts an invitation in Steam, with the text Steam would hand over.
+    // accept <text>: what happens when the player accepts an invitation in Steam, with the text Steam would hand over. steam <text>: the same,
+    // by way of the callback that Steam calls, made by hand.
     std::string Command(const std::vector<std::string>& args) override {
-        if (args.size() < 3 || args[0] != "accept") return Fail("accept +st2_join <code>");
-        session::Accept(args[1] + ' ' + args[2]);
+        if (args.size() < 3 || (args[0] != "accept" && args[0] != "steam")) return Fail("accept|steam +st2_join <code>");
+        (args[0] == "steam" ? session::AcceptBySteam : session::Accept)(args[1] + ' ' + args[2]);
         return Ok();
     }
 private:

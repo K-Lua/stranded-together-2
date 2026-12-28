@@ -28,6 +28,8 @@ struct Model {
     u8 volume = 0;             // the room it takes: a back holds 28
 };
 Model ModelOf(const Held& piece);
+bool BoardOnLine(double* pos);                // this player has a coffin board on his line: where
+void LetGo();                                 // of what he pulls
 u64 NetOf(u64 local);                         // 0: not shared
 u64 LocalOf(u64 net);                         // 0: not here
 u32 Delivered(u64 mission);                   // pieces of that order (piece index in the key ignored) delivered by anybody in this session, also before this game joined

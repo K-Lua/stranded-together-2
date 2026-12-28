@@ -87,6 +87,7 @@ struct World {
     std::string secret = "ABCDEFGHJK";
     unsigned max_players;
     bool verbose = false;
+    u64 step = 4;            // ms between two looks at the clock
     u64 give_place_ms = 1000;
     std::string game = "game-1";
     explicit World(unsigned n, u32 seed = 1, unsigned max = 0) : net(seed), max_players(max ? max : std::max(n, 2u)) {
@@ -121,7 +122,7 @@ struct World {
     u64 Now(const Game& g) const { return net.now + g.clock; }
     Replica& R(unsigned i) { return games[i].node->replica(); }
     void Run(u64 ms, const std::function<void()>& each = {}) {
-        for (const u64 end = net.now + ms; net.now < end; net.now += 4) {
+        for (const u64 end = net.now + ms; net.now < end; net.now += step) {
             for (Game& g : games) {
                 if (!g.node || g.frozen) continue;
                 g.node->Tick(Now(g));

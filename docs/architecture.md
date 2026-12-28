@@ -47,6 +47,7 @@ The instance folder of a normal player is `<game folder>\stranded_together_2`. I
 | `crash\` | mod | minidumps with a small text file |
 | `saves\<account>\session<n>.st2`, `game.txt` | mod, host only | the sessions, one file for each line of play, and which of the game's saves belong to which (docs/re/save-flow.md, section 8). `<account>` is a hash |
 | `saves\session0.st2`, `session1.st2` | 0.1.0 | its last two sessions: read, never written |
+| `progress\<account>-<campaign>-<0 or 1>.st2` | mod, guest only | what this player earned in that host's campaign (docs/re/progress.md) |
 | `cache\world<n>.st2` | mod | the last four worlds sent to guests or got from a host, so that the next copy only needs what is new (below). Can be deleted at any time |
 | `sandbox\Documents`, `sandbox\AppData` | game | redirected user folders when `redirect=1` (or in the folder that `[game] sandbox` names) |
 
@@ -97,7 +98,7 @@ Everybody's game starts in its main menu, and the session is open from there on 
   said goodbye (10 s) or cannot be reached (60 s without a line).
 - **A guest goes back himself:** he is not fetched into the world again until he chooses the line, which then says "Join <name> again".
 - **The host starts a new game:** as long as he answers its questions the guests' line says so.
-- **An invitation is accepted in Steam while the game runs** (`session::Accept`; test runs: `presence accept +st2_join <code>`): a guest who is in no session joins that host at once, also when his settings lead to nobody. Who is in a
+- **An invitation is accepted in Steam while the game runs** (`SteamTransport::Listen`, `session::Accept`): Steam calls back with number 337, 264 bytes, the friend's id and then the text. The mod listens in a session over the LAN too. In test runs `presence steam +st2_join <code>` makes that call by hand, and `presence accept +st2_join <code>` begins where the text is known. A guest who is in no session joins that host at once, also when his settings lead to nobody. Who is in a
   session, or is a host, has to quit first: his game's log says so, and the guest's line once he is in his menu.
 - **What the mod says is in the game's language** (`title_text.hpp`), English where the game has a language we have no words for.
 
@@ -144,7 +145,7 @@ loses the front; only that one is heard. What whoever starts the two has to know
  "players":[{"id":1,"name":"B","state":"here","phase":"world","ping":43,"loss":0.01,"path":"relay","up":31000,"down":9000,"queued":0,
    "synced":true,"behind":0,"heals":0,"area":200,"pos":[1,2,3],
    "types":{"cargo":{"objects":812,"behind":0,"behind_ms":0,"heals":0}}}],
- "title":{"ready":true,"line":"Waiting for B to choose a save","again":false,"hidden":7},
+ "title":{"ready":true,"line":"Waiting for B to choose a save","again":false,"hidden":7,"offer":0,"step":4,"cursor":1,"new":false},
  "features":{"cargo":{"state":"ok","note":"","counters":{"applied":10}}},
  "errors":[{"t":1735000000000,"text":"..."}]}
 ```
@@ -152,7 +153,8 @@ loses the front; only that one is heard. What whoever starts the two has to know
 `state`: `off`, `waiting` (for Steam), `joining`, `up`, `rejected` (`reason` says why), `failed`. `phase`: `boot`, `title`, `loading`, `world`,
 `cutscene`, `room`, `dead`. Feature `state`: `ok`, `off`, `waiting`, `degraded`, `failed`. On the host `players` has everybody but itself with
 the link's numbers; on a guest it has the host's line and the others' names. Readers must accept missing and unknown keys.
-`title`: `ready` = the menu is on the screen; `line` = what a guest's says, in his game's language; `again` = pressing it joins again; `hidden` = entries taken out of it (-1 no menu yet, -2 not the menu we know).
+`title`: `ready` = the menu is on the screen; `line` = what a guest's says, in his game's language; `again` = pressing it joins again; `hidden` = entries taken out of it (-1 no menu yet, -2 not the menu we know);
+`offer` = the host's menu begins with the session (1), and there is no save of the game's (2); `step`, `cursor` = where the host's menu is (`re/title.md`; 0 elsewhere, 1 the main list, 2 the difficulties); `new` = he answers the questions of a new game.
 `host_version`, `host_game`: only on a guest that was turned away: the version of the host's mod and of his game, when they are known. `reason` is `game_version` in the second case.
 `stalls`: how often the network's thread stood still for 50 to 100 ms, 100 to 250 ms, and longer.
 `behind` counts the objects a player has not confirmed yet; a few are normal while things move. `behind_ms`, how long the oldest of them has waited, tells whether it is stuck.
@@ -160,8 +162,10 @@ the link's numbers; on a guest it has the host's line and the others' names. Rea
 ### Control pipe
 
 Text, one command per line (UTF-8, `\n`), answered by exactly one line of JSON: `{"ok":true,...}` or `{"ok":false,"error":"..."}`. Local clients only.
-Basic commands: `ping`, `status`, `pad a+b <ms>` or `pad <buttons|-> <lx> <ly> <rx> <ry> <lt> <rt> <ms>`, `shot <name>`, `start continue`, `start slot <type> <n>`, `start title` (from the world back to the menu), `save` (a snapshot, the host's last save too), `save load` (the last save again), `save keep <path>`, `save from <path>` (below), `quit`, `log <text>`;
+Basic commands: `ping`, `status`, `pad a+b <ms>` or `pad <buttons|-> <lx> <ly> <rx> <ry> <lt> <rt> <ms>`, `shot <name>`, `start continue`, `start slot <type> <n>`, `start title` (from the world back to the menu), `save` (a snapshot, the host's last save too), `save load` (the last save again), `save keep <path>`, `save from <path>` (below), `cut <seconds>` (over UDP: nothing comes in or goes out meanwhile, as with a broken line), `quit`, `log <text>`;
 features add their own as `<feature> <command> ...`; `help` lists them.
+
+`save spoil <n>`, for tests: at a guest the next n worlds that arrive are damaged, at the host the next n snapshots fail; 0 ends it.
 
 **Spots**, for tests: a named world state in a file, `BlobHead` and the packed world, as in `cache`. Host only; the path is absolute, takes the rest of the line and may have blanks.
 

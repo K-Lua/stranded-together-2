@@ -535,5 +535,8 @@
   {"name": "PhysicsMover_SetVelocity", "kind": "func", "va": "0x1401901d0", "proto": "void(PhysicsMover*, const vec4*)", "confidence": "proven", "note": "slot 25 (+0xC8). A loose piece's entity has a PhysicsMover (vtable 0x14311ee60) at +0xC0. Metres per second; wakes the body, takes the physics lock"},
   {"name": "PhysicsMover_GetVelocity", "kind": "func", "va": "0x1401902e0", "proto": "vec4*(PhysicsMover*, vec4* out)", "confidence": "proven", "note": "slot 26 (+0xD0)"},
   {"name": "PhysicsMover_SetSpin", "kind": "func", "va": "0x1401903f0", "proto": "void(PhysicsMover*, const vec4*)", "confidence": "proven", "note": "slot 27 (+0xD8), called through the table: it differs from SetVelocity only in its call. Radians per second about the world's axes"},
-  {"name": "PhysicsMover_GetSpin", "kind": "func", "va": "0x140190500", "proto": "vec4*(PhysicsMover*, vec4* out)", "confidence": "proven", "note": "slot 28 (+0xE0)"}
+  {"name": "PhysicsMover_GetSpin", "kind": "func", "va": "0x140190500", "proto": "vec4*(PhysicsMover*, vec4* out)", "confidence": "proven", "note": "slot 28 (+0xE0)"},
+  {"name": "PushPointer", "kind": "func", "va": "0x1400ba6a0", "proto": "int(Array*, void* value)", "confidence": "proven", "note": "appends to an array of pointers. Creation uses it for mgr+0x80 (pieces with a mission key) and mgr+0x90 (with a second key)"},
+  {"name": "CartMover_Update", "kind": "func", "va": "0x14120d590", "proto": "void(DSCartMover*, float dt)", "confidence": "proven", "note": "slot 41 (+0x148) of vtable 0x14327d118; tells a floating carrier's mover from others. Mover +0x450 = velocity, +0x5d4 = 1: take the entity's place as it is and stand still"},
+  {"name": "DisconnectCart", "kind": "func", "va": "0x140d95360", "proto": "void()", "confidence": "proven", "note": "script export DSPlayerSystem_sExportedDisconnectCart: the local player lets go of the carts he pulls"}
 ]

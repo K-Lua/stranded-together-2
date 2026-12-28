@@ -18,6 +18,9 @@ Cargo, lockers and storages are in `cargo.md`; facts are in `missions.md`.
 | Time of day | host | none needed | hour and day | write hour, or `Time_Set` |
 | Earthquake | host | resource GUID | detour `Earthquake_Start` | `Earthquake_Start` |
 | Flood, fire, sandstorm | host | fact GUIDs + weather | fact sync | fact sync |
+| Materials in store (off, [stocks] on=1) | host | construction id, the same everywhere | detours on add and take | write the six amounts (section 9.1) |
+| Monorail trains (off, [trains] on=1) | lowest player number in the area | line and direction | detour `Train_Move` | pace, or `Train_Place` out of sight (section 4) |
+| The ship (off, [ship] on=1) | host (a fact) | its anchor | compare fact and place | `Ship_Move`, `Ship_Sail` for who is aboard (section 15) |
 | Crystals and other pickups | each player has his own | u32 item id, the same everywhere | - | - (section 9) |
 
 Nothing in these tables has a "second player" slot. Every table is keyed by object, so 8 players cost nothing extra as long as our
@@ -62,7 +65,8 @@ and so what a joining player needs. If joiners load the host's save (see `save-f
 | +0x38 | weak entity part (entity = p - 0x20), null when far away |
 | +0x68 | ContentID: **per machine, never send** |
 | +0x70 | u32 instance id |
-| +0x80 | WorldTransform (3 doubles + 3x3 float) |
+| +0xb0, +0xf0, +0x130 | WorldTransforms of 0x40 bytes: what streaming and the HUD measure the distance from, where it stands, the same for the save (live; the one at +0x80 is 0 for facilities of the level). Virtual +0x90 copies +0xf0 to +0xb0 and renews the marker |
+| +0x258 | its marker, may be null: 0x141199d20 sets its area, 0x141199aa0 its place (WorldTransform) |
 | +0x1e4, +0x1f0 | online user handle, server id |
 | +0x1f8 | `DSConstructionOnlineMaterial*`: what others paid |
 | +0x218 | float durability |
@@ -83,8 +87,8 @@ Type = (0x100 stage, 0x200 own, 0x400 net) + category. Categories: 0 delivery ba
 light, 29 weapon factory, 30 mech factory, 31 factory terminal, 32 water gun, 33 chiral shock cannon, 34 compact light. Subcategory
 0-2 bridge 30/45/80 m, 3-4 ladder.
 
-All classes share the base virtuals, so one code path serves everything from ladder to auto-paver. Signs and cairns are separate systems
-(online handlers 0x143219200 and 0x143214070; locators `DSSignboardLocator`, `DSPlayerTracePoint`).
+All classes share the base virtuals, so one code path serves everything from ladder to auto-paver. Signs are a system of their own
+(section 19). The online handler 0x143214070 (`DSNetPlayerTracePointOnlineHandler`) is about the traces of other people, not about cairns: there is no cairn in the program.
 
 ### 3.2 Create
 
@@ -122,7 +126,7 @@ built one, and the host's save keeps friends' builds.
   With netType 2 the level is worked out from the materials.
 
 How the online path does it: every online kind has a handler (interface 0x1432124c8) and slot 16 = "make the world object from the
-server's". Constructions 0x140c957f0, vehicles 0x140c59040, signs 0x140c471d0, cairns 0x140c3f5d0. We copy what slot 16 does at the end
+server's". Constructions 0x140c957f0, vehicles 0x140c59040, signs 0x140c471d0, traces of other people 0x140c3f5d0. We copy what slot 16 does at the end
 (descriptor + `RequestCreate`); we do not fake server objects, because these need server ids, futures and JSON-like info.
 
 ### 3.3 Identity
@@ -138,7 +142,8 @@ at the same time get the same new id. So:
 ### 3.4 Upgrade, repair, damage
 
 - The terminal pays through `LevelUpCommand_OnCharge` 0x1412b12b0, which calls `AddOwnMaterials(obj, int[6]*, silent)` 0x14128d010.
-- Lever: hold obj +0x380 exclusive, write the materials, set +0x3cb = 1. The object's update starts the level-up with effects and sound.
+- Lever: hold obj +0x380 exclusive, write the materials, set +0x3cb = 1. The object's update starts the level-up with effects and sound. It runs only near the player and the mark is not saved, so the mod
+  compares level and materials (0x14128dbd0) once for every structure of a map its player comes to.
 - Scripts give materials with silent = 1 (0x1412d9f30), in every game: only silent = 0 is a payment to send.
 - One total per structure, kept by the host. A guest sends the **amount paid** (a delta with a request number), the host adds it and
   broadcasts totals. Never send totals from guests: with 3 or more payers the last one would win.
@@ -173,16 +178,20 @@ session table), not globally. `platform.md` covers a full offline switch, which 
 - Every game wears its own sections with its own rain (0x141ec9d10). The update (0x141ed54f0, once a second) does something only for sections of the area its player is in. At condition 0 with +0x14 clear it takes
   the section away and puts its auto-paver back to level 1 without materials (0x14126b590 -> 0x1413073e0).
 - `Road_SetCompleted` 0x141ed1d60: +0x18 |= 0x40, +0x14 = 1, +0x10 = 1, +0x16 = 1, manager +0xe0 and +0xe2 = 1. `Road_ForceDestroy` 0x141ee5df0 (a script's): +0xc = 0, +0x14 = 0, +0x16 = 1, manager +0xe0 and
-  +0xe1 = 1. Both take the lock and know only the area the player is in; the mod writes the same fields, and also only there.
+  +0xe1 = 1. Both take the lock and know only the area the player is in; the mod writes the same fields. A section that a guest finished on the other map is written there, too: the host's save then holds it as being
+  completed, and the game does the rest when somebody arrives.
 - Repair of a road: `0x141ed1ed0(_, hash, delta)`, 1.0 = 100, from the auto-paver's repair (vt+0xa0, 0x141307ab0).
 - Monorail: `DSMonorailManager` 0x14623f9c8, lines +0x18/+0x20 (stride 0x3b8), parts of a line +0x320/+0x328 (stride 0x40): +8 float condition 0..100, +0x38 u32 number of the rebuilder. A part is never "not
   done". `Monorail_AddCondition(_, number, delta)` 0x141e6def0, 1.0 = 100.
 - **What the mod does:** the host's roads and rails are the truth. A row (finished, condition) exists for what differs from the save. What a guest's player finishes or mends he tells the host; the host adds what
   was mended to his own condition. The guest's own rain does not count: 1 and more beside the row, or beside the save where there is no row, is put right (`GuestTrack`, world_rules.hpp, tested by tests/world_tests.cpp).
   LIVE, two games (tests/live/roads.py): worn, mended by a guest, repaired at the auto-paver, gone in both, paid for by a guest and there again in both; a rail worn and mended.
-- **The monorail's cars** are entities of the game: list +0x50/+0x58 (stride 0xc0: +8 handle, +0xb0 double metres along the line), driven by 0x141e69bb0 with the time of the frame. It stands still while its
-  player is in a menu or a scene, so the place of a car is not a function of the clock.
-- Mine output goes to a baggage carrier (type 23 MinedMaterialShelf): cargo topic. `ConstructionDoMining` 0x1412dac40 must run on the host only.
+- **The monorail's trains**: moved by `Train_Move(train, dt)` 0x141e65ac0 with the time of the frame, which stands still while the player is in a menu or a scene. So the place of a train is not a function of the clock, and
+  each game had them somewhere else. `Train_Place(train, metres)` 0x141e66cc0 puts one down, +0x128 is its next stop, `Train_Route` 0x141e66e90 works out the way to it.
+- What the mod does (world_trains.cpp): the trains of the lowest player number in an area count for all there. A train more than 15 s off is put to its place when nobody is within 400 m, any other runs a little faster or slower
+  until it is right (0.6 to 1.4 times when the player is within 30 m). Trains of one line and direction are matched in their order along the line.
+- **Mines**: `ConstructionDoMining(int id)` 0x1412dac40 is called by the level's scripts in every game. It sends a message to the mine's entity (0x1412dacf0), so a game that has none loaded should dig nothing (READ; called by hand beside a station it made nothing either, what else it needs is not known). It asks for pieces on the mine's shelf (carrier type 23) with the reason 0x16 at request +0x69; cargo.cpp lets that through
+  on the host only with `kHostMines` in cargo.cpp, which is off in 0.5.0 (`mined_skipped` counts the others): until then every game gets its own. What a mine holds is in the table of the stores (9.1).
 - Footpaths (`DSNetRoadSyncManager` 0x143213550, logs in the road manager) form from walking. Each machine walks its own and the
   ghosts could be fed in later. Cosmetic; leave out of the first version.
 
@@ -203,7 +212,7 @@ info +8 ContentID, +0x10 transform, +0x80 area, +0xa0 entity; mgr +0x7ad8 = vehi
 | +0x494 / +0x49c | custom parts bits / colour |
 | +0x498 | origin: 0 stage, 1 own, 2 other user, 3 special |
 | +0x4b0 | driver's entity handle, -1 = none |
-| +0x4e4 | motion state: 2 drivable, 5 broken (life 0), 6 drowned (+0x594 above 1.3, for a truck 2); 5 and 6 cannot be mounted |
+| +0x4e4 | engine: 0 off, 1 starting, 2 running, 3 stopping, 5 broken (life 0, for good), 6 drowned (water +0x594 above 1.3, for a truck 2, or +0x4f4 bit 14; back to 0 when it is out of the water); 5 and 6 cannot be mounted |
 | +0x505 | 1 player driver, 2 other driver |
 | +0x518 | signed speed |
 | +0x5c0 | driving controller |
@@ -214,6 +223,7 @@ info +8 ContentID, +0x10 transform, +0x80 area, +0xa0 entity; mgr +0x7ad8 = vehi
 | +0x4f4 | bit 29: the manager removes it with its next update |
 | +0x910 / +0x914 | life / max |
 | +0x91c | repair state 0..1 |
+| +0xcf0 | headlights: ride.md, section 4 |
 | +0x9b4 | float, seconds left without power after an electric hit; counts down in each game, the mod sends the owner's |
 | +0x960 | battery object: +8 (0x968) charge, +0xc (0x96c) max |
 | +0x1068 / +0x1070 | server id / user handle. The set-up (0x141f5b3bd) gives every vehicle of origin 1 **this machine's** user, whatever the spawn record says [P] |
@@ -235,8 +245,9 @@ info +8 ContentID, +0x10 transform, +0x80 area, +0xa0 entity; mgr +0x7ad8 = vehi
   It runs every update and picks by the **local** player. With 8 players spread out, a guest can lose the truck a friend is driving.
   Detour 0x141f259a0 (the picker): return null on guests, and on the host skip vehicles that any player drives or stands near.
 - Remove: set +0x4f4 bit 29 and let `Vehicle_Update` do it, or `RemoveEntity(entityMgr, entity, 0, 0)` 0x140176a40 on the game thread.
-- Garage: 0x140c1ddf0 moves a parked vehicle to the field through `QueueSpawn` with its own callback. A guest's garage vehicle is
-  personal: spawn it in its game, then announce it, the host gives the net id.
+- A vehicle asked for twice (the host was slow, the guest asked again) comes twice. The host does not ask for a second one while the first is on its way (`Waiting`), and `Bind` takes away one that comes
+  for a number that has its vehicle already (bit 29).
+- Garages: 5.6.
 
 ### 5.3 Who simulates
 
@@ -301,10 +312,12 @@ for ever, which hangs the game (ride.md, section 4). A handle whose top byte is 
   (0x1417e76b0) shows star, title, name and likes only when that is not 0. So a friend's copy carried the viewer's own account name. In a session the mod lets the function see 0 for vehicles of
   origin 1 and for those another player drives; icon and battery stay. The field itself is not changed.
 - Passengers: ride.md. `PassengerSeat` (cargo carrier type 35) carries special cargo and NPCs, no player.
-- Damage: only the simulating machine applies `Vehicle_ApplyDamage` 0x141f24770. Others drop the damage of their copy, except their own
-  player's weapon hits, which are sent to the owner.
+- Damage: `Vehicle_ApplyDamage(life, DamageInfo*, vehicle, vehicle)` 0x141f24770, life = vehicle +0x8b0, runs in every game that sees the hit, and a copy whose life came to 0 is broken for good (state 5),
+  whatever the owner says later [P]. Written, switched off in 0.5.0 (`kShareHits`), never seen: the mod lets it run on a friend's vehicle for its effects and then puts the life back. The loss goes to the owner (`kHit`, summed over 100 ms) when the local player
+  dealt it, or when the owner is too far away (200 m, `Told`, vehicle_rules.hpp) to have seen it himself.
 - Parts and colour of a vehicle that stands in the world: virtual +0xc0 `(vehicle, u32 parts, u8 keep)` and +0xb8 `(vehicle, u32* colour)`, both need the loaded model to show it. The garage menu
-  (DSParkingMenuCommandSetVehicleCustomize 0x140c19f90) writes only its own record of the vehicle; whether it then changes the entity or makes a new one was not seen. The mod looks once a second and tells the others of a change (LIVE, both directions).
+  (DSParkingMenuCommandSetVehicleCustomize 0x140c19f90) writes only its own record of the vehicle; the command after it changes the entity (5.6). The mod looks once a second and tells the others of a change (LIVE, both directions).
+- The host's truck and bike, 660 m away from him for two minutes and through a save and a load, are still in the table and stand where they stood (LIVE, `tests/live/vehicles_far.py`).
 - Battery, life, repair: 1 Hz and on change, from the owner. Structures charging it (0x141f7f1e0) act on the owner's machine.
 - Load on the vehicle: a carrier in the baggage table (cargo topic), keyed by our vehicle net id.
 
@@ -313,11 +326,50 @@ for ever, which hangs the game (ride.md, section 4). A handle whose top byte is 
 `KjpPhysicsVehicleInstance` (table 0x1434185a8) is updated at 0x14247a1c0 on the threads of the physics. +0x78 / +0x80 count and list of the wheels, 0x100 each (READ IN CODE):
 
 - wheel +0x78 = weak pointer to the mover (its +0x20) of what it touched last, +0xed = has contact, +0x40 / +0x50 / +0x60 the point on the wheel, on that mover and in the world.
-- One step: 0x1424786d0 asks the mover of **the last step** where it is, for the speed of the wheel over it (slot 0x40, then 0x1D0). Only after that 0x1424776e0 casts the wheel again and
-  writes the new contact. A parked vehicle that sleeps returns at once (0x14247a0e0) and keeps its contact until somebody gives gas.
-- `PhysicsCharacterMoverRigidBody`, the capsule of a body, answers slot 0x1D0 (0x142481ad0) with [+0xD8]+0x18 and does not look whether +0xD8 is there. Taking its component off writes 0
-  there (0x142482690) before the object is destroyed, which is what clears the weak pointer. A step in between crashes the game at DS2.exe+0x2481b0e (LIVE, once): a friend stood at a wheel and got on.
-- So the mod never takes a capsule off a living body (`player-entity.md`, "When a body is solid") and, as a net, answers slot 0x1D0 itself when +0xD8 is 0.
+- A wheel looks only downwards. Whoever stands beside the tyre is not touched; whoever has the wheel come down on him is (LIVE: a truck set down on a head, every time, for about half a second).
+- One step: 0x1424786d0 (wheel, vehicle, dt) asks the mover of **the last step** where the touched point is now, for the speed of the wheel over it. Slot 0x40 (0x14247b6a0) asks slot 0x1D0 for the
+  rotation, **then** slot 0x1B8 for the place. Without a mover the point counts as not moved. Only after that 0x1424776e0 casts the wheel again and writes the new contact. A parked vehicle that sleeps
+  returns at once (0x14247a0e0) and keeps its contact until somebody gives gas.
+- `PhysicsCharacterMoverRigidBody`, the capsule of a body, answers both from its body [+0xD8] and does not look whether that is there. Taking its component off writes 0 there (slot 0x1A8, 0x142482690)
+  before the object is destroyed, which is what clears the weak pointer. A step in between crashes the game at DS2.exe+0x2481b0e (LIVE, once by itself in 0.3.0, a friend at a truck
+  got on; every time when +0xD8 is emptied while a wheel is on the capsule, with the same calls: `tests/live/wheel_contact.py`, `ST2_NET=0`) or, when only the rotation is answered for it, at
+  +0x2481804 (LIVE: the guard of 0.4.0 did that and so never helped).
+- So the mod never takes a capsule off a living body (`player-entity.md`, "When a body is solid"). As a net it answers slot 0x40 for capsules itself, both questions under one hold of the mover's lock (+0xD0),
+  and for one that is gone: not moved. `bodies: a wheel asked N times for something that is gone` in the log = the net was needed.
+
+### 5.6 Garages and the monorail
+
+One list for all of them, `DSParkingManager` [0x14623e628] (the functions are in `tools/re/bindings/world.json` as `Parking_*`):
+
+| Offset | Meaning |
+|---|---|
+| +0 | SRWLOCK |
+| +8 | 0x1000 records of 0x50 |
+| +0x50008 / +0x50010 | count / pointers of the used ones, ordered by the facility's ContentID |
+| +0x50018 / +0x50020 | the free ones, last in first out: a pointer is soon another vehicle |
+| +0x50030 / +0x50038 | record of the vehicle that waits for the player to leave the private room / ContentID of the one he came with |
+| +0x50048, 68, 88 | his own presets for new vehicles |
+| +0x50240 / +0x502c0 | facilities where a train arrived |
+
+- Record: +0 ContentID of the facility (**another one in every game** for what was built in the session: send the construction's number), +8 what the
+  vehicle is (u16: kind in the low 4 bits, origin in bits 4 and 5; +0xa charge above the maximum; +0xc colour; +0x10 parts; +0x14 likes; +0x18 server id;
+  +0x20 user), +0x28 state, +0x30 time, +0x38 entity, +0x41 recycled, +0x42 the entity is a vehicle of the world and not one the menu shows, +0x48 likes.
+  Life and charge are not kept: storing repairs and charges.
+- States: 0 stored, 1 another online user's, 3 on the monorail, 5 like 3 for another list of cargo: these last. 2 (out, or on the elevator) and 6 (in the
+  field near the garage) are made by `Parking_Begin` for what stands there and freed by `Parking_Purge` when the menu closes. 4 is free.
+- The menu works by commands that can be undone ([0x14623df98], +0x38 facility, +0x48 elevator): one changes the record, then
+  `DSParkingMenuCommandSetVehicleEntity` brings or hides the vehicle. `MenuCommands_Commit` makes it final; only then the entity of a stored one goes and a
+  recycled record is freed. Until then the commands point to the records. A taken out vehicle is made while the menu is still open.
+- The cargo of a stored or recycled vehicle goes to the facility's warehouse slot 0x1b (monorail 0x45, state 5 0x46) at once, not at the commit.
+- `Parking_MoveToField` brings what is on the monorail when a train arrives, but not while the player is near that facility (it stays on the list of arrivals until he goes). With `force` it is called for
+  all of them when a map is **left** (0x140c1d6d0, from the level's OnBeforeDeInitialize). A load leaves them on the way (live).
+- The ship's garage is construction 300 in the same list (live: stored there, through a load, taken out by its menu). An elevator has no ContentID: it is found in the map of all entities,
+  `EntityManager` +0x398, 0x20 an entry (GUID, entity +0x10, used +0x18), +0x3a4 entries, lock +0x3a8.
+
+What the mod can do (`vehicle_garage.cpp`; **switched off** by `garage::kShared` in 0.5.0, so every game has its own garages): each lasting record is a row of the host's. The game's records follow the rows; a guest's put, take, recycle and
+change are wishes that the host grants once and answers the same way when they come again. Until then the guest's vehicle is told to nobody. Only the
+host's game brings vehicles of the monorail. The host's record of a vehicle a guest took stays until his game has made the vehicle, so no save has neither.
+Records are never touched while the menu is open. Recycling's materials are the stores' business (9.1).
 
 ## 6. Weather
 
@@ -375,11 +427,26 @@ Resting in a private room must not move the shared clock unless the host decides
 - The id is the CRC-32 of the placed item's GUID, or of its position (0x141d0f970), so what is placed has the same id in every game. What is dropped gets its id from where it fell.
 - What a type is (0x141d0a260): types 0 to 3, 18 to 27, 52, 53 and 58 to 61 are chiral crystals, the others five kinds of small creatures and things that grow. All go into the player's own pouch at once; none is unique. What is unique is cargo.
 - **Each player has his own, on purpose.** The game grows a crystal again once its player has gone far away (0x141d1a913 -> 0x141d1a320), so it is a source for one player at his own pace. Shared, the first one to pass
-  would take them from the others, and each game would bring them back at another time. Nothing is doubled by it: a crystal of this player's never becomes material of another one's, unless he pays it into a structure,
-  and that is counted once, by the host.
+  would take them from the others, and each game would bring them back at another time.
+- **What he carries is in the save**: player object = Sam's entity +0x56D0, list at +0x1a34 (127 entries of 0x60, kind at +0x66), kind 3 is the crystals. Count 0x140e9d6a0, add 0x140e9d6f0 `(player, n, shown)`, within 0 and what
+  he can carry. So a guest who loads the host's world has the host's crystals on him, and could pay them in a second time. The mod keeps a guest's own count for each campaign (file `crystals-<account>.st2`)
+  and puts it back after every load; who comes into a campaign for the first time starts with none (world_stocks.cpp). The host tells the second of his clock (GameModule +0x160) at which his world was loaded and the one
+  now: when he goes back to an older save, the guest's count goes back to what it was then, as the stores do.
 - If that is ever wanted otherwise: observe `Collectible_MarkTaken(mgr, item)` 0x141d1a420 (called with the lock held: copy and leave), apply `Collectible_RemoveById(_, id)` 0x141d11230.
 
 Lockers, shelves and storages are baggage carriers: `cargo.md`.
+
+### 9.1 Materials in store
+
+`DSRawMaterialSystem` = [0x14623e528]. Records of 0x70 bytes: facilities +0x28 count / +0x30, what players built +0x38 / +0x40. u64[6] the stock at +0 (crystals, resin, metal, ceramics, chemicals, special alloy), +0x60
+construction id, +0x64 i16 settings, +0x66 level, +0x68 type. For mines (types 0x202, 0x203, 0x402, 0x403) the amounts are in the mine's component and exist only while its entity does. P where nothing else is said.
+
+- Find by construction id 0x140b630c0, read 0x140b5f890, add within what fits 0x140b5fe80, take 0x140b5fcb0, never below 0.
+- The terminal has commands that can be taken back: consume 0x140b60880 / 0x140b60a10, supply 0x140b60f70 / 0x140b60fc0. Taking back writes the whole old stock, so what a friend took meanwhile would be there again.
+- An order's refill (0x140b5f690) and the gift at a level up (0x140b62f70) happen in every game by themselves.
+- **What the mod does (world_stocks.cpp):** the host's stock is the truth and is published as totals. A guest's game tells changes, numbered, and says them again until they were heard; the host counts each once and in order. A guest's
+  refill and gift are not told, the host has them himself. A command that is taken back changes only what it had changed. When two take the last of something at once, more was given out than there was: the host
+  remembers that and takes it from the next that comes in.
 
 ## 10. Threads and locks
 
@@ -462,8 +529,9 @@ player stands in it and opens in both in the same moment, 2.6 s after the last o
 - **On the way into the Seam** (0x1413c7512) the game waits up to 10 s for a record whose number (+0x50) is the newest (+0x12458, raised by `Crater_Add` under the CRITICAL_SECTION, read by 0x141ebca80 under
   the other lock) and is not the one it used last. Only then does it damage the cargo around the crater (0x1411dd840, 0x1411dda50). `Crater_Add` itself never looks whether there is one at that place.
 - It goes away after 27, 1 or 4 game days (kind 0, 1, 2), once it is out of view. `Crater_Remove(GUID*)` 0x1418dfda0 (missions) takes it away at once.
-- Saved: chunk 0x55a051c4, writer 0x141eb5130, loader 0x141ebdf80. Delay and "open" are not in it, so each crater of a save is open after the load.
-  Who joins while the table still holds one closed has it open, and his load has taken away what stood in it (P, not repaired).
+- Saved: chunk 0x55a051c4, writer 0x141eb5130, loader 0x141ebdf80. Delay and "open" are not in it, so each crater of a save opens at the first
+  `Crater_Update` after the load, and takes away what stands in it. The mod therefore knows which are held from the table, before the world is there: who joins while one is held has it closed. When the host himself
+  loads, all load with him and it opens for all.
 - A territory with a crater of its GUID is not started by a player coming near (0x141a0c9f0, 0x141ebc940). The start by GUID does not look.
 
 What the mod does (world_craters.cpp): the host has a table by GUID (place, radius, angle, birth, area, kind). The game with the voidout tells him, every game adds what it lacks, with the same angle and
@@ -480,3 +548,77 @@ there is closed, and gives it back through the table. A crater taken away in one
 - The slot 17 functions of the online handlers are not a general "update": for constructions the part read handles hot springs.
 - ContentIDs and entity handles are per machine, but for what came out of the shared save (5.2). Otherwise only instance ids, GUIDs, road
   hashes and our net ids go on the wire.
+
+## 15. The ship
+
+Manager [0x14623e5c0]. Its anchors: [[mgr+0x10]+0x30], count +0x20, pointers +0x28; an anchor has +0x40 the value of the fact, +0x48 area, +0x50 place, +0xd8 "may sail there" (saved, no fact). The ship is construction 300. READ, not
+seen live where nothing else is said.
+
+- Where it lies is a fact of the global context; the anchor for it: 0x140bbdf30. The fact alone moves nothing.
+- `Ship_Move(mgr, value)` 0x140bbd800 sets the fact, moves the construction, resets the ship's battle state and the respawn point. The construction itself is moved
+  by a queue of the construction manager (+0x720, worked off by 0x141268950 -> 0x14128e3c0). LIVE, 2026-12-28: with the player 3 km away the fact changes, the ship stays at the old place although it has its entity. `Ship_Sail(mgr, 0)` 0x140bbd560 with the anchor at mgr+0xc8 is the journey of who is aboard.
+- What the mod does (world_ship.cpp): every game compares the anchor nearest to its ship with that of the fact. When they differ for 4 s and no journey runs, it moves its ship, or makes the journey when its player is aboard. The bytes
+  +0xd8 are the host's; what a guest's story opens is told to him.
+
+## 16. The animals in the shelter
+
+`DSAnimalSanctuaryManager` = [0x14623e5c8]: +0x10/+0x18 the animals (0x80 each: +0 species 0x12 to 0x1c, +0x1c variant, +0x34 likes, +0x38 number of the case it is carried in, +0x79 set free), +0x40/+0x48 the places where
+some were set free (0x38 each: +0 resource, +0x18/+0x20 animals, +0x30 changed), +0x58 how many were ever brought, +0x5c which kinds. LIVE: the host's half with two players
+without a game (words repeated, lost, three at one moment, save and load), the guest's half with a host without a game (his line dead for 8 s, too). Two real games side by side were not seen.
+
+- Only the delivery at the terminal adds one (0x140bd5940), so only in the game that hands it in. It holds 50; one more throws one out.
+- The places come from a list in the game's data (0x140bd3c60), so they have the same order in every game. In this version the list is empty (LIVE): an animal that is set free is only gone from the shelter.
+- With places, an order to set one free would move it there in the game that hands the order in. The record knows its case by the number of that game: when somebody else carries it out than who took the order, his game
+  finds no animal for it and moves none.
+- **What the mod does (world_things_shelter.cpp):** the host's counts of (place, species, variant) are the truth. A guest's game compares with what it had before and tells the difference, numbered, until it was heard. Which of two
+  foxes it is, and where in the shelter it stands, is each game's own.
+
+## 17. Broken things of the level
+
+Crates, lamps, barriers: "gimmicks". Their manager keeps a memory at +0x1230: 0x400 u64 keys (place +0xc0 and thing +0xa0, both out of the level's data, so equal in all games), +0x2000 four bits each (bit 0 how, the rest its age),
++0x2200 where the next goes, +0x2208 a map, +0x2218 the lock. LIVE by numbers: the guest's half (broken by others, aged by the host, whole again) and
+the host's (broken by guests, aged once per delivery, save and load). Two real games side by side were not seen.
+
+- Only the types 2 to 9 and 0x11 are remembered (0x141e3a1b0); all others are whole again when they stream in.
+- `Broken_Note` 0x141e11580 remembers one, `Broken_Age` 0x141e112c0 makes all one older at every delivery; at five the thing is whole again.
+- `Gimmick_Restore` 0x141e3f910 makes a loaded thing as the memory has it, `Gimmick_Break` 0x141e3ff10 breaks it (+0xc4 bit 0).
+- **What the mod does (world_things_broken.cpp):** the memory is shared in 128 rows and one with their sum; a guest acts only when the sum is right. Things age on the host only, for everybody's deliveries. A thing that breaks in another
+  game changes to its broken model here, without the pieces flying about.
+- A delivery ages a second list, too ([0x14623f538] +0x88/+0x90). What it is for is not known.
+
+## 18. How a structure looks and sounds
+
+Each structure has six choices at +0x2f8 (8 bytes each: is one made, u32 which): hologram, music, water of a hot spring, colours of a private room. In its save record, without a need for an entity. Choose vt+0x2c8 (kinds 0 to 3) and
+vt+0x2d0 (4, 5), clear vt+0x2d8. When a structure is finished the game picks one by chance, each game its own. LIVE by numbers, each half alone: hologram and music chosen, changed, taken away.
+Two real games side by side were not seen.
+
+- **What the mod does (world_things_looks.cpp):** one row for each structure with a choice, the host's. A guest tells which one of the six he changed. A look that a structure does not take is tried five times.
+
+## 19. Signs
+
+`DSSignboardManager` = [0x14623eb08]: +0x58 records that wait to be made (0x90 each), +0xa8/+0xb0 the signs, +0x1e0 the lock. A sign: +8 place, +0x58 type, +0x59 whose, +0x5a area, +0xa2 bit 1 on its way out. LIVE, each half alone,
+with pictures. Two real games side by side were not seen.
+
+- Whose: 1 the level's, 2 this player's, 3 other people's (from the service, none while a session runs), 5 one that asks for help and belongs to an order. A player has 100 at most, then the oldest goes.
+- `Sign_QueueCreate` 0x1412a0710 makes one, `Sign_Remove` 0x1412a0770 takes one away. The manager's update counts every new own sign in the play record (u32 0x60) and tells it to orders.
+- **What the mod does (world_things_signs.cpp):** every game has everybody's signs as its own ones, so the host's save keeps them and any player may take any away. A sign is known by type, area and place (0.5 m); a load puts it down on the ground, 6 to 20 cm lower in a test (LIVE). A friend's sign is
+  taken out of the play record again; an order that counts signs still hears of it. Likes and the text of a sign are not shared, and over a friend's sign stands the name of the player who looks at it.
+
+## 20. Looked at and not shared
+
+All of it read in the code, nothing seen live.
+
+| What | Why not |
+|---|---|
+| Generators, transponders | They save nothing of their own beyond what every structure saves. The battery of a vehicle is its driver's |
+| Ziplines | One byte (+0x428), set when it is made. The rest is the structure and what it is linked to by its place |
+| Camp equipment that rain eats away (guns, search lights, jammers, factories) | `DSConstructionCorrosionComponent`: each game by itself from the shared weather. That a jammer was hacked is a fact, and shared |
+| Notes, cairns | There are none in the program. Traces of other people come from the service, which a session shuts out |
+| Delivery bots | Only a name in a list of reactions and a sound of steps: no class and no store |
+| Porters | They walk in each game by themselves; their load is the host's (cargo.md) |
+| Enemy loot | `DSEnemiesBaggageGeneratorSystem` [0x14a1d5ca8] gives enemies pieces that exist: ordinary cargo, shared |
+| Relief supply in a fight | `DSReliefSupplyForBattleSystem` [0x14a1d5ca0]: the helpers of each game throw to its own player, so each gets his. The pieces are ordinary cargo from then on |
+| Footpaths | `DSNetRoadSyncManager`: looks only, each game treads its own |
+| Count timers | [0x14623e518]: started by scripts and facts, which are shared; the clock runs in each game and stops with its player's menus |
+| "Beat enemy" and "collect" orders (types 17, 18) | Nothing to add: how far they are is in facts, cargo pieces and enemy groups, which are shared (missions.md 2.10) |
+| Reminders of the story | `DSStoryRemindManager` [0x14623e548]: each game reminds its own player |

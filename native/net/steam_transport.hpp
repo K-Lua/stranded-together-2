@@ -37,11 +37,13 @@ public:
     // The invitation friends see: "Join game" in the friends list and the overlay's invite dialog.
     void SetInvite(const std::string& connect);    // empty: none
     bool OpenInviteDialog(const std::string& connect);
-    // A friend's invitation accepted while the game runs: the connect string, once.
-    std::string TakeJoinRequest();
+    // A friend's invitation accepted while the game runs: the connect string, once. Steam says so from Listen() on, whatever the session goes
+    // over. False: the game has not started Steam yet, call again later. Start() does it too.
+    static bool Listen();
+    static std::string TakeJoinRequest();
+    static void PlayJoinRequest(const std::string& connect);       // for tests: what Steam does then, with a callback made by hand
 
     void OnSessionRequest(Addr from);     // from the callbacks (any thread)
-    void OnJoinRequest(const char* connect);
 
 private:
     struct Api;
@@ -53,7 +55,6 @@ private:
     u64 self_ = 0;
     std::mutex mutex_;
     std::set<Addr> open_;                 // sessions we have accepted or started
-    std::string join_;
 };
 
 } // namespace st2

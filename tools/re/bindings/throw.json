@@ -14,5 +14,7 @@
  {"name": "World_Damage", "kind": "func", "va": "0x1406fd570", "proto": "void (World*, Entity* victim, const DamageParams*)", "confidence": "proven", "note": "all damage by events passes here; params+0x20 weak pointer to the attack event"},
  {"name": "RTTI_DSThrowableResource", "kind": "rtti", "va": "0x1444bed60", "proto": "", "confidence": "proven", "note": ""},
  {"name": "Missile_Create", "kind": "func", "va": "0x141ff1c50", "proto": "DSThrowable* (MissileParams*)", "confidence": "proven", "note": "Throwable_Create with 0x414 bytes of parameters, and sets up the mover of what drives itself; fine for the others too"},
- {"name": "RTTI_DSMissileMover", "kind": "rtti", "va": "0x1444be1c0", "proto": "", "confidence": "proven", "note": "+0x480 float4 the velocity it drives at; vt+0xc8 sets one, vt+0xd0 gives the present one"}
+ {"name": "RTTI_DSMissileMover", "kind": "rtti", "va": "0x1444be1c0", "proto": "", "confidence": "proven", "note": "+0x480 float4 the velocity it drives at; vt+0xc8 sets one, vt+0xd0 gives the present one"},
+ {"name": "RTTI_DSStickyGunBulletEntity", "kind": "rtti", "va": "0x1444ca870", "proto": "", "confidence": "read", "note": "made by 0x141ff7e60 as a child of its gun"},
+ {"name": "RTTI_DSBolaGunRopeEntity", "kind": "rtti", "va": "0x1444c9ab0", "proto": "", "confidence": "read", "note": "made by 0x142007520 as a child of its gun"}
 ]

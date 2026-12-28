@@ -15,9 +15,11 @@
 #include <unordered_set>
 
 #include "../transfer.hpp"
+#include "cargo.hpp"
 #include "ride.hpp"
 #include "ride_engine.hpp"
 #include "world_common.hpp"
+#include "vehicle_garage.hpp"
 #include "vehicle_lock.hpp"
 #include "vehicle_rules.hpp"
 #include "world_rules.hpp"
@@ -45,6 +47,9 @@ bind::Fn<u8(u8* listener, const u8* contact)> CapsuleContact{"vehicles", "Capsul
 bind::Fn<u8(u8* fall)> LosesFooting{"vehicles", "PlayerFall_LosesFooting"};
 bind::Fn<void(u8* e, const void* transform, bool ground, bool b)> PlaceEntity{"players", "EntityPlace"};
 bind::Fn<u8*(const u8* ref)> CollisionInstance{"vehicles", "PhysicsCollisionInstance_FromRef"};
+bind::Fn<u64(u8* life, u8* info, u8* v, u8* v2)> ApplyDamage{"vehicles", "Vehicle_ApplyDamage"};
+bind::Fn<void(u8* lamps, float dt)> LampsUpdate{"vehicles", "VehicleLamps_Update"};
+bind::Fn<u8*(u8* info)> AttackOf{"vehicles", "DamageInfo_Attack"};
 
 struct Transform { double pos[3]; float r[9]; float pad; };
 static_assert(sizeof(Transform) == 64);
@@ -67,8 +72,8 @@ struct PoseWire {
 struct CareWire { float life = 0, repair = 0, battery = 0, down = 0; };   // down: seconds until a battery that ran out or was shorted works again
 #pragma pack(pop)
 enum Field : unsigned { kIdent, kPose, kCare, kFields };
-enum Ask : u8 { kBuilt = 1, kSeat, kLeft, kRefused, kRemoved, kBeside, kLeftBeside, kLooks, kCamp };
-constexpr u8 kTruck = 1;
+enum Ask : u8 { kBuilt = 1, kSeat, kLeft, kRefused, kRemoved, kBeside, kLeftBeside, kLooks, kCamp, kHit };
+constexpr u8 kTruck = 1, kBoard = 3;
 constexpr const char* kKinds[] = {"none", "truck", "bike", "coffin"};
 
 struct Row {
@@ -100,10 +105,14 @@ struct Follow { u8* v; bool push, stands; double pos[3]; float vel[3]; Transform
 // ---- shared with the detours, which may run on job threads
 SRWLOCK g_lock = SRWLOCK_INIT;
 std::vector<Follow> g_follow;                  // copies somebody else moves
-struct Occupied { const u8* v; bool beside; };
-std::vector<Occupied> g_taken;                 // copies with another player in the seat; beside: there is a place next to him
-struct Friend { u16 area; double pos[3]; };
+struct Occupied { const u8* v; bool beside, dark; };
+std::vector<Occupied> g_taken;                 // copies with another player in the seat; beside: there is a place next to him; dark: he drives without headlights
+struct Friend { u16 area; double pos[3]; PlayerId id; };
 std::vector<Friend> g_friends;                 // where the others are
+struct Theirs { const u8* v; u64 key; PlayerId owner; };
+std::vector<Theirs> g_theirs;                  // vehicles whose life another game keeps
+struct Hit { u64 key; PlayerId owner; float life; };
+std::vector<Hit> g_dealt;                      // what this player did to them, not told yet; with g_lock
 std::atomic<bool> g_guest{false}, g_on{false};
 std::atomic<const u8*> g_self{nullptr};        // the local player's body
 struct Question { const u8* v; u64 ms; u8 answer; bool taken; };
@@ -287,6 +296,57 @@ u8 OnFooting(u8* fall) {
     return o_footing(fall);
 }
 
+// The driver switches his headlights. On a vehicle that names no driver, as a friend's copy, the game has them on while the engine runs: the lamps'
+// own "this bright, whatever else" holds them off then. A passenger is named as the driver here, and his button would switch them: it does nothing.
+constexpr u32 kLamps = 0xCF0;                  // in the vehicle
+void (*o_lamps)(u8*, float) = nullptr;
+void OnLamps(u8* lamps, float dt) {
+    Occupied t{};
+    if (g_on) {
+        Srw l(&g_lock, false);
+        const auto it = std::find_if(g_taken.begin(), g_taken.end(), [lamps](const Occupied& x) { return x.v == lamps - kLamps; });
+        if (it != g_taken.end()) t = *it;
+    }
+    if (!t.v) return o_lamps(lamps, dt);
+    u8& wanted = At<u8>(lamps, 0xA8);
+    wanted = static_cast<u8>(t.dark ? wanted & ~0x40 : wanted | 0x40);
+    if (!t.dark || At<u8>(lamps, 0xAC) != 1) return o_lamps(lamps, dt);
+    const float bright = std::exchange(At<float>(lamps, 0xA0), 0.f);
+    At<u8>(lamps, 0xAC) = 0;
+    o_lamps(lamps, dt);
+    At<u8>(lamps, 0xAC) = 1;
+    At<float>(lamps, 0xA0) = bright;
+}
+
+// A vehicle loses life in the game of its owner only: the same bullets and rocks hit it in every game, and a copy that breaks here stays broken, whatever
+// its owner says. The hit itself is played as ever. What the owner's game cannot know, a hit by this player or one far away from him, he is told.
+u64 (*o_damage)(u8*, u8*, u8*, u8*) = nullptr;
+u64 OnDamage(u8* life, u8* info, u8* v, u8* v2) {
+    Theirs t{};
+    if (g_on) {
+        Srw l(&g_lock, false);
+        const auto it = std::find_if(g_theirs.begin(), g_theirs.end(), [v](const Theirs& x) { return x.v == v; });
+        if (it != g_theirs.end()) t = *it;
+    }
+    if (!t.v) return o_damage(life, info, v, v2);
+    float& left = At<float>(life, 0x60);
+    const float before = left;
+    const u8* attack = AttackOf ? AttackOf(info) : nullptr;
+    const bool mine = attack && At<u64>(attack, 0x20) >> 56 == 0;
+    const u64 r = o_damage(life, info, v, v2);
+    const float lost = before - left;
+    if (!(lost > 0)) return r;
+    left = before;
+    Srw l(&g_lock, true);
+    const auto owner = std::find_if(g_friends.begin(), g_friends.end(), [&](const Friend& f) { return f.id == t.owner; });
+    const bool sees = owner != g_friends.end() && owner->area == At<u16>(v, 0x510) && Dist(owner->pos, &At<double>(v, 0xE8)) < kSees;
+    if (!Told(mine, sees)) return r;
+    const auto h = std::find_if(g_dealt.begin(), g_dealt.end(), [&](const Hit& x) { return x.key == t.key; });
+    if (h != g_dealt.end()) h->life += lost;
+    else if (g_dealt.size() < 64) g_dealt.push_back({t.key, t.owner, lost});
+    return r;
+}
+
 int KindOf(const u8* v) { return At<i32>(v, 0x490); }
 u64 DriverOf(const u8* v) { return At<u64>(v, 0x4B0); }
 bool Ours(const u8* v) {                       // not an enemy's
@@ -322,7 +382,7 @@ public:
                  hook::Install(PlayerWriteSave, &OnPlayerWrite, &o_player_write) & hook::Install(PlayerLoadSave, &OnPlayerLoad, &o_player_load) & hook::Install(UpdateInput, &OnUpdate, &o_update) & hook::Install(PickEviction, &OnPick, &o_pick) &
                  hook::Install(KeepOwn, &OnKeep, &o_keep) &
                  hook::Install(CanRide, &OnCanRide, &o_can_ride) & hook::Install(FillMarker, &OnFillMarker, &o_marker) &
-                 (CollisionInstance && hook::Install(CapsuleContact, &OnContact, &o_contact)) & hook::Install(LosesFooting, &OnFooting, &o_footing) & ride::Setup() & ride::SetupEngines();
+                 (CollisionInstance && hook::Install(CapsuleContact, &OnContact, &o_contact)) & hook::Install(LosesFooting, &OnFooting, &o_footing) & (!kShareHits || hook::Install(ApplyDamage, &OnDamage, &o_damage)) & (!kShareLamps || hook::Install(LampsUpdate, &OnLamps, &o_lamps)) & ride::Setup() & ride::SetupEngines();
         if (!ready_) { state = FeatureState::failed; Note("a hook is missing: vehicles stay as each game has them"); }
     }
     void SessionStart() override {
@@ -347,6 +407,7 @@ public:
             NewWorld();
             inbox_.clear();                    // of the world before, where the same vehicles have the same keys
             asked_guest_.clear();
+            guest_care_.clear();
             // The host's save is the new truth: its vehicles make the table again.
             if (session::HostRole()) { for (auto& [k, r] : rows_) session::Remove(MakeKey(kVehicle, k)); rows_.clear(); by_cid_.clear(); while (!riders_.empty()) NoRider(riders_.begin()->first); }
         }
@@ -356,6 +417,8 @@ public:
             // The line is down, but he still stands in the session's world, and may drive off.
             if (session::GuestRole() && m && g_world.in && transfer::World()) if (u8* v = At<u8*>(m, 0x7AD8); v && v != ride::Carrier()) ridden_.insert(v);
             if (m && g_world.in) Look(m); else here_.clear();
+            Alone();
+            Seats(m);
             ride::EnginesDone(here_);
             if (m && g_world.in && ride::Carrier()) GetOff(NowMs());   // the friend's truck goes nowhere now
             Quiet();
@@ -364,18 +427,27 @@ public:
         g_guest = session::Guest();
         const u64 now = NowMs();
         if (!since_) since_ = now;
-        if (now - since_ < 3000) return;     // the save's vehicles are still being made
+        if (now - since_ < 3000) { Look(m); Seats(m); return; }     // the save's vehicles are still being made
         Look(m);
         if (!baseline_) { baseline_ = true; for (const auto& [v, cid] : here_) saved_[v] = cid; }
         Bind(now);
         if (session::Host()) for (auto& [k, r] : rows_) if (r.given_back) TakeBack(MakeKey(kVehicle, k), r);
         for (auto& [from, b] : inbox_) Guarded("vehicle request", [&] { Hear(m, from, b, now); });
         inbox_.clear();
+        // What he took apart while the line was down. The table that came with the new line still has it.
+        for (const u64 k : std::exchange(taken_down_, {})) {
+            const auto r = rows_.find(k);
+            if (r == rows_.end() || r->second.id.gone || r->second.v || r->second.pose.driver != kNobody || garage::Keeps(k)) continue;
+            Say(kRemoved, k);
+            r->second.next_ms = now + 15000;
+            ++counters["removed_told"];
+        }
         Seat(m, now);
         Beside(now);
         Apply(m, now);
         Carry();
         Camps(now);
+        Hits(now);
         g_on = true;
     }
     void After(float) override {
@@ -383,6 +455,9 @@ public:
         const u64 now = NowMs();
         for (auto& [k, r] : rows_) if (r.v && r.owner == session::Self() && here_.contains(r.v)) Tell(k, r, now);
     }
+
+    // The hooks go by what is listed: with nothing in there each vehicle is this game's own again.
+    void Stopped() override { Quiet(); ride::Forget(); }
 
     std::string Command(const std::vector<std::string>& a) override {
         const std::string c = a.empty() ? "state" : a[0];
@@ -403,7 +478,7 @@ public:
             for (const auto& [k, r] : rows_)
                 s += (s.empty() ? "" : ",") + Json().Raw("key", Hex(k)).Str("kind", kKinds[r.id.kind & 3]).Bool("gone", r.id.gone).Int("owner", r.owner)
                     .Int("driver", r.pose.driver == kNobody ? -1 : r.pose.driver).Int("area", r.pose.area).Num("x", r.pose.pos[0], 1).Num("y", r.pose.pos[1], 1).Num("z", r.pose.pos[2], 1)
-                    .Int("rider", riders_.contains(k) ? riders_.at(k) : -1).Bool("here", r.v != nullptr).Num("off", r.v && here_.contains(r.v) ? Off(r.v, r.pose) : -1, 2).Num("life", r.care.life, 0).Num("battery", r.care.battery, 0).Object();
+                    .Int("rider", riders_.contains(k) ? riders_.at(k) : -1).Bool("here", r.v != nullptr).Bool("dark", ride::Unpack(r.pose.controls).dark).Num("off", r.v && here_.contains(r.v) ? Off(r.v, r.pose) : -1, 2).Num("life", r.care.life, 0).Num("battery", r.care.battery, 0).Object();
             return Ok("\"table\":[" + s + "]");
         }
         if (c == "spawn") {                          // spawn <bike|truck|coffin> [metres ahead]: what the garage does
@@ -416,6 +491,11 @@ public:
             for (int i = 0; i < 3; ++i) t.pos[i] += d * t.r[3 + i];
             t.pos[2] += 1;
             return Spawn(m, t, static_cast<u8>(kind), 0, 0, 0) ? Ok() : Fail("the game's vehicle data is not loaded");
+        }
+        if (c == "again" && a.size() > 1) {          // again <key>: this game's copy asked for once more, as when the first request took too long
+            const auto r = rows_.find(std::strtoull(a[1].c_str(), nullptr, 16));
+            if (r == rows_.end()) return Fail("no such vehicle");
+            return Spawn(m, Place(r->second.pose), r->second.id.kind, r->second.id.parts, r->second.id.colour, r->first, static_cast<i16>(r->second.pose.area)) ? Ok() : Fail("not now");
         }
         if (c == "drive" || c == "remove" || c == "teleport" || c == "life") {   // the nearest vehicle; remove also takes a key
             std::vector<u8*> v;
@@ -445,10 +525,33 @@ public:
             else At<u32>(e, 0x4F4) |= 0x20000000;    // the vehicle manager's own mark for "remove"
             return Ok(Show(e));
         }
-        return Fail("state | hash | near [n] | table | spawn <bike|truck|coffin> [metres] | drive <vx> <vy> <seconds> | teleport [metres] | life <n> | remove [key]");
+        return Fail("state | hash | near [n] | table | spawn <bike|truck|coffin> [metres] | drive <vx> <vy> <seconds> | teleport [metres] | life <n> | remove [key] | again <key>");
     }
 
 private:
+    // Who sits where is decided by the table alone, also while the host loads or his vehicles are still being made: nobody waits at a wheel for that.
+    void Seats(u8* m) {
+        if (!session::Host() || !session::Up()) return;
+        std::vector<std::pair<PlayerId, Bytes>> later;
+        for (auto& [from, b] : inbox_) {
+            Reader r(b);
+            const u8 what = r.U8();
+            const bool seat = what == kSeat || what == kLeft || what == kBeside || what == kLeftBeside;
+            if (seat && rows_.contains(r.U64())) Guarded("vehicle request", [&] { Hear(m, from, b, NowMs()); });
+            else later.push_back({from, std::move(b)});
+        }
+        inbox_.swap(later);
+    }
+    // A guest whose line is down: his world goes on, and the host does not hear what he does to its vehicles.
+    void Alone() {
+        if (!kTellTakenDown || !session::GuestRole() || here_.empty()) return;
+        for (auto& [k, r] : rows_) {
+            if (!r.v) continue;
+            if (here_.contains(r.v)) { for (int i = 0; i < 3; ++i) r.last[i] = Of(r.v).pos[i]; r.last_area = At<u16>(r.v, 0x510); continue; }
+            r.v = nullptr;
+            if (!r.id.gone && r.last_area == g_world.area && Dist(r.last, g_world.pos) < 80) taken_down_.insert(k);
+        }
+    }
     void Quiet() {
         since_ = 0;
         g_on = false;
@@ -459,6 +562,8 @@ private:
         g_led.clear();
         g_taken.clear();
         g_friends.clear();
+        g_theirs.clear();
+        g_dealt.clear();
     }
     void NewWorld() {
         serial_ = g_world.serial;
@@ -474,6 +579,8 @@ private:
         was_.clear();
         asked_.clear();
         stray_.clear();
+        second_.clear();
+        taken_down_.clear();
         ridden_.clear();
         camps_.clear();
         stood_.clear();
@@ -582,8 +689,16 @@ private:
         { std::lock_guard l(g_made_mutex); made.swap(g_made); }
         for (const Made& x : made) {
             if (!here_.contains(x.v)) { std::lock_guard l(g_made_mutex); g_made.push_back(x); continue; }   // listed a little later
-            if (x.key & kMadeBit) { guests_[x.v] = x.key; continue; }        // the host made it for a guest who built it
             const auto it = rows_.find(x.key);
+            // Asked for twice, since the first was long in coming: one is enough.
+            if (kOneOfTwo && (x.key & kMadeBit ? std::any_of(guests_.begin(), guests_.end(), [&](const auto& g) { return g.second == x.key && g.first != x.v && here_.contains(g.first); })
+                                 : it != rows_.end() && it->second.v && it->second.v != x.v && here_.contains(it->second.v))) {
+                second_.insert(x.v);
+                At<u32>(x.v, 0x4F4) |= 0x20000000;
+                ++counters["second_removed"];
+                continue;
+            }
+            if (x.key & kMadeBit) { guests_[x.v] = x.key; continue; }        // the host made it for a guest who built it
             if (it == rows_.end()) continue;
             it->second.v = x.v;
             Know(x.v, here_[x.v], x.key);
@@ -600,10 +715,14 @@ private:
         }
         std::vector<u8*> dead;                               // the game uses the memory again: nothing may be remembered by it
         for (const auto& [v, x] : first_) if (!here_.contains(v)) dead.push_back(v);
-        for (u8* v : dead) { first_.erase(v); was_.erase(v); saved_.erase(v); tokens_.erase(v); guests_.erase(v); asked_.erase(v); stray_.erase(v); ridden_.erase(v); }
+        for (u8* v : second_) {                              // somebody else has it: he gets off first
+            if (!here_.contains(v)) continue;
+            if (Mine(v)) GetOff(now); else At<u32>(v, 0x4F4) |= 0x20000000;
+        }
+        for (u8* v : dead) { first_.erase(v); was_.erase(v); saved_.erase(v); tokens_.erase(v); guests_.erase(v); asked_.erase(v); stray_.erase(v); second_.erase(v); ridden_.erase(v); }
         const bool host = session::Host();
         for (const auto& [v, cid] : here_) {
-            if (bound.contains(v) || !Ours(v) || cid == ~0ull) continue;
+            if (bound.contains(v) || second_.contains(v) || !Ours(v) || cid == ~0ull || garage::Holds(v)) continue;
             const IdentWire id = IdentOf(v, cid);
             const bool level = id.guid[0] | id.guid[1];
             const auto first = first_.try_emplace(v, std::make_pair(now, std::array<double, 3>{Of(v).pos[0], Of(v).pos[1], Of(v).pos[2]})).first;
@@ -631,7 +750,11 @@ private:
                 const u64 key = KeyOf(cid, id.guid);
                 Row& r = rows_[key];
                 r.id = id;
-                if (const auto g = guests_.find(v); g != guests_.end()) { r.id.creator = MadeBy(g->second); r.id.token = static_cast<u32>(g->second); }
+                if (const auto g = guests_.find(v); g != guests_.end()) {
+                    r.id.creator = MadeBy(g->second);
+                    r.id.token = static_cast<u32>(g->second);
+                    if (const auto c = guest_care_.find(g->second); c != guest_care_.end()) { Care(v, c->second); guest_care_.erase(c); }     // as he had it: a new one is full
+                }
                 r.has_id = r.has_pose = r.has_care = true;
                 r.pose = PoseOf(v);
                 r.care = CareOf(v);
@@ -646,18 +769,8 @@ private:
             u64& asked = asked_[v];
             if (asked && now - asked < 5000) continue;
             asked = now;
-            const auto t = tokens_.try_emplace(v, session::Self(), 0u);
-            if (t.second) t.first->second.second = ++token_;
-            t.first->second.first = session::Self();         // the number may be another one since the last word
-            IdentWire w = id;
-            w.creator = t.first->second.first;
-            w.token = t.first->second.second;
-            Bytes b;
-            Writer o(b);
-            const PoseWire p = PoseOf(v);
-            const CareWire care = CareOf(v);
-            o.U8(kBuilt); o.Raw(&w, sizeof w); o.Raw(&p, sizeof p); o.Raw(&care, sizeof care);
-            session::Send(kHost, kEvVehicle, std::move(b));
+            u32 token = 0;
+            session::Send(kHost, kEvVehicle, Describe(v, token));
             ++counters["built_told"];
         }
     }
@@ -671,6 +784,7 @@ private:
     }
     void Lost(u64 k, Row& r, u64 now) {
         if (r.id.gone) { ++counters["removed_here"]; return; }
+        if (garage::Keeps(k)) { r.next_ms = now + 15000; return; }      // it is in a garage now, and the garage tells
         if (session::Host()) {
             if (r.owner != kHost) return;                    // its driver still has it: it is made again
             if ((r.id.guid[0] | r.id.guid[1]) && !Watched(r)) { ++counters["lost_far"]; return; }   // the level takes and brings its own
@@ -709,9 +823,9 @@ private:
             }
             const u64 ticket = MadeId(id.creator, id.token);
             u64& asked = asked_guest_[ticket];
-            if (asked && now - asked < 20000) return;
+            if ((asked && now - asked < 20000) || Waiting(ticket)) return;
             asked = now;
-            if (Spawn(m, Place(p), id.kind, id.parts, id.colour, ticket, static_cast<i16>(p.area))) ++counters["built_by_guests"];
+            if (Spawn(m, Place(p), id.kind, id.parts, id.colour, ticket, static_cast<i16>(p.area))) { guest_care_[ticket] = care; ++counters["built_by_guests"]; }
             return;
         }
         if (what == kCamp) {
@@ -731,13 +845,21 @@ private:
         const auto it = rows_.find(k);
         Row::Looks looks;
         if (what == kLooks) { looks.parts = r.U32(); looks.colour = r.U32(); }
+        const float hit = what == kHit ? r.F32() : 0;
         if (!r.done() || it == rows_.end()) { ++counters["bad_request"]; return; }
         Row& x = it->second;
         const ObjKey key = MakeKey(kVehicle, k);
-        if (what == kRefused) { if (from == kHost) { x.used = false; if (x.v && (Mine(x.v) || x.v == ride::Carrier())) GetOff(now); } return; }
+        if (what == kRefused) { if (from == kHost) { x.used = false; if (x.v && (Mine(x.v) || x.v == ride::Carrier() || x.v == pulled_)) GetOff(now); } return; }
+        if (what == kHit) {
+            if (x.owner != session::Self() || !x.v || !here_.contains(x.v) || !std::isfinite(hit) || !(hit > 0)) return;     // it changed hands meanwhile
+            float& life = At<float>(x.v, 0x910);
+            life = std::max(0.f, life - hit);
+            ++counters["hits_taken"];
+            return;
+        }
         if (!session::Host()) return;
         if (what == kSeat) {
-            const bool free = x.owner == from || (x.owner == kHost ? !(x.v && Mine(x.v)) : Vacant(x, now));
+            const bool free = x.owner == from || (x.owner == kHost ? !(x.v && m && (Mine(x.v) || x.v == pulled_)) : Vacant(x, now));
             if (free && !x.id.gone) {
                 if (x.owner != from) { x.owner = from; x.granted_ms = now; session::SetOwner(key, from); ++counters["seats_given"]; }
                 return;
@@ -791,6 +913,7 @@ private:
         off_ms_ = now;
         puppet_ = nullptr;
         if (At<u8*>(*Mgr, 0x7AD8)) RideOff();
+        else if (pulled_) cargo::LetGo();
         ++counters["put_off"];
     }
 
@@ -799,6 +922,10 @@ private:
         if (puppet_ && (now > puppet_until_ || !here_.contains(puppet_))) puppet_ = nullptr;
         u8* v = puppet_ ? puppet_ : At<u8*>(m, 0x7AD8);
         if (v == ride::Carrier()) v = nullptr;
+        pulled_ = nullptr;                               // a coffin board on his line has no driver, and is his all the same
+        if (double at[3], best = 2.5; cargo::BoardOnLine(at))
+            for (auto& [k, r] : rows_) if (r.v && r.id.kind == kBoard && here_.contains(r.v)) if (const double d = Dist(At<Transform>(r.v, 0xE8).pos, at); d < best) { best = d; pulled_ = r.v; }
+        if (!v) v = pulled_;
         const PlayerId self = session::Self();
         for (auto& [k, r] : rows_) {
             const bool in = v && r.v == v;
@@ -875,6 +1002,20 @@ private:
         else if (rider == riders_.end() && session::Host()) SetRider(in->first, self);
         else if (rider == riders_.end() && ask) { beside_ms_ = now; Say(kBeside, in->first); }
     }
+    // What this player did to the others' vehicles: their owners take it off.
+    void Hits(u64 now) {
+        if (now - hits_ms_ < 100) return;
+        hits_ms_ = now;
+        std::vector<Hit> dealt;
+        { Srw l(&g_lock, true); dealt.swap(g_dealt); }
+        for (const Hit& h : dealt) {
+            Bytes b;
+            Writer w(b);
+            w.U8(kHit); w.U64(h.key); w.F32(h.life);
+            session::Send(h.owner, kEvVehicle, std::move(b));
+            ++counters["hits_told"];
+        }
+    }
     static void Say(Ask what, u64 k, PlayerId to = kHost) {
         Bytes b;
         Writer w(b);
@@ -887,10 +1028,11 @@ private:
         std::vector<Follow> follow;
         std::vector<Occupied> taken;
         std::vector<Friend> friends;
+        std::vector<Theirs> theirs;
         const PlayerId self = session::Self();
         for (const PlayerId p : session::Players()) {
             PresenceWire w;
-            if (p != self && PresenceOf(p, w)) friends.push_back({w.area, {w.pos[0], w.pos[1], w.pos[2]}});
+            if (p != self && PresenceOf(p, w)) friends.push_back({w.area, {w.pos[0], w.pos[1], w.pos[2]}, p});
         }
         if (puppet_) {
             Follow f{};
@@ -905,7 +1047,7 @@ private:
             if (!r.has_id || !r.has_pose) continue;
             const bool other = r.owner != self;
             if (!r.v) {
-                if (r.id.gone || spawns >= 2) continue;
+                if (r.id.gone || spawns >= 2 || garage::Keeps(k)) continue;
                 if (!r.lost_ms) r.lost_ms = now;
                 const bool level = r.id.guid[0] | r.id.guid[1];
                 const bool close = r.pose.area == g_world.area && Dist(r.pose.pos, g_world.pos) < 250;
@@ -920,18 +1062,20 @@ private:
             u8* v = r.v;
             for (int i = 0; i < 3; ++i) r.last[i] = Of(v).pos[i];
             r.last_area = At<u16>(v, 0x510);
+            if (garage::Rests(v)) continue;              // on the elevator of the garage this player looks at
             if (r.id.gone) {
                 if (!Mine(v) && now >= r.next_ms && r.tries < 5) { r.next_ms = now + 5000; ++r.tries; At<u32>(v, 0x4F4) |= 0x20000000; }
                 continue;
             }
             Look(k, r, now);
+            if (other) theirs.push_back({v, k, r.owner});
             if (!other || Mine(v)) continue;
             // The mark the game gives what its own player has ridden: without it a vehicle found in the world, left more than 150 m away, is not
             // saved. A friend rides it now, perhaps so far off that it is not even loaded here.
             if (u32& marks = At<u32>(v, 0x4EC); r.owner != kHost && (marks & 0x20040) != 0x40) marks = (marks & ~0x20000u) | 0x40;
             if (r.used) continue;                        // it stands where this player left it: the table is behind
             const bool open = r.pose.driver != kNobody && ride::SeatFree(r.id.kind == kTruck, riders_.contains(k), std::hypot(r.pose.vel[0], r.pose.vel[1], r.pose.vel[2]));
-            if (r.pose.driver != kNobody) taken.push_back({v, open});
+            if (r.pose.driver != kNobody) taken.push_back({v, open, ride::Unpack(r.pose.controls).dark});
             if (r.has_care && now - r.care_ms > 1000) { r.care_ms = now; Care(v, r.care); }
             if (r.pose.driver != kNobody && Awake(v) && v != ride::Carrier()) ride::Engine(v, ride::Unpack(r.pose.controls), open);
             const Transform at = Place(r.pose);
@@ -974,6 +1118,7 @@ private:
         g_follow.swap(follow);
         g_taken.swap(taken);
         g_friends.swap(friends);
+        g_theirs.swap(theirs);
     }
     // Who stands on a friend's vehicle goes along with it. The game takes the ground under him for still: it would drive away from under his feet.
     void Carry() {
@@ -1072,6 +1217,8 @@ private:
             ++counters["looks_put_on"];
         }
     }
+    // Asked for, and the game has not made it yet.
+    static bool Waiting(u64 key) { return std::any_of(std::begin(g_spawned), std::end(g_spawned), [key](const Spawned& s) { return s.since && s.key == key; }); }
     bool Spawn(u8* m, const Transform& t, u8 kind, u32 parts, u32 colour, u64 key, i16 area = -1) {
         const u8* table = Resources ? *Resources : nullptr;
         if (!table || At<i32>(table, 0x20) <= kind) return false;      // the game would throw the request away
@@ -1108,7 +1255,11 @@ private:
         PoseWire p = PoseOf(r.v);
         const double dt = (p.ms - r.pose.ms) / 1000, moved = Dist(p.pos, r.pose.pos);
         p.driver = in ? session::Self() : kNobody;
-        if (in && r.v != puppet_) p.controls = ride::Pack(ride::Own());
+        if (in && r.v != puppet_) {
+            ride::Controls c = ride::Own();
+            c.dark = r.id.kind != kBoard && !(At<u8>(r.v, kLamps + 0xA8) & 0x40);
+            p.controls = ride::Pack(c);
+        }
         int turn = 0;
         for (int i = 0; i < 3; ++i) turn = std::max({turn, std::abs(p.r0[i] - r.pose.r0[i]), std::abs(p.r1[i] - r.pose.r1[i])});
         if (dt > 0.02 && dt < 1.5 && moved < 60 * dt + 1) for (int i = 0; i < 3; ++i) p.vel[i] = static_cast<float>((p.pos[i] - r.pose.pos[i]) / dt);
@@ -1159,6 +1310,7 @@ private:
                 j.Raw("asked", '{' + a.Fields() + '}');
             }
             if (u8* v = At<u8*>(*Mgr, 0x7AD8)) j.Raw("seat", '{' + Show(v) + '}');
+            if (pulled_) j.Raw("pulls", '{' + Show(pulled_) + '}');
             j.Int("engines", ride::Engines());
             j.Raw("ride", '{' + ride::State() + '}');
             worst_off_ = 0;
@@ -1170,13 +1322,67 @@ private:
         const Transform& t = Of(v);
         Json j;
         j.Str("at", Fmt("0x%llx", reinterpret_cast<u64>(v))).Str("kind", KindOf(v) >= 0 && KindOf(v) <= 3 ? kKinds[KindOf(v)] : "?").Int("origin", At<i32>(v, 0x498)).Num("m", Dist(t.pos, g_world.pos), 1).Num("x", t.pos[0], 1).Num("y", t.pos[1], 1)
-            .Num("z", t.pos[2], 1).Num("speed", At<float>(v, 0x518), 1).Num("life", At<float>(v, 0x910), 0).Num("battery", At<float>(v, 0x968), 0).Int("state", At<i32>(v, 0x4E4))
+            .Num("z", t.pos[2], 1).Num("speed", At<float>(v, 0x518), 1).Num("life", At<float>(v, 0x910), 0).Num("battery", At<float>(v, 0x968), 0).Int("state", At<i32>(v, 0x4E4)).Num("lamps", At<float>(v, kLamps + 0x58), 1)
             .Raw("driver", Hex(DriverOf(v))).Bool("awake", Awake(v)).Int("area", At<u16>(v, 0x510)).Bool("taken", Taken(v));
         if (r != rows_.end()) j.Raw("key", Hex(r->first)).Int("owner", r->second.owner);
         return j.Fields();
     }
 
 public:
+    // For the garages: vehicle_garage.hpp.
+    bool Here(const u8* v) const { return here_.contains(const_cast<u8*>(v)); }
+    garage::Which RowOf(u8* v) const {
+        for (const auto& [k, r] : rows_) if (r.v == v) return {k, r.id.token};
+        const auto t = tokens_.find(v);
+        return {0, t == tokens_.end() ? 0 : t->second.second};
+    }
+    Bytes Describe(u8* v, u32& token) {
+        const auto here = here_.find(v);
+        if (here == here_.end()) return {};
+        const auto t = tokens_.try_emplace(v, session::Self(), 0u);
+        if (t.second) t.first->second.second = ++token_;
+        t.first->second.first = session::Self();             // the number may be another one since the last word
+        IdentWire w = IdentOf(v, here->second);
+        w.creator = t.first->second.first;
+        token = w.token = t.first->second.second;
+        Bytes b;
+        Writer o(b);
+        const PoseWire p = PoseOf(v);
+        const CareWire care = CareOf(v);
+        o.U8(kBuilt); o.Raw(&w, sizeof w); o.Raw(&p, sizeof p); o.Raw(&care, sizeof care);
+        return b;
+    }
+    void Build(PlayerId by, const Bytes& told) { if (Mgr && *Mgr && !told.empty() && told[0] == kBuilt) Hear(*Mgr, by, told, NowMs()); }
+    bool WasMade(u32 token) const { return std::any_of(rows_.begin(), rows_.end(), [token](const auto& x) { return x.second.id.token == token; }); }
+    garage::Answer PutAway(u64 k, u32 token, PlayerId by) {
+        auto it = k ? rows_.find(k) : std::find_if(rows_.begin(), rows_.end(), [token](const auto& x) { return x.second.id.token == token; });
+        if (it == rows_.end()) {
+            if (k) return garage::Answer::no;
+            // Built just now: the host's game still makes it. If it never heard of it, or could not make it, there is none to take away.
+            const auto a = std::find_if(asked_guest_.begin(), asked_guest_.end(), [token](const auto& x) { return static_cast<u32>(x.first) == token; });
+            return a != asked_guest_.end() && NowMs() - a->second < 20000 ? garage::Answer::later : garage::Answer::yes;
+        }
+        Row& r = it->second;
+        if (r.id.gone || (r.owner != by && r.pose.driver != kNobody) || (by != session::Self() && r.v && Mine(r.v))) return garage::Answer::no;
+        const ObjKey key = MakeKey(kVehicle, it->first);
+        if (r.owner != kHost) TakeBack(key, r);
+        r.id.gone = 1;
+        r.next_ms = 0;
+        r.tries = 0;
+        session::Put(key, kIdent, r.id);
+        ++counters["put_away"];
+        return garage::Answer::yes;
+    }
+    bool Touched(u8* v) {
+        for (auto& [k, r] : rows_) {
+            if (r.v != v) continue;
+            if (r.owner != session::Self() && !r.id.gone) { r.used = true; r.care_ms = 0; }
+            return true;
+        }
+        return false;
+    }
+    void Drop(u8* v) { if (Here(v)) { second_.insert(v); ++counters["second_removed"]; } }
+
     u8* With(PlayerId driver) const {
         const u8* m = Mgr ? *Mgr : nullptr;
         if (!m || !g_world.in || serial_ != g_world.serial) return nullptr;
@@ -1192,6 +1398,7 @@ private:
     u32 serial_ = 0, loads_ = 0, token_ = static_cast<u32>(GetTickCount64() * 2654435761u ^ GetCurrentProcessId());
     u64 since_ = 0, seat_ms_ = 0, off_ms_ = 0, next_owner_ = 0, puppet_until_ = 0;
     double worst_off_ = 0;
+    u8* pulled_ = nullptr;                                   // the coffin board this player has on his line
     u8* puppet_ = nullptr;                                   // the vehicle the command "drive" moves
     float puppet_vel_[2]{};
     std::map<u64, Row> rows_;
@@ -1207,11 +1414,14 @@ private:
     std::unordered_map<u8*, u64> was_;                       // the row each vehicle of this world had
     std::unordered_map<u64, u64> by_cid_;                    // the same by number, which outlives the world
     std::unordered_map<u8*, u64> asked_, stray_;
+    std::unordered_set<u64> taken_down_;                     // guest: vehicles he took away while the line was down
+    std::unordered_set<u8*> second_;                         // made once too often, on their way out
     std::unordered_set<u8*> ridden_;                         // this player sat in them while the line was down
     std::unordered_map<u64, u64> asked_guest_;
+    std::unordered_map<u64, CareWire> guest_care_;           // host: how a guest's new vehicle was when he told of it
     std::map<u64, PlayerId> riders_;                         // who sits beside the driver of which row
     std::unordered_map<u64, u64> rider_away_;                // host: since when he or the driver is not there
-    u64 beside_ms_ = 0, alone_ms_ = 0;
+    u64 beside_ms_ = 0, alone_ms_ = 0, hits_ms_ = 0;
     const u8* under_ = nullptr;                              // the friend's vehicle he stood on in the last frame, and where it was
     Transform under_at_{};
     std::vector<std::pair<PlayerId, Bytes>> inbox_;
@@ -1220,6 +1430,14 @@ private:
 
 bool ride::Friends(const u8* v) { return g_on && Taken(v); }
 u8* VehicleOf(PlayerId driver) { return g_vehicles.With(driver); }
+bool garage::Here(const u8* v) { return g_vehicles.Here(v); }
+garage::Which garage::RowOf(u8* v) { return g_vehicles.RowOf(v); }
+Bytes garage::Describe(u8* v, u32& token) { return g_vehicles.Describe(v, token); }
+void garage::Build(PlayerId by, const Bytes& told) { g_vehicles.Build(by, told); }
+bool garage::Made(u32 token) { return g_vehicles.WasMade(token); }
+garage::Answer garage::PutAway(u64 key, u32 token, PlayerId by) { return g_vehicles.PutAway(key, token, by); }
+bool garage::Touched(u8* v) { return g_vehicles.Touched(v); }
+void garage::Drop(u8* v) { g_vehicles.Drop(v); }
 void shared_world::Led(const u8* v, const double* pos, const float* axes, const float* speed) {
     const u64 now = NowMs();
     Srw l(&g_lock, true);

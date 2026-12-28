@@ -44,21 +44,22 @@ inline bind::Fn<void(const Guid* territory)> StartArea{"enemies", "CatcherManage
 
 // The kinds that are shared. Whether one game leads an enemy and the others hold a driven copy, or every game thinks for itself and only
 // damage and death are shared, is decided by what the entity has, not by this list.
-inline constexpr u8 kTypes[] = {1, 5, 6, 29, 30, 33, 34, 35, 36, 37, 38, 43, 44, 49, 51, 53};
+inline constexpr u8 kTypes[] = {1, 5, 6, 29, 30, 33, 34, 35, 36, 37, 38, 43, 44, 49, 50, 51, 53};
 inline const char* TypeName(u8 t) {
     switch (t) {
         case 1: return "bandit"; case 5: return "catcher"; case 6: return "gazer"; case 29: return "animal"; case 30: return "higgs"; case 33: return "mech_soldier";
         case 34: return "deng"; case 35: return "dron"; case 36: return "mech_dog"; case 37: return "mech_bike"; case 38: return "mech_octopus";
-        case 43: return "hunter"; case 44: return "capsule_catcher"; case 49: return "neil"; case 51: return "ewmine"; case 53: return "red_samurai";
+        case 43: return "hunter"; case 44: return "capsule_catcher"; case 49: return "neil"; case 50: return "support_hunter"; case 51: return "ewmine"; case 53: return "red_samurai";
         default: return "?";
     }
 }
 // Bosses there is only ever one of: the kind itself is the name. What they were spawned from may differ from game to game.
 inline bool Unique(u8 t) { return t == 30 || t == 38 || t == 53; }
 
-// Bosses, and animals, think with the same kind of brain as the sneaking ones: it can be switched off as well.
+// Bosses, animals and helpers think with the same kind of brain as the sneaking ones: it can be switched off as well.
 inline bool Boss(u8 t) { return t == 5 || Unique(t); }
-inline bool Led(u8 t) { return Boss(t) || t == 29; }
+inline bool Helper(u8 t) { return t == 50; }   // called by a player, fights for him
+inline bool Led(u8 t) { return Boss(t) || Helper(t) || t == 29; }
 
 inline u64 Flags(const u8* e) { return At<u64>(e, 0x98); }
 inline bool Awake(const u8* e) { return (Flags(e) & (1ull << 28 | 1ull << 29 | 1ull << 31 | 1ull << 9)) == 1ull << 28; }
@@ -229,6 +230,19 @@ inline u8* CampBody(const u8* info) { return At<u8*>(info, 0x100); }
 inline i32& PhaseOf(u8* body) { return At<i32>(body, 0x110); }
 inline double* SeenAt(u8* body) { return &At<double>(body, 0x1A8); }   // where the player was last known to be
 inline constexpr i32 kAlert = 4;
+
+// How sure one of a camp is that somebody is there: 0 calm .. 4 alarmed. In his low component, which the camp's list of members holds
+// and where the game's own alarm writes it (0x141babda0).
+struct Alert { i32 level; float sure, rises; };
+inline Alert* AlertOf(u64 cid, u8* low) {
+    const u8* info = GetInfo(nullptr, &cid);
+    const u8* camp = info ? GetInfo(nullptr, &At<u64>(info, 0x120)) : nullptr;
+    u8* body = camp && At<u64>(camp, 8) == At<u64>(info, 0x120) ? CampBody(camp) : nullptr;
+    const int n = body ? At<i32>(body, 0xD0) : 0;
+    u8** v = n > 0 && n < 256 ? At<u8**>(body, 0xD8) : nullptr;
+    for (int i = 0; v && low && i < n; ++i) if (v[i] == low) return &At<Alert>(low, 0xF8);
+    return nullptr;
+}
 
 // Areas of the BTs' bosses.
 inline u8* ActiveArea() { return *Catchers ? At<u8*>(*Catchers, 0x20) : nullptr; }

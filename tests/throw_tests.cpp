@@ -23,7 +23,7 @@ int main() {
     const auto bad = [&](auto change) { Launch c = l; change(c); return !Sane(c); };
     const float nan = std::numeric_limits<float>::quiet_NaN();
     CHECK(!bad([](Launch&) {}));
-    CHECK(bad([](Launch& c) { c.projectile = 220; }) && bad([](Launch& c) { c.projectile = 213; }) && bad([](Launch& c) { c.projectile = 0; }));
+    CHECK(bad([](Launch& c) { c.projectile = 220; }) && bad([](Launch& c) { c.projectile = 0; }));
     CHECK(bad([&](Launch& c) { c.v[1] = nan; }) && bad([](Launch& c) { c.v[1] = 500; }) && bad([&](Launch& c) { c.rot[8] = nan; }) && bad([](Launch& c) { c.at[0] = 500; }) && !bad([](Launch& c) { c.at[0] = 150; }) && bad([](Launch& c) { c.factors[0] = -1; }));
     CHECK(bad([&](Launch& c) { c.b = nan; }) && bad([](Launch& c) { c.weapon = 0; }) && bad([](Launch& c) { c.from[0] = 1e9; }) && bad([&](Launch& c) { c.factors[2] = nan; }));
     Course c;
@@ -42,8 +42,29 @@ int main() {
     CHECK(std::hypot(v[0], v[1], v[2]) < 301);
     CHECK(Shared(241) && Shared(264) && !Shared(247) && !Shared(226) && Rod(241) && !Rod(192));
     CHECK(Steers(192) && !Steers(140) && Shared(192));
-    for (const int p : {213, 214, 219}) CHECK(!Shared(static_cast<u16>(p)));
-    for (const int p : {215, 216, 217, 218}) CHECK(Shared(static_cast<u16>(p)));
+    for (const int p : {219, 226, 251, 252, 322, 331}) CHECK(!Shared(static_cast<u16>(p)));
+    for (const int p : {213, 214, 215, 216, 217, 218, 328}) CHECK(Shared(static_cast<u16>(p)));
+    CHECK(bad([](Launch& c) { c.rests = 2; }));
+    {   // a grenade flies along x at 10 m/s and sticks to a wall at 5
+        Resting rest;
+        double p2[3] = {0, 0, 1};
+        int rested = 0;
+        for (int i = 0; i < 200; ++i) { p2[0] = std::min(5.0, i * 0.166); rested += rest.Step(i * 16.6, p2); }
+        CHECK(rested == 1);
+        Launch s = l;
+        rest.Into(s);
+        CHECK(Sane(s) && s.rests == 1 && std::fabs(s.from[0] - 5) < 0.03 && s.at[0] < -0.1f && s.at[0] > -1 && s.v[0] > 1 && std::fabs(s.v[2]) < 0.01f);
+        p2[0] = 5.05;                                     // pushed a little: nothing to tell
+        for (int i = 200; i < 300; ++i) rested += rest.Step(i * 16.6, p2);
+        CHECK(rested == 1);
+        p2[2] = 0;                                        // it fell down
+        for (int i = 300; i < 400; ++i) rested += rest.Step(i * 16.6, p2);
+        CHECK(rested == 2);
+        Resting laid;                                     // laid down where he stood
+        for (int i = 0; i < 100; ++i) laid.Step(i * 16.6, p2);
+        laid.Into(s);
+        CHECK(Sane(s) && s.at[2] > 0.05f && s.at[0] == 0);
+    }
     Rate r;
     int n = 0;
     for (int i = 0; i < 100; ++i) n += r.Take(1000);

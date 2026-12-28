@@ -17,7 +17,7 @@ constexpr u8 kCargoHead = 11;   // object 0: how many pieces there are, so that 
 enum Where : u8 { kGround, kPlayer, kCarrier, kGone, kParked, kAbsent };   // the last two only in a game's own view
 enum Reason : u8 { kNoReason, kVanished, kDelivered, kLeft };
 enum Flags : u8 { kGearCopy = 1 };       // a guest's own copy of the host's equipment: goes when he goes
-enum CarrierType : u8 { kGroundMenu = 15, kShelf = 16, kWarehouse = 17, kBackup = 18, kOtherAreaBandit = 26, kElevator = 28 };
+enum CarrierType : u8 { kCart = 4, kGroundMenu = 15, kShelf = 16, kWarehouse = 17, kBackup = 18, kOtherAreaBandit = 26, kElevator = 28 };
 
 #pragma pack(push, 1)
 struct State {
@@ -30,12 +30,14 @@ struct State {
     i16 rot[9]{};
     u16 order = 0;
     float cond[3]{};         // case, contents, amount
+    u8 open = 0;             // ground: how a floating carrier (cart) stands there, as CartPose
     PlayerId driver = kNobody;   // carrier: who drives it, while somebody does. `pos` is old then
     u8 ammo[30]{};           // a weapon's: kind, magazine and rest of up to six sorts, as the game saves them. A field of its own on the line, few pieces have it
     bool armed() const { for (const u8 a : ammo) if (a) return true; return false; }
 };
 constexpr std::size_t kPlainState = offsetof(State, ammo);
-struct Kind { u32 name = 0; u64 mission = 0, second = 0, host_id = 0, look[2]{}; };   // look: the colour of its case, for games that have no record of it
+enum CartPose : u8 { kUnfolded = 1, kTied = 2 };    // tied: its load is held by a strand and does not fall off
+struct Kind { u32 name = 0; u64 mission = 0, second = 0, host_id = 0, look[2]{}; u32 birth = 0; };   // look: the colour of its case, for games that have no record of it
 enum OpKind : u8 { kOpNew = 1, kOpSet = 2, kOpAnswer = 3 };     // kEvCargo: a guest's question, the host's answer
 struct Op { u8 op = 0; u32 seq = 0; u64 net = 0; u32 base = 0; State st; Kind kind; };
 struct Answer { u8 op = kOpAnswer; u32 seq = 0; u64 net = 0; u8 ok = 0; u32 rev = 0; };
@@ -49,7 +51,7 @@ inline u64 Hash(const void* p, std::size_t n, u64 h = 14695981039346656037ull) {
 inline bool PlaceDiffers(const State& a, const State& b, double tolerance) {
     if (a.where != b.where) return true;
     switch (a.where) {
-        case kGround: return a.area != b.area || Dist(a.pos, b.pos) > tolerance;
+        case kGround: return a.area != b.area || a.open != b.open || Dist(a.pos, b.pos) > tolerance;
         case kPlayer: return a.holder != b.holder || a.slot != b.slot;
         case kCarrier: return a.ctype != b.ctype || a.slot != b.slot || a.carrier != b.carrier;
         default: return false;
@@ -86,6 +88,13 @@ inline bool Moved(const State& was, const State& now, const double* at) {
 inline bool JustTaken(const State& want, const State& had, const State& now) {
     if (now.where != kPlayer || had.where != want.where) return false;
     return had.where == kGround ? !Moved(had, want, had.pos) : had.where == kCarrier && !PlaceDiffers(had, want, 0);
+}
+
+// What a guest's game made goes by a name with his player number in it. When he comes back under another number he knows it by this mark: whose
+// game (`salt`: random, one for each start), which of its worlds, which piece.
+inline u32 BirthMark(u64 salt, u32 load, u64 id) {
+    const u64 h = Hash(&id, sizeof id, Hash(&load, sizeof load, Hash(&salt, sizeof salt)));
+    return static_cast<u32>(h ^ h >> 32) | 1;
 }
 
 // While the line is down nobody hears of what a guest does. His word counts when he is back, unless the table moved the piece meanwhile.

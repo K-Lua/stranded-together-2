@@ -482,9 +482,10 @@ static void Narrow(double mbit, double save_mb, double buffer_ms, bool soft, u64
     w.net.lines[100].soft = soft;
     for (unsigned k = 1; k <= 300; ++k) { w.R(0).Create(MakeKey(kThing, k)); w.R(0).Set(MakeKey(kThing, k), 0, Rnd(w, 60)); }
     CHECK(w.Until(30000, [&] { return w.AllIn(); }));
-    std::vector<u64> state, message;    // how old every pose is at every moment, and a message when it came
+    std::vector<u64> state, waits, message;    // how old every pose is at every moment (for who waits for a save: `waits`), and a message when it came
     const auto phase = [&](u64 ms, const std::function<bool()>& done) {
         state.clear();
+        waits.clear();
         message.clear();
         const u64 up = w.net.up[100], t0 = w.net.now, lost = w.net.lines[100].dropped, sent = w.net.sent;
         for (Game& g : w.games) g.events.erase(std::remove_if(g.events.begin(), g.events.end(), [](const Event& e) { return e.id == 60; }), g.events.end());
@@ -502,12 +503,13 @@ static void Narrow(double mbit, double save_mb, double buffer_ms, bool soft, u64
                     if (o.owner == r.self() || o.at(0).size() < 8) return;
                     u64 v;
                     std::memcpy(&v, o.at(0).data(), 8);
-                    state.push_back(w.net.now - v);
+                    (done && i && r.self() <= takers ? waits : state).push_back(w.net.now - v);
                 });
             }
             for (int n = 0; n < 3; ++n) w.R(0).Set(MakeKey(kThing, w.net.rng() % 300 + 1), 1, Rnd(w, 60));
         });
         std::sort(state.begin(), state.end());
+        std::sort(waits.begin(), waits.end());
         std::sort(message.begin(), message.end());
         CHECK(!state.empty() && !message.empty());
         const auto at = [](const std::vector<u64>& v, double q) { return static_cast<unsigned long long>(v[static_cast<std::size_t>(static_cast<double>(v.size() - 1) * q)]); };
@@ -515,6 +517,9 @@ static void Narrow(double mbit, double save_mb, double buffer_ms, bool soft, u64
                     static_cast<double>(w.net.now - t0) / 1000, static_cast<double>(w.net.up[100] - up) / static_cast<double>(w.net.now - t0),
                     (unsigned long long)(w.net.lines[100].dropped - lost), (unsigned long long)(w.net.sent - sent), at(state, 0.5), at(state, 0.99), at(state, 1), at(message, 0.5), at(message, 1));
         CHECK(at(state, 0.99) < fresh && at(state, 1) < 3000 && at(message, 1) < 3000);
+        if (waits.empty()) return;
+        std::printf("    who waits for the save: poses %llu ms old, 99 %% below %llu, worst %llu\n", at(waits, 0.5), at(waits, 0.99), at(waits, 1));
+        CHECK(at(waits, 0.99) < fresh * 2 && at(waits, 1) < 3000);
     };
     phase(30000, {});
     const Bytes save(static_cast<std::size_t>(save_mb * 1e6), 7);
@@ -528,8 +533,8 @@ static void Narrow(double mbit, double save_mb, double buffer_ms, bool soft, u64
     for (unsigned i = 1; i < 8; ++i) CHECK_EQ(w.games[i].node->generation(), 1u);
 }
 static void TestNarrow() {
-    Narrow(2, 1, 250, false, 700, 100);
-    Narrow(5, 2.7, 250, false, 400, 100);
+    Narrow(2, 1, 250, false, 700, 60);
+    Narrow(5, 2.7, 250, false, 400, 60);
     // One guest comes back, the others play on: half of the line is his save's, not a fourteenth.
     Narrow(2, 2.7, 250, false, 700, 45, 1);
 }
@@ -820,6 +825,22 @@ static void TestKept() {
     CHECK(v.games[3].node->state() == Node::State::rejected);
     CHECK(v.Until(12000, [&] { return v.games[3].node->state() == Node::State::up; }));
     CHECK_EQ(v.games[3].node->self(), place);
+    // Nor is it lost for who knocks with the token of one who is in (a used copy of his folder): he is told that it is full, and gets the place.
+    World u(4, 43, 3);
+    u.games[3].node.reset();
+    u.give_place_ms = 30000;
+    u.step = 3;              // as in the game: who asks every 5000 ms does it a little later each time
+    u.Start(0);
+    u.Start(1, nullptr, "test-1", 77);
+    u.Start(2);
+    CHECK(u.Until(20000, [&] { return u.AllIn(); }));
+    const PlayerId his = u.games[1].node->self();
+    u.games[2].node.reset();
+    u.Start(3, nullptr, "test-1", 77);
+    u.Run(38000);
+    CHECK(u.games[3].node->state() == Node::State::rejected && u.games[3].node->reject_reason() == RejectReason::full);
+    CHECK(u.Until(12000, [&] { return u.games[3].node->state() == Node::State::up; }));
+    CHECK(u.games[1].node->self() == his && u.games[1].node->generation() == 1);
 }
 
 // The host's clock on a guest, whose own is hours off: from the first moment, while the line is down, and after it is back.

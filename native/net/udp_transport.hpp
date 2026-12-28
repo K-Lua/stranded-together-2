@@ -23,6 +23,7 @@ public:
     void Receive(const std::function<void(Addr, const u8*, std::size_t)>& sink) override;
     std::string Describe(Addr a) const override;
     std::string PathOf(Addr) const override { return "udp"; }
+    static void Cut(u64 ms);      // for tests: as if the cable were out for so long, for every socket of this process
 
 private:
     std::uintptr_t socket_ = ~static_cast<std::uintptr_t>(0);

@@ -209,6 +209,7 @@ private:
     Count own_, shared_;     // what became of our packets, for pace_ and for the line's
     u64 base_ms_ = 0;
     bool fill_empty_ = false;
+    unsigned turns_ = 0;     // while a save is on its way to him
     std::size_t queued_ = 0;
     bool failed_ = false, peer_closed_ = false;
     bool have_clock_ = false;

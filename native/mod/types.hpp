@@ -29,6 +29,21 @@ enum ObjType : u8 {
     kRoad = 43,
     kPickup = 44,
     kRider = 45,                // the vehicle's number: who sits beside its driver
+    kMade = 70,                 // the enemy's id: one a game made in the middle of play, and from what
+    kLost = 75,                 // an order's number: what an order for lost cargo was made of
+    kTrain = 60,                // made(player, 0): where the monorail's trains are, of who counts for his area
+    kStock = 61,                // a facility's number: the materials in store there
+    kShip = 62,                 // 0: where the ship may sail to
+    kDirt = 83,                 // made(player, 0): how much of him is wet, muddy, bloody and so on
+    kVitals = 87,               // made(player, 0): his health and stamina, and whether he lies unconscious
+    kLights = 90,               // made(player, 0): the lights that player has on
+    kPlaced = 91,               // made(player, its number): a grenade of his that lies and waits for a signal
+    kProp = 92,                 // made(player, n): something of his in the air that does not go off
+    kSigns = 93,                // made from its kind and place: a sign a player put up; 0: their sum
+    kBroken = 94,               // 0 to 127: broken things of the level, some in each row; 128: their sum; 129: the animals in the shelter
+    kLooks = 95,                // a structure's number: hologram, music and the like
+    kRules = 99,                // 0: how hard the host's game is
+    kGarage = 96,               // a vehicle in a garage; 0: the whole list is there, and of which world
 };
 constexpr unsigned kLookFields = 2;             // whoever registers fewer never has the host's table, and is sent it again and again
 enum EventId : u16 {
@@ -44,6 +59,14 @@ enum EventId : u16 {
     kEvThrow = 161,
     kEvGlow = 162,
     kEvShells = 163,
+    kEvVoice = 170, kEvMoves = 171,
+    kEvStock = 185,
+    kEvShip = 186,
+    kEvLike = 215,
+    kEvEffect = 210,            // blood, sparks and the like on a player's body
+    kEvScan = 220,              // f64[3]: a scan with the Odradek starts there
+    kEvShelter = 225, kEvBroken = 226, kEvLooks = 227, kEvSigns = 228,
+    kEvGarage = 229,
 };
 
 // Where a player is. Phase numbers: see kPhaseNames.

@@ -13,6 +13,7 @@ namespace st2::ride {
 struct Controls {
     float accel = 0, lean = 0, steer = 0, scale = 1, throttle = 0;
     std::uint16_t flags = 0;                   // brake, boost
+    bool dark = false;                         // he switched the headlights off
 };
 #pragma pack(push, 1)
 struct ControlsWire {
@@ -28,11 +29,11 @@ inline ControlsWire Pack(const Controls& c) {
     w.steer = part(c.steer);
     w.throttle = part(c.throttle);
     w.scale = static_cast<std::uint8_t>(std::lround(std::isfinite(c.scale) ? std::clamp(c.scale, 0.f, 5.f) * 50 : 50));
-    w.flags = static_cast<std::uint8_t>((c.flags & 0xFF ? 1 : 0) | (c.flags >> 8 ? 2 : 0));
+    w.flags = static_cast<std::uint8_t>((c.flags & 0xFF ? 1 : 0) | (c.flags >> 8 ? 2 : 0) | (c.dark ? 4 : 0));
     return w;
 }
 inline Controls Unpack(const ControlsWire& w) {
-    return {w.accel / 127.f, w.lean / 127.f, w.steer / 127.f, w.scale / 50.f, w.throttle / 127.f, static_cast<std::uint16_t>((w.flags & 1) | (w.flags & 2 ? 0x100 : 0))};
+    return {w.accel / 127.f, w.lean / 127.f, w.steer / 127.f, w.scale / 50.f, w.throttle / 127.f, static_cast<std::uint16_t>((w.flags & 1) | (w.flags & 2 ? 0x100 : 0)), (w.flags & 4) != 0};
 }
 // Worth a word: the others hear and see it.
 inline bool Differ(const ControlsWire& a, const ControlsWire& b) {

@@ -1,0 +1,20 @@
+[
+ {"name": "Impact_Play", "kind": "func", "va": "0x1403bea60", "proto": "ImpactInstance* (ImpactSystem*, ImpactDesc*)", "confidence": "proven", "note": "one material on another: print, particles, sound. Desc in docs/re/senses.md. The game then writes u16 +2 = 0x101 and u8 +0x241 = 1: gone when it is over"},
+ {"name": "Impact_Update", "kind": "func", "va": "0x1403cfe10", "proto": "void (ImpactInstance*, ImpactDesc*)", "confidence": "read", "note": "a lasting one (slide) at its new place, every frame"},
+ {"name": "Impact_End", "kind": "func", "va": "0x1403cf940", "proto": "void (ImpactInstance*, u8)", "confidence": "read", "note": "lets a lasting one fade out"},
+ {"name": "Impact_Place", "kind": "func", "va": "0x14025c4e0", "proto": "void (float4* pos, float4* normal, float4* dir, Entity* ground, i32 part, ImpactDesc*)", "confidence": "proven", "note": "writes the place of a desc, seen from the ground entity when there is one"},
+ {"name": "Impact_Ground", "kind": "func", "va": "0x141cbdad0", "proto": "void (void* unused, const f64 pos[3], MaterialTypeResource** inout, NpcImpact*, Resource* override)", "confidence": "proven", "note": "what the ground is at this moment there: water, tar and snow in place of the soil"},
+ {"name": "ImpactSystemPtr", "kind": "global", "va": "0x14623dfc0", "proto": "ImpactSystem*", "confidence": "proven", "note": ""},
+ {"name": "String_Make", "kind": "func", "va": "0x1400a4100", "proto": "void (String*, const char*, i32)", "confidence": "read", "note": "the String must be the empty one before"},
+ {"name": "EmptyString", "kind": "global", "va": "0x143b34ca0", "proto": "char", "confidence": "read", "note": "text of the empty String"},
+ {"name": "Value_Box", "kind": "func", "va": "0x142076b30", "proto": "bool (u64* out, const void* value_and_type[2])", "confidence": "read", "note": "a value of a simple type in 8 bytes: kind, value"},
+ {"name": "Type_int", "kind": "rtti", "va": "0x143b506e0", "proto": "", "confidence": "read", "note": ""},
+ {"name": "MeshPaint_Ready", "kind": "func", "va": "0x140123960", "proto": "bool (DynamicMeshPaintComponent*)", "confidence": "proven", "note": "makes its textures when they are not there yet"},
+ {"name": "MeshPaint_Fill", "kind": "func", "va": "0x1401224f0", "proto": "void (DynamicMeshPaintComponent*, const Brush*)", "confidence": "proven", "note": "the whole model"},
+ {"name": "Player_DirtRate", "kind": "func", "va": "0x140eb2fb0", "proto": "float (u8 kind)", "confidence": "proven", "note": "how much of the local Sam is covered by this kind, 0 to 1; -1: no Sam"},
+ {"name": "RTTI_DynamicMeshPaintComponent", "kind": "rtti", "va": "0x1441c4e40", "proto": "", "confidence": "proven", "note": ""},
+ {"name": "RTTI_EffectComponent", "kind": "rtti", "va": "0x144201860", "proto": "", "confidence": "proven", "note": "particles, sound and light on an entity; its resource +0x30, +0x50 set when it ends. Blood, sparks and the like come and go on Sam as these: made from the resource like any component"},
+ {"name": "Effect_Place", "kind": "func", "va": "0x140304360", "proto": "void (EffectComponent*, const float4x4*, bool late)", "confidence": "read", "note": "where it is, seen from its entity: +0x70, columns, the place last. The player's hits are made from the resource and then put there (0x140e18c70)"},
+ {"name": "Face_Blink", "kind": "func", "va": "0x14036ad60", "proto": "void (FacialRigModelComponentRep*, FacialRigModelComponent*, float dt)", "confidence": "read", "note": "adds the automatic blink to the face's channels (rep+0x30 -> state, +0x118 begin and +0x120 end of float[173]), after the animation wrote them and before the joints are made; in jobs. It blinks when u8 state+0x205 is set"},
+ {"name": "RTTI_FacialRigModelComponent", "kind": "rtti", "va": "0x14420a1f0", "proto": "", "confidence": "read", "note": "on the child entity that is a character's face. Its state begins at +0x60: u8 +0x25c the eyes wander, u8 +0x265 it blinks by itself"}
+]

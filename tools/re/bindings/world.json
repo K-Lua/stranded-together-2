@@ -320,6 +320,14 @@
   "note": "1 timefall, 2/3 disaster, 5 wildfire"
  },
  {
+  "name": "ConstructionObject_LevelByMaterials",
+  "kind": "func",
+  "va": "0x14128dbd0",
+  "proto": "int(DSConstructionObject*)",
+  "confidence": "likely",
+  "note": "the level its materials are enough for; changes nothing"
+ },
+ {
   "name": "ConstructionObject_AddOwnMaterials",
   "kind": "func",
   "va": "0x14128d010",
@@ -680,12 +688,20 @@
   "note": ""
  },
  {
+  "name": "VehicleLamps_Update",
+  "kind": "func",
+  "va": "0x141f219e0",
+  "proto": "void(lamps* = VehicleEntity + 0xcf0, float dt)",
+  "confidence": "proven",
+  "note": "the headlights shine (+0x58 = 1) while the engine runs (vehicle +0x4e4 = 2), it has power (+0x9b4 = 0) and they are wanted: +0xa8 bit 6, or always when nobody is named as driver. +0xac 0: +0xa0 says how bright instead"
+ },
+ {
   "name": "Vehicle_ApplyDamage",
   "kind": "func",
   "va": "0x141f24770",
-  "proto": "(...)",
+  "proto": "u64(life* = VehicleEntity + 0x8b0, DamageInfo*, VehicleEntity*, VehicleEntity*)",
   "confidence": "proven",
-  "note": ""
+  "note": "all damage by a hit goes through here (3 callers); takes it from +0x910. At 0 or less the next update makes the state +0x4e4 5, and nothing leads out of that"
  },
  {
   "name": "Vehicle_MsgDamage",
@@ -1582,5 +1598,341 @@
   "proto": "void(u32 fromConstructionId, u32 toConstructionId, u8 wait, u8 hotspring)",
   "confidence": "likely",
   "note": "Script node DSFastTravel: queues mission state 9 (DSFastTravelState). `from` has to exist. docs/re/world.md 12"
+ },
+ {
+  "name": "Train_Move",
+  "kind": "func",
+  "va": "0x141e65ac0",
+  "proto": "void(DSMonorailMainComponent*, float dt)",
+  "confidence": "likely",
+  "note": "moves one train of the monorail along its line, waits at stops, starts again at the end. +0xa0 distance, +0xa8 length, +0x100 backwards, +0x108/+0x110 stops' distances, +0x118 stops, +0x128 next stop, +0x12c/+0x130 first and last, +0x15e stands for good, +0x1ac speed, +0x258 seconds at a stop, +0x330 line"
+ },
+ {
+  "name": "Train_Place",
+  "kind": "func",
+  "va": "0x141e66cc0",
+  "proto": "void(DSMonorailMainComponent*, float distance)",
+  "confidence": "likely",
+  "note": "what the end of a line does: puts the train there at once, speed 0"
+ },
+ {
+  "name": "Train_Route",
+  "kind": "func",
+  "va": "0x141e66e90",
+  "proto": "u64(DSMonorailMainComponent*)",
+  "confidence": "likely",
+  "note": "after Train_Place and a new +0x128: works out the first and the last stop again"
+ },
+ {
+  "name": "Stock_Find",
+  "kind": "func",
+  "va": "0x140b630c0",
+  "proto": "Record*(DSRawMaterialSystem*, u32 constructionId)",
+  "confidence": "likely",
+  "note": "the materials a facility (list +0x28/+0x30) or a player built postbox or the like (+0x38/+0x40, made when first asked for) has in store; stride 0x70: u64[6] amounts, u64[6] orders done at the last refill, +0x60 id (built ones), +0x64 i16 settings, +0x66 level, +0x68 type"
+ },
+ {
+  "name": "Stock_Read",
+  "kind": "func",
+  "va": "0x140b5f890",
+  "proto": "void(Record*, u64 out[6])",
+  "confidence": "likely",
+  "note": "of a mine it reads its object; far from it what comes out is not set"
+ },
+ {
+  "name": "Stock_Add",
+  "kind": "func",
+  "va": "0x140b5fe80",
+  "proto": "void(Record*, const u64[6])",
+  "confidence": "likely",
+  "note": "within the caps. Handing in, recycling, a level up"
+ },
+ {
+  "name": "Stock_Take",
+  "kind": "func",
+  "va": "0x140b5fcb0",
+  "proto": "void(Record*, const u64[6])",
+  "confidence": "likely",
+  "note": "not below 0. Fabricating, building, the ship"
+ },
+ {
+  "name": "Stock_LevelUp",
+  "kind": "func",
+  "va": "0x140b62f70",
+  "proto": "void(unused, u32 constructionId, u8 level)",
+  "confidence": "likely",
+  "note": "the gift of each new level, through Stock_Add; every game does it by itself"
+ },
+ {
+  "name": "Stock_ConsumeUndo",
+  "kind": "func",
+  "va": "0x140b60a10",
+  "proto": "void(DSRawMaterialConsumeCommand*)",
+  "confidence": "likely",
+  "note": "puts the whole record back as it was: +0x80 record, +0x88 copy"
+ },
+ {
+  "name": "Stock_ConsumeDo",
+  "kind": "func",
+  "va": "0x140b60880",
+  "proto": "void(DSRawMaterialConsumeCommand*)",
+  "confidence": "likely",
+  "note": "copies the record and takes +0x20"
+ },
+ {
+  "name": "Stock_SupplyDo",
+  "kind": "func",
+  "va": "0x140b60f70",
+  "proto": "void(DSRawMaterialSupplyCommand*)",
+  "confidence": "likely",
+  "note": "+0x50 record, +0x58 copy, adds +0x20"
+ },
+ {
+  "name": "Stock_SupplyUndo",
+  "kind": "func",
+  "va": "0x140b60fc0",
+  "proto": "void(DSRawMaterialSupplyCommand*)",
+  "confidence": "likely",
+  "note": ""
+ },
+ {
+  "name": "Crystals_Count",
+  "kind": "func",
+  "va": "0x140e9d6a0",
+  "proto": "int(player*)",
+  "confidence": "proven",
+  "note": "player = Sam's entity +0x56D0. His crystals are the entry of kind 3 in the list at +0x1a34 (127 entries of 0x60, kind at +0x66), part of the save"
+ },
+ {
+  "name": "Crystals_Add",
+  "kind": "func",
+  "va": "0x140e9d6f0",
+  "proto": "int(player*, int n, bool shown)",
+  "confidence": "proven",
+  "note": "n may be negative; never below 0 nor above what he can carry. Returns the new count"
+ },
+ {
+  "name": "MagellanManagerPtr",
+  "kind": "global",
+  "va": "0x14623e5c0",
+  "proto": "DSMagellanManager*",
+  "confidence": "likely",
+  "note": "+0x10 resource: [+0x30] anchors +0x20 count, +0x28 array; +0xc8 where he wants to go"
+ },
+ {
+  "name": "Ship_Anchor",
+  "kind": "func",
+  "va": "0x140bbdf30",
+  "proto": "Anchor*()",
+  "confidence": "likely",
+  "note": "the one the shared fact names: +0x10 GUID, +0x40 enum value, +0x48 u16 area, +0x50 place, +0xd8 may be sailed to"
+ },
+ {
+  "name": "Ship_Move",
+  "kind": "func",
+  "va": "0x140bbd800",
+  "proto": "void(DSMagellanManager*, u8* enumValue)",
+  "confidence": "likely",
+  "note": "fact, relocation of construction 300, the respawn point"
+ },
+ {
+  "name": "Ship_Sail",
+  "kind": "func",
+  "va": "0x140bbd560",
+  "proto": "void(DSMagellanManager*, u8 quiet)",
+  "confidence": "likely",
+  "note": "to +0xc8: Ship_Move, or for who is aboard a fast travel that ends in it"
+ },
+ {
+  "name": "Ship_Aboard",
+  "kind": "func",
+  "va": "0x140bbe210",
+  "proto": "bool()",
+  "confidence": "likely",
+  "note": "this player is in the ship's private room"
+ },
+ {
+  "name": "Construction_Info",
+  "kind": "func",
+  "va": "0x141269580",
+  "proto": "u8*(unused, u32 constructionId)",
+  "confidence": "likely",
+  "note": "+8 content id, +0x160 id, +0x168 type, +0x1e0 level"
+ },
+ {
+  "name": "MineComponentRtti",
+  "kind": "global",
+  "va": "0x144389980",
+  "proto": "RTTI",
+  "confidence": "likely",
+  "note": "the component of a mine that keeps what it dug: +0x50 its structure, there +0x200 the amounts"
+ },
+ {
+  "name": "ParkingManagerPtr",
+  "kind": "global",
+  "va": "0x14623e628",
+  "proto": "DSParkingManager*",
+  "confidence": "proven",
+  "note": "lock; +8 0x1000 records of 0x50, +0x50008/+0x50010 the used ones by content id, +0x50018/+0x50020 the free ones, +0x50030 record of the vehicle left at the private room"
+ },
+ {
+  "name": "ParkingMenuPtr",
+  "kind": "global",
+  "va": "0x14623e620",
+  "proto": "ParkingMenuInfo*",
+  "confidence": "proven",
+  "note": "+8 content id of the garage whose menu is open, -1 none; +0x10 elevator, +0x18 facility"
+ },
+ {
+  "name": "Parking_Purge",
+  "kind": "func",
+  "va": "0x140c1d9d0",
+  "proto": "void(DSParkingManager*)",
+  "confidence": "proven",
+  "note": "frees every record in state 2 or 6: the menu ends, those vehicles stand in the world"
+ },
+ {
+  "name": "Parking_Free",
+  "kind": "func",
+  "va": "0x140c1e700",
+  "proto": "void(unused, record*)",
+  "confidence": "proven",
+  "note": "takes the lock itself: recycled, or put into the world by the monorail"
+ },
+ {
+  "name": "Parking_Reset",
+  "kind": "func",
+  "va": "0x140c1e9c0",
+  "proto": "void()",
+  "confidence": "proven",
+  "note": "all records free: a load begins"
+ },
+ {
+  "name": "Parking_Begin",
+  "kind": "func",
+  "va": "0x140c20d00",
+  "proto": "void(unused, Entity* elevator, Entity* facility)",
+  "confidence": "proven",
+  "note": "the menu opens: records in state 2 and 6 for the vehicles that stand there"
+ },
+ {
+  "name": "Parking_End",
+  "kind": "func",
+  "va": "0x140c209a0",
+  "proto": "void(ParkingMenuInfo*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Parking_Allocate",
+  "kind": "func",
+  "va": "0x140c1eca0",
+  "proto": "record*(DSParkingManager*, const u64* cid)",
+  "confidence": "proven",
+  "note": "caller holds the lock; needs a free one"
+ },
+ {
+  "name": "Parking_CopyDesc",
+  "kind": "func",
+  "va": "0x140c05d40",
+  "proto": "u16*(desc* to, const desc* from)",
+  "confidence": "proven",
+  "note": "kind, origin, colour, parts, name, user"
+ },
+ {
+  "name": "Likes_Set",
+  "kind": "func",
+  "va": "0x141f3ae60",
+  "proto": "void(void** slot, i32 n)",
+  "confidence": "proven",
+  "note": "record +0x48"
+ },
+ {
+  "name": "Parking_StoreCommand",
+  "kind": "func",
+  "va": "0x140c198a0",
+  "proto": "u8*(u8* mem /*0x78*/, record*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Parking_LeaveCommand",
+  "kind": "func",
+  "va": "0x140c19bc0",
+  "proto": "u8*(u8* mem /*0x78*/, record*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Parking_RemoveCommand",
+  "kind": "func",
+  "va": "0x140c1a380",
+  "proto": "u8*(u8* mem /*0x30*/, record*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "Parking_EntityCommand",
+  "kind": "func",
+  "va": "0x140c1a430",
+  "proto": "u8*(u8* mem /*0x80*/, record*)",
+  "confidence": "proven",
+  "note": "brings or hides the vehicle after the others changed the record"
+ },
+ {
+  "name": "Parking_TransitVftable",
+  "kind": "global",
+  "va": "0x14320f968",
+  "proto": "vftable",
+  "confidence": "proven",
+  "note": "DSParkingMenuCommandTransitByMonorail: a store command with the place to go to at +0x78"
+ },
+ {
+  "name": "MenuCommands_Push",
+  "kind": "func",
+  "va": "0x140399830",
+  "proto": "u64(unused, u8* command, i32 later)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "MenuCommands_Commit",
+  "kind": "func",
+  "va": "0x140399e90",
+  "proto": "void()",
+  "confidence": "proven",
+  "note": "what was done stays"
+ },
+ {
+  "name": "MenuCommands_Idle",
+  "kind": "func",
+  "va": "0x140399a10",
+  "proto": "u8(DSGameMenuCommandManager*)",
+  "confidence": "proven",
+  "note": ""
+ },
+ {
+  "name": "MenuCommandManagerPtr",
+  "kind": "global",
+  "va": "0x14623df98",
+  "proto": "DSGameMenuCommandManager*",
+  "confidence": "proven",
+  "note": "+0x38 facility, +0x48 elevator of the commands under way"
+ },
+ {
+  "name": "ElevatorRtti",
+  "kind": "global",
+  "va": "0x1443357d0",
+  "proto": "RTTI",
+  "confidence": "proven",
+  "note": "DSElevatorUsabilityComponent"
+ },
+ {
+  "name": "VehicleReallocationRtti",
+  "kind": "global",
+  "va": "0x144337b60",
+  "proto": "RTTI",
+  "confidence": "proven",
+  "note": "DSVehicleReallocationComponent: a facility with a garage has one"
  }
 ]

@@ -60,6 +60,7 @@ std::string Failure();                 // why this side cannot begin at all; emp
 // The player accepted an invitation in Steam while this game runs; `connect` is what Steam hands over. A guest who is in no session joins
 // that host at once. Anybody else has to quit his game first. Any thread.
 void Accept(const std::string& connect);
+void AcceptBySteam(const std::string& connect);    // for tests: the same, by way of the callback Steam would call
 bool TakeAccepted();                   // guest, once: he wants into this session
 u32 Declined();                        // how many invitations could not be followed so far
 

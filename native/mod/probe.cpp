@@ -114,7 +114,7 @@ std::string Run(const std::vector<std::string>& a) {
     if (c == "trace") {
         const u64 max = a.size() > 2 ? Number(a[2]) : 20;
         auto& t = g_traces[at];
-        if (t) { t->max = t->count + max; return Feature::Ok(); }
+        if (t) { t->max = t->count + max; MH_EnableHook(t->target); return Feature::Ok(); }   // `untrace` took the hook out
         t = std::make_unique<Trace>();
         t->va = at - reinterpret_cast<u64>(bind::Base()) + 0x140000000;
         t->target = reinterpret_cast<u8*>(at);

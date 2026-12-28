@@ -470,5 +470,29 @@
   "proto": "RTTI*",
   "confidence": "proven",
   "note": "Fades what the camera is close to. +0x50 the component of the parent entity, whose alpha it takes; +0x78 the alpha"
+ },
+ {
+  "name": "RTTI_AttachedLightsComponent",
+  "kind": "rtti",
+  "va": "0x144297b80",
+  "proto": "RTTI*",
+  "confidence": "read",
+  "note": "Every light worn. +0x30 resource, +0x50 i32 1 = enabled, +0x54 u8 the switch, +0x55 u8 own colour, +0x60 f32[4] that colour with the brightness in it. Read by its rep in every update (0x1407d9cc0, 0x1407dacc0)"
+ },
+ {
+  "name": "RTTI_AttachedLightsComponentResource",
+  "kind": "rtti",
+  "va": "0x144296e70",
+  "proto": "RTTI*",
+  "confidence": "read",
+  "note": "+0x20 the lights and the joints they hang on. A joint the entity does not have: that light stays where the entity is"
+ },
+ {
+  "name": "SurveySystemPtr",
+  "kind": "global",
+  "va": "0x14623e9f0",
+  "proto": "DSOdradekSurvey*",
+  "confidence": "read",
+  "note": "of the own scan: +0x28 it goes on, +0x38 f64[3] + f32[9] where it started, +0x80 its direction, +0xa4 i32 how many there were. Written by 0x140de5b40, the start of a scan"
  }
 ]

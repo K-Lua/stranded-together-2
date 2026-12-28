@@ -70,7 +70,7 @@ std::string GameBuild() {
 Addr AddressOf(const JoinCode& c) { return g_steam ? c.steam_id() : c.steam_id() ? 0 : UdpTransport::Parse(c.address); }
 // An invitation that was accepted meanwhile. True: `code` leads to a host this game can reach.
 bool Asked(JoinCode& code) {
-    std::string s = g_steam ? g_steam->TakeJoinRequest() : "";
+    std::string s = SteamTransport::TakeJoinRequest();
     { std::lock_guard l(g_mutex); if (s.empty()) s.swap(g_accepted); }
     if (s.empty()) return false;
     if (ParseConnectString(s, code) && AddressOf(code)) return true;
@@ -155,10 +155,13 @@ void Loop() {
         for (auto& [type, info] : g_types) g_node->replica().Register(type, info);
         for (u16 id : g_host_only) g_node->HostOnly(id);
     }
+    bool listens = false;
+    u64 listen_ms = 0;
     for (u64 last = NowMs(); g_run && !(Quitting && *Quitting);) {
         const u64 now = NowMs(), gap = now - std::exchange(last, now);
         if (gap >= 50) ++g_stalls[gap >= 250 ? 2 : gap >= 100 ? 1 : 0];
         g_node->Tick(Clock());
+        if (!listens && now >= listen_ms) { listens = SteamTransport::Listen(); listen_ms = now + 1000; }     // a session over the local network as well
         Follow(c);
         switch (g_node->state()) {
             case Node::State::up: g_state = 3; break;
@@ -278,6 +281,7 @@ bool HostClosed() { Node* n = Live(); if (!n) return false; auto l = n->lock(); 
 std::string Failure() { std::lock_guard l(g_mutex); return g_state == 5 ? g_reason : ""; }
 
 void Accept(const std::string& connect) { std::lock_guard l(g_mutex); g_accepted = connect; }
+void AcceptBySteam(const std::string& connect) { SteamTransport::PlayJoinRequest(connect); }
 bool TakeAccepted() { return g_wants_in.exchange(false); }
 u32 Declined() { return g_declined; }
 const std::string& GameVersion() {

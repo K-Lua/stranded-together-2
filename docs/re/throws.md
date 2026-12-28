@@ -27,9 +27,23 @@ Those that lie and wait for a signal (weapons 62, 63, 65, 86, 93 to 95): the gam
 would end the player's own. It gets there by `0x141F9A950(weapon, throwable)` only, which the mod does not let through for a copy. The copy then lies until its owner's game tells the bang, however long
 that takes, or until he is gone. Without that function found they are not shared.
 
+**What lies there is a state as well** (object type `kPlaced`): once such a grenade has come to rest, its owner's game keeps an object with the place and the last bit of its way. Who joins later, comes
+from far away, or had a dark screen makes it anew from that: it flies those 30 cm again and sticks to the same wall. The object goes with the signal, or with its owner. Nothing is forgotten in a moment of
+darkness or while the line is down, only when the host loads another world. LIVE with one game and a phantom: three were laid down, again after 700 m away and back, and gone with the signal (the game takes the own ones away when their thrower goes that far). A cut line was not tried.
+
 Not shared: what carries cargo, calls a BT (219 to 226) or belongs to the story.
 
-Shared as well: thrown rods (232 to 246, a bandit's electric spear is 241) and the rockets of the bandits' vehicle (264, weapon 165; the thrower is the vehicle).
+## What flies and does not go off (`native/mod/features/props.cpp`)
+
+The Dollman (projectile 331, `DSDollmanMover`), the blood boomerangs (251, 252, `DSBoomerangMover`), the disc (332) and the electric pile (321, made by `0x141FFA2C0`) want the weapon
+they come from, so they are not made again. Their owner tells where they are (object type `kProp`), the others lead a passive copy along that way. The same for what the sticky gun shoots
+(`DSStickyGunBulletEntity`, made in `0x141FF7E60`) and the bola (`DSBolaGunRopeEntity`, `0x142007520`): both are children of their gun until they are shot, and are told of from 2.2 m on. Never seen, so that part is off unless `shot = true` is set under `[props]`.
+LIVE with one game and a phantom, thrown by a command: the Dollman, both boomerangs and the pile fly at the double as well. The disc flies there too, up to 1.1 m off its way. Not told: the catapult's shell (322) and projectile 254.
+Thrown by the command without the weapon they come from, 322 ends the game at `0x141FD116A` and 254 in `0x141FF17D0` (what it breaks into is not loaded), so the command refuses them.
+
+Without an entity in flight, and not told: the thrown cover (253, `DSDeployCoverBehavior`), coating spray (228, 229), water gun (311 to 313).
+
+Shared as well: grenades that pull (213, 214: each game pulls who is its own to move), the firework (328), thrown rods (232 to 246, a bandit's electric spear is 241) and the rockets of the bandits' vehicle (264, weapon 165; the thrower is the vehicle).
 
 A thrower that is null crashes the making: a rocket can split when its thrower is gone. And who asks for one does not always take a null back: the rods' own `0x142026050` crashes (**live**), those that
 split something do not.

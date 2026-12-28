@@ -14,9 +14,12 @@
 #include <deque>
 
 #include "../hook.hpp"
+#include "../transfer.hpp"
 #include "enemies.hpp"
 #include "players.hpp"
 #include "players_bodies.hpp"
+#include "prop_rules.hpp"
+#include "props.hpp"
 #include "throw_rules.hpp"
 #include "world_common.hpp"
 
@@ -26,6 +29,7 @@ using namespace shared_world;
 using throws::Course;
 using throws::End;
 using throws::Launch;
+using throws::Shared;
 
 bind::Fn<u8*(u8* params)> Create{"throws", "Throwable_Create"};
 bind::Fn<u8*(u8* params)> CreateMissile{"throws", "Missile_Create"};
@@ -206,6 +210,10 @@ public:
             const u8* p = r.Take(n);
             if (p) Heard(from, p, n);
         });
+        TypeInfo t;
+        t.players_create = t.dies_with_owner = true;
+        t.interval_ms = 200;
+        session::Define(kPlaced, "placed grenades", t);
     }
     void Setup() override {
         on_ = g_set.on("throws.on", true);
@@ -216,8 +224,6 @@ public:
         if (!plays_) { state = FeatureState::failed; Note("a hook is missing: the others' grenades and rockets are not seen"); return; }
         if (!hook::Install(Place, &OnPlace, &o_place)) { state = FeatureState::degraded; Note("the others' grenades that wait for a signal are not seen"); }
     }
-    void SessionStart() override { Forget(); }
-
     void Before(float) override {
         g_beat = NowMs();
         g_thread = GetCurrentThreadId();
@@ -225,16 +231,19 @@ public:
         g_sam = g_world.in ? g_world.entity : nullptr;
         for (auto& b : g_bodies) b = nullptr;
         if (g_world.in) { std::size_t n = 0; for (const players::Drawn& d : players::Bodies()) if (n < g_bodies.size()) g_bodies[n++] = d.entity; }
-        g_on = on_ && acting;
+        g_on = on_ && plays_ && g_world.in;                // alone too: who comes later is to see what lies there
+        // Only another world is a reason to forget. In a moment of darkness and while the line is down everything flies on and lies on.
+        if (const u64 w = transfer::World(); w && w != of_world_) { if (of_world_) Forget(); of_world_ = w; }
         // What is gone goes off the list of the harmless ones. What still flies or smokes stays on it, also when the session ends.
         if (g_world.in) {
             Srw l(&g_lock, true);
             std::erase_if(g_made, [](const Made& m) { return FindEntity(nullptr, &m.id) != m.e; });
         }
-        if (!acting || world_ != g_world.serial) { world_ = g_world.serial; Forget(); if (!acting) return; }
-        if (!plays_) return;
+        if (!session::Up() && !echo_) due_.clear();
+        if (!plays_ || !g_world.in) return;
         const double now = Clock();
         Tidy(now);
+        if (!acting) return;
         int room = 4;
         for (auto i = due_.begin(); i != due_.end();) {
             const double since = now - i->ms - Late(*i);
@@ -245,8 +254,9 @@ public:
             i = due_.erase(i);
             if (d.end) Finish(d);
             else if (since > throws::kStale || since < 0) ++counters["too_late"];
-            else { --room; Play(d, now); }
+            else { --room; Play(d); }
         }
+        Lie();
         counters["dropped_damage"] = g_harmless;
         counters["dropped_blasts"] = g_blasts;
         counters["emptied_clouds"] = g_clouds;
@@ -260,16 +270,19 @@ public:
         { std::lock_guard l(g_mutex); seen.swap(g_seen); ended.swap(g_ended); }
         if (!g_on) return;
         const double now = Clock();
+        const bool acting = Acting() || echo_;
         for (Seen& s : seen) {
             Launch& l = s.l;
+            if (!s.own && !acting) continue;
             last_ = Show(l);
+            if (s.own && props::Flies(l.projectile)) { props::Thrown(s.id); continue; }
             if (!s.own && !(l.enemy = enemies::Mine(s.cid)) && !(l.enemy = enemies::Lately(s.cid))) { ++counters["not_ours"]; other_ = Json().Raw("cid", Hex(s.cid)).Str("known", enemies::Why(s.cid)).Bool("game_thread", s.game_thread).Raw("launch", last_).Object(); continue; }
             l.ms = now;
             l.area = g_world.area;
             l.seq = ++seq_;
             if (!Sane(l)) { ++counters["not_shared"]; other_ = Json().Str("known", "not shared").Raw("launch", last_).Object(); continue; }
             if (sent_.size() >= 64 || !rate_.Take(now)) { ++counters["too_many"]; continue; }
-            sent_.push_back({s.id, l.seq, !l.enemy, throws::Steers(l.projectile)});
+            sent_.push_back({s.id, l.seq, !l.enemy, throws::Steers(l.projectile), !l.enemy && Waits(l), l, {}, false});
             Tell(throws::Write(l), !l.enemy);
             ++counters["launched"];
         }
@@ -283,6 +296,18 @@ public:
             Ends(s, End{}, now);
             return true;
         });
+        for (Sent& s : sent_) {
+            if (!s.waits) continue;
+            const u8* e = FindEntity(nullptr, &s.id);
+            if (e && s.rest.Step(static_cast<double>(NowMs()), &At<double>(e, 0xE8))) { s.rest.Into(s.l); s.told = false; ++counters["rests"]; }
+            if (!s.l.rests || !Acting()) continue;
+            const ObjKey key = PlacedKey(s.seq);
+            const bool there = session::Mine(key);         // it goes when the line was down for long
+            if (s.told && there) continue;
+            if (!there) session::Create(key);
+            s.l.area = g_world.area;
+            s.told = session::Set(key, 0, throws::Write(s.l));
+        }
         if (now - told_ < 100 && now >= told_) return;
         told_ = now;
         for (const bool own : {true, false}) {
@@ -303,12 +328,17 @@ public:
         }
     }
 
-    // state | echo 0|1: the test body of `players echo` throws what this player throws | make <weapon> <ammo> [<m/s>]: it throws that
+    // state | echo 0|1: the test body of `players echo` throws what this player throws | make <weapon> <ammo> [<m/s>]: it throws that | own ...: this player does | bang: the signal for his that lie and wait
     std::string Command(const std::vector<std::string>& a) override {
         const std::string c = a.empty() ? "state" : a[0];
         if (c == "echo" && a.size() == 2) { echo_ = a[1] != "0"; return Ok(); }
         if (!g_world.in) return Fail("no world");
-        if (c == "make" && a.size() >= 3) {
+        if (c == "bang") {
+            i64 n = 0;
+            for (const Sent& s : std::vector<Sent>(sent_)) if (u8* e = s.waits ? FindEntity(nullptr, &s.id) : nullptr) { Explode(e); ++n; }
+            return Ok(Json().Int("banged", n).Fields());
+        }
+        if ((c == "make" || c == "own") && a.size() >= 3) {
             Launch l;
             l.weapon = static_cast<u16>(std::atoi(a[1].c_str()));
             l.ammo = static_cast<u16>(std::atoi(a[2].c_str()));
@@ -323,21 +353,38 @@ public:
             std::memcpy(l.rot, m, sizeof l.rot);
             const float v = a.size() > 3 ? static_cast<float>(std::atof(a[3].c_str())) : 12.f;
             for (int i = 0; i < 3; ++i) { l.at[i] = m[3 + i] + (i == 2 ? 1.6f : 0.f); l.v[i] = m[3 + i] * v + (i == 2 ? 3.f : 0.f); }
+            if (c == "own") {
+                const u8* what = ProjectileById(nullptr, l.projectile) ? ResourceOf(ProjectileById(nullptr, l.projectile)) : nullptr;
+                alignas(16) u8 p[kParams + 12];
+                if ((!Shared(l.projectile) && !props::Flies(l.projectile)) || !WeaponById(nullptr, l.weapon) || !IsA(const_cast<u8*>(what), TThrowable) || !Describe(p, l, g_world.entity)) return Fail("not here");
+                return CreateMissile(p) ? Ok(Json().Raw("launch", Show(l)).Fields()) : Fail("not made");
+            }
             const Bytes b = throws::Write(l);
             Heard(players::kEcho, b.data(), b.size());
             return Ok(Json().Raw("launch", Show(l)).Fields());
         }
-        if (c != "state") return Fail("state | echo 0|1 | make <weapon> <ammo> [<m/s>]");
+        if (c != "state") return Fail("state | echo 0|1 | make <weapon> <ammo> [<m/s>] | own <weapon> <ammo> [<m/s>] | bang");
         Json j;
-        j.Bool("plays", plays_).Int("waiting", static_cast<i64>(due_.size())).Int("sent", static_cast<i64>(sent_.size())).Int("copies", static_cast<i64>(copies_.size()));
+        j.Bool("plays", plays_).Int("placed", std::count_if(sent_.begin(), sent_.end(), [](const Sent& s) { return s.l.rests != 0; })).Int("placed_known", static_cast<i64>(session::Count(kPlaced)))
+            .Int("lying", std::count_if(copies_.begin(), copies_.end(), [](const Copy& k) { return k.waits; })).Int("waiting", static_cast<i64>(due_.size())).Int("sent", static_cast<i64>(sent_.size())).Int("copies", static_cast<i64>(copies_.size()));
         { Srw l(&g_lock, false); j.Int("made", static_cast<i64>(g_made.size())); }
         return Ok(j.Raw("last", last_.empty() ? "null" : last_).Raw("played", played_.empty() ? "null" : played_).Raw("ended", ended_.empty() ? "null" : ended_).Raw("not_ours", other_.empty() ? "null" : other_).Fields());
     }
 
 private:
     struct Due { PlayerId from; bool end; u16 seq; double ms; Launch l; End e; std::deque<Course> course; };
-    struct Sent { Guid id; u16 seq; bool own, steers; };
-    struct Copy { PlayerId from; u16 seq; Guid id; double ms; bool enemy, waits; std::deque<Course> course; };
+    struct Sent { Guid id; u16 seq; bool own, steers, waits; Launch l; throws::Resting rest; bool told; };
+    struct Copy { PlayerId from; u16 seq; Guid id; u64 made; bool enemy, waits; std::deque<Course> course; u64 missing; };      // missing: since when it is not among what lies there
+
+    static ObjKey PlacedKey(u16 seq) { return MakeKey(kPlaced, MadeId(session::Self(), seq)); }
+    // It lies there until its thrower gives the signal.
+    static bool Waits(const Launch& l) {
+        u8* weapon = WeaponById(nullptr, l.weapon);
+        u8* sets = weapon ? At<u8*>(weapon, 0x48) : nullptr;
+        u8* set = sets ? At<u8*>(sets, 0) : nullptr;
+        u8* ammo = AmmoById(nullptr, l.ammo);
+        return set && ammo && (At<u8>(set, 0x3B) || At<u8>(ammo, 0x162));
+    }
 
     static double Clock() { return session::Up() ? session::Ms() : static_cast<double>(NowMs()); }
     static std::string Show(const Launch& l) {
@@ -347,18 +394,21 @@ private:
     }
     void Forget() {
         due_.clear();
+        for (const Sent& s : sent_) if (s.waits && session::Up()) session::Remove(PlacedKey(s.seq));
+        done_.clear();
         sent_.clear();
         copies_.clear();
         rates_.clear();
     }
     void Tell(const Bytes& b, bool own) {
         if (echo_ && own) Heard(players::kEcho, b.data(), b.size());
-        if (session::Up()) session::Send(kEverybody, kEvThrow, b);
+        if (Acting()) session::Send(kEverybody, kEvThrow, b);
     }
     void Ends(const Sent& s, End e, double now) {
         e.ms = now;
         e.seq = s.seq;
         Tell(throws::Write(e), s.own);
+        if (s.waits && session::Up()) session::Remove(PlacedKey(s.seq));
         ++counters[e.bang ? "banged" : "gone"];
     }
     void Heard(PlayerId from, const u8* p, std::size_t n) {
@@ -396,7 +446,7 @@ private:
         std::erase_if(copies_, [&](const Copy& c) {
             u8* e = FindEntity(nullptr, &c.id);
             if (!e || At<u32>(e, kState) != 0) return true;
-            if ((c.waits || now - c.ms < 20000) && (c.from == players::kEcho || std::find(here.begin(), here.end(), c.from) != here.end())) return false;
+            if ((c.waits || NowMs() - c.made < 20000) && (c.from == players::kEcho || std::find(here.begin(), here.end(), c.from) != here.end())) return false;
             stop.push_back(e);
             return true;
         });
@@ -424,13 +474,10 @@ private:
         if (l.enemy && !enemies::Of(l.enemy, d.from)) return "not_his";
         const players::Drawn* body = l.enemy ? nullptr : BodyOf(d.from);
         thrower = l.enemy ? enemies::Whoever(l.enemy) : body ? body->entity : nullptr;
-        if (!thrower || Dist(&At<double>(thrower, 0xE8), l.from) > 60) return "no_thrower";
-        u8* weapon = WeaponById(nullptr, l.weapon);
-        u8* sets = weapon ? At<u8*>(weapon, 0x48) : nullptr;
-        u8* set = sets ? At<u8*>(sets, 0) : nullptr;
-        u8* ammo = AmmoById(nullptr, l.ammo);
-        if (!set || !ammo || At<u16>(ammo, 0x22) != l.projectile) return "unknown";
-        waits = At<u8>(set, 0x3B) || At<u8>(ammo, 0x162);
+        if (!thrower || (!l.rests && Dist(&At<double>(thrower, 0xE8), l.from) > 60)) return "no_thrower";
+        const u8* ammo = AmmoById(nullptr, l.ammo);
+        if (!WeaponById(nullptr, l.weapon) || !ammo || At<u16>(ammo, 0x22) != l.projectile) return "unknown";
+        waits = Waits(l);
         if (waits && !o_place) return "placed";
         u8* projectile = ProjectileById(nullptr, l.projectile);
         u8* resource = projectile ? ResourceOf(projectile) : nullptr;
@@ -441,18 +488,50 @@ private:
         if (count(true) >= throws::kMostCopies || count(false) >= throws::kMostEach) return "full";
         return nullptr;
     }
-    void Play(const Due& d, double now) {
-        const Launch& l = d.l;
-        u8* thrower = nullptr;
-        bool waits = false;
-        if (const char* why = Refuse(d, thrower, waits)) { ++counters[why]; return; }
-        alignas(16) u8 p[kParams + 12]{};
+    // What lies there and is not seen here: thrown before this player came, too far away for him, or while his screen was dark.
+    void Lie() {
+        const u64 now = NowMs();
+        if (now < lie_) return;
+        lie_ = now + 500;
+        std::vector<std::pair<PlayerId, u16>> there;
+        for (const auto& u : session::All(kPlaced)) {
+            const PlayerId who = MadeBy(u.key);
+            Launch l;
+            if (who == session::Self() || u.data.empty() || !throws::Read(u.data[0].data(), u.data[0].size(), l) || l.enemy || !l.rests) continue;
+            const std::pair<PlayerId, u16> known{who, l.seq};
+            there.push_back(known);
+            const auto same = [&](const auto& x) { return x.from == who && x.seq == l.seq; };
+            if (std::find(done_.begin(), done_.end(), known) != done_.end() || std::any_of(due_.begin(), due_.end(), same)) continue;
+            if (const auto c = std::find_if(copies_.begin(), copies_.end(), same); c != copies_.end()) {
+                u8* e = FindEntity(nullptr, &c->id);
+                if (!e || now - c->made < 3000 || Dist(&At<double>(e, 0xE8), l.from) < 0.5) continue;
+                Reset(e);                                  // it came to rest elsewhere here
+                copies_.erase(c);
+                ++counters["laid_right"];
+            }
+            Due d{who, false, l.seq, l.ms, l, {}, {}};
+            u8* thrower = nullptr;
+            bool waits = false;
+            if (!Refuse(d, thrower, waits) && waits) { Play(d); ++counters["laid_down"]; }
+        }
+        // Gone without a word of its end. That word may still be on its way.
+        std::erase_if(copies_, [&](Copy& c) {
+            if (!c.waits || c.from == players::kEcho || now - c.made < 5000 || std::find(there.begin(), there.end(), std::pair{c.from, c.seq}) != there.end()) { c.missing = 0; return false; }
+            if (!c.missing) c.missing = now;
+            if (now - c.missing < 1500) return false;
+            if (u8* e = FindEntity(nullptr, &c.id)) Reset(e);
+            ++counters["silent"];
+            return true;
+        });
+    }
+    static bool Describe(u8* p, const Launch& l, u8* thrower) {
+        std::memset(p, 0, kParams);
         InitParams(p);
         std::memset(p + 0x130, 0xFF, 8);                   // no target: it is told its course
         At<u32>(p, 0x150) = ~0u;
         At<float>(p, 0x178) = 1;
         FillParams(p, thrower, l.weapon, 0, l.ammo);
-        if (!At<u8*>(p, 0) || !At<u8*>(p, 0x10) || !At<u8*>(p, 0x18)) { ++counters["unknown"]; return; }
+        if (!At<u8*>(p, 0) || !At<u8*>(p, 0x10) || !At<u8*>(p, 0x18)) return false;
         bodies::Transform& t = At<bodies::Transform>(p, 0x30);
         for (int i = 0; i < 3; ++i) { t.pos[i] = l.from[i] + l.at[i]; At<float>(p, 0x70 + i * 4u) = l.v[i]; }
         std::memcpy(t.rot, l.rot, sizeof l.rot);
@@ -461,17 +540,28 @@ private:
         At<float>(p, 0x94) = l.a; At<float>(p, 0x98) = l.b; At<float>(p, 0xA0) = l.c;
         At<u8>(p, 0xA4) = !l.enemy;                        // 0: the game marks it as one to run from
         At<u8>(p, 0xA8) = At<u8>(p, 0xA9) = 0;
+        return true;
+    }
+    void Play(const Due& d) {
+        const Launch& l = d.l;
+        u8* thrower = nullptr;
+        bool waits = false;
+        if (const char* why = Refuse(d, thrower, waits)) { ++counters[why]; return; }
+        alignas(16) u8 p[kParams + 12];
+        if (!Describe(p, l, thrower)) { ++counters["unknown"]; return; }
         u8* e;
         {
             const Now making(t_making, l.enemy ? Kind::enemy : Kind::player);
             e = CreateMissile(p);
         }
         if (!e) { ++counters["full"]; return; }
-        copies_.push_back({d.from, d.seq, At<Guid>(e, 0x10), now, l.enemy != 0, waits, d.course});
+        copies_.push_back({d.from, d.seq, At<Guid>(e, 0x10), NowMs(), l.enemy != 0, waits, d.course, 0});
         ++counters["played"];
-        played_ = Json().Int("from", d.from).Num("away", Dist(t.pos, g_world.pos), 1).Raw("launch", Show(l)).Object();
+        played_ = Json().Int("from", d.from).Num("away", Dist(&At<double>(p, 0x30), g_world.pos), 1).Raw("launch", Show(l)).Object();
     }
     void Finish(const Due& d) {
+        done_.push_back({d.from, d.seq});                  // its state may go a moment later
+        if (done_.size() > 64) done_.pop_front();
         const auto i = std::find_if(copies_.begin(), copies_.end(), [&](const Copy& c) { return c.from == d.from && c.seq == d.seq; });
         if (i == copies_.end()) { ++counters["ended_before"]; return; }
         u8* e = FindEntity(nullptr, &i->id);
@@ -490,8 +580,9 @@ private:
     }
 
     bool on_ = true, plays_ = false, echo_ = false;
-    u32 world_ = 0;
-    u16 seq_ = 0;
+    u64 of_world_ = 0, lie_ = 0;
+    u16 seq_ = static_cast<u16>(GetTickCount64());         // not the same as before the game was started again: the others may still know those
+    std::deque<std::pair<PlayerId, u16>> done_;
     double told_ = 0;
     Rate rate_;
     std::map<PlayerId, Rate> rates_;

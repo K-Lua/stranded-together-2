@@ -453,9 +453,11 @@ void Line::Tick(u64 now_ms) {
         for (std::size_t i = 0; i < links_.size(); ++i) if (Link* l = links_[bulk_turn_++ % links_.size()]; l->queued_bytes(Chan::bulk) && l->SendNext(now_ms, true)) return true;
         return false;
     };
+    // Who waits for a save does not play yet: of his own packets as well two in three begin with it, and the others' poses wait a little.
     for (std::size_t idle = 0; tokens_ > 0 && idle < links_.size();) {
         if ((bulk_next_ = !bulk_next_) && bulk()) continue;
-        idle = tokens_ > 0 && links_[turn_++ % links_.size()]->SendNext(now_ms, false) ? 0 : idle + 1;
+        Link* l = tokens_ > 0 ? links_[turn_++ % links_.size()] : nullptr;
+        idle = l && l->SendNext(now_ms, l->queued_bytes(Chan::bulk) && ++l->turns_ % 3) ? 0 : idle + 1;
     }
     for (Link* l : links_) l->Answer(now_ms);
 }

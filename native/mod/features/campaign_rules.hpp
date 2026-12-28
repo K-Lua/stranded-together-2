@@ -123,49 +123,78 @@ private:
 
 // The scripts of an order run in every game, so each comes to the same step by itself, the slower player later: out of a scene, a menu or a terminal that
 // put it off, or because he walks there later. The others may have finished the step by then. Its begin is no news any more, and it does not begin here either.
+// Whether it is late or meant to begin a second time cannot always be told, and a script may ask only once. So a refused begin stays owed: when the order then
+// stands still, with no step begun since, it was meant, and is made up for. It is forgotten when the order goes on.
 class StepOnce {
 public:
     // Where the table stands when a world begins; here: the step is on in this game too.
     void Base(bool on, u32 begins, bool here) { *this = {}; on_ = on; begins_ = knew_ = begins; behind_ = on && !here; had_ = on && here; }
-    // What the table says now, and how often the step has begun for all. runs: the order runs here.
-    void Table(bool on, u32 begins, bool runs) {
-        if (begins != begins_) {
+    // What the table says now, and how often the step has begun for all. runs: the order runs here. True: it has begun once more.
+    bool Table(u64 now, bool on, u32 begins, bool runs) {
+        const bool more = begins != begins_;
+        if (more) {
             had_ = ahead_;
             behind_ = !ahead_;
-            ahead_ = false;
+            ahead_ = owed_ = granted_ = false;
             next_run_ = !runs;
             begins_ = begins;
+            began_ = now;
         }
+        if (!on && (on_ || more)) ended_ = now;
         on_ = on;
+        return more;
     }
     // The order starts here. What the others began before that belongs to this run; the rest to one that is over.
-    void OrderStarts() { if (!next_run_) behind_ = ahead_ = had_ = false; next_run_ = false; refused_ = 0; }
+    void OrderStarts() { if (!next_run_) behind_ = ahead_ = had_ = false; next_run_ = owed_ = granted_ = false; refused_ = 0; }
+    // The game keeps the script's begin in its queue: a scene or a menu is in the way.
+    void PutOff(u64 now) { if (now - queued_ > 2000) asked_ = now; queued_ = now; }
     // This game's own script begins it. False: it is over already. That counts once: when the script comes to it again, a while later, the step is
     // meant to begin a second time.
     bool Script(u64 now) {
-        if (!on_ && (behind_ || (refused_ && now - refused_ < 10000))) {
+        if (!on_ && !granted_ && (behind_ || (refused_ && now - refused_ < 10000))) {
+            const bool late = queued_ && now - queued_ < 2000 && asked_ <= ended_;      // asked for before the others were through
+            if (!late && !owed_) owed_ = true, still_ = 0, last_ = now;
             behind_ = false;
             refused_ = now;
             return false;
         }
-        behind_ = false;
+        behind_ = owed_ = granted_ = false;
         refused_ = 0;
         if (on_) had_ = true;
         else ahead_ = true, knew_ = begins_;
         return true;
     }
+    // Another step of the order has begun: the order goes on. One that the same script begins along with this one says nothing.
+    void Moved(u64 now) { if (now - refused_ > 3000) owed_ = false; }
+    // Seen while it is owed. waits: a step that has begun since is on, or the game cannot begin one now. True: begin it.
+    bool MakeUp(u64 now, bool runs, bool waits) {
+        if (!owed_) return false;
+        if (!runs || on_) { owed_ = false; return false; }
+        still_ = waits ? 0 : still_ + std::min<u64>(now - last_, 1000);
+        last_ = now;
+        if (still_ < 15000) return false;
+        owed_ = false;
+        return granted_ = true;
+    }
     void Followed(bool on) { if (on) had_ = true; else ahead_ = false; }      // it was switched here because the table says so
     // It is on for all, and this game was through it already: that it is over here is news, not the other way round.
     bool Through() const { return on_ && had_; }
+    bool owed() const { return owed_; }
+    bool OnSince(const StepOnce& o) const { return on_ && began_ && began_ + 2000 > o.ended_; }      // this one is on, and began when that one was over
     u32 knew() const { return knew_; }      // how many begins this game knew of when its script began it
 
 private:
     bool on_ = false, behind_ = false, ahead_ = false, had_ = false, next_run_ = false;     // behind: the last begin was the others', this game's script has not come to it
+    bool owed_ = false, granted_ = false;
     u32 begins_ = 0, knew_ = 0;
-    u64 refused_ = 0;
+    u64 refused_ = 0, began_ = 0, ended_ = 0, asked_ = 0, queued_ = 0, still_ = 0, last_ = 0;
 };
 // Host: a player's game asks for a step to be on. It did not know of the last begin, and that one is over: it is the same one, late.
 inline bool LateBegin(bool on_now, u32 begins, u32 knew) { return !on_now && knew < begins; }
+
+// An order for lost cargo. The game numbers them from one on, 28 bits: the top four say here whose game made it up, so that none comes twice.
+inline bool IsLost(u64 id) { return (id >> 32 & 0x3F) == 7 && (id & 0x1FFFFFFF) && !(id >> 47); }
+inline u8 LostRange(u64 id) { return id >> 24 & 15; }
 
 // The others' scene is on, and a network here waits in the dark for its place. Is that the same event, so that he is taken to where they are?
 // His own next scene can wait while they still watch one that began long ago somewhere else.

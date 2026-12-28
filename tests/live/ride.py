@@ -3,35 +3,11 @@
 """Two in one truck, once with each of them at the wheel: on with one press, a drive, off when the driver leaves; and a save made with the host as passenger."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import math, struct, time
+import math, time
 
 from common import *
 
 NEEDS = dict(games=2, spot="truck", minutes=6)
-LEFT = 2.1                                  # metres from the truck's middle to somebody who stands at its left door
-
-
-def ride(t, g):
-    return t.ask(g, "vehicles state").get("ride") or {}
-
-
-def drives(t, g, key):
-    return (t.ask(g, "vehicles state").get("seat") or {}).get("key") == key and not ride(t, g).get("passenger")
-
-
-def at_the_door(t, g, key):
-    v = t.play.vehicle(g, key, 200)
-    b = bytes.fromhex(t.ask(g, "read %s 64" % hex(int(v["at"], 16) + 0xE8))["hex"])
-    p, r = struct.unpack("3d", b[:24]), struct.unpack("9f", b[24:60])
-    x, y, z = (p[i] - LEFT * r[i] + r[3 + i] for i in range(3))
-    t.play.put(g, x, y, z + 0.5, math.atan2(r[1], r[0]))
-    time.sleep(2.4)                         # a press right after the jump is lost
-
-
-def gets_beside(t, g, key):
-    at_the_door(t, g, key)
-    t.play.pad(g, buttons="x", ms=200)
-    return bool(t.until(lambda: ride(t, g).get("passenger") and ride(t, g)["beside"] < -0.79, 8))
 
 
 def off(t, g):

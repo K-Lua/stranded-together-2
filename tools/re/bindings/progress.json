@@ -1,0 +1,18 @@
+[
+ {"name": "DSPlayRecordManagerPtr", "kind": "global", "va": "0x14623e5e8", "proto": "DSPlayRecordManager*", "confidence": "read in code", "note": "the porter's statistics. +0x18: 16 u32 of mask, u32[0x79] at +0x40, u64[9] at +0x228, double[0x2f] at +0x270, all behind the mask; +0x28: 0xa8 bytes, how it stood at the last rest. docs/re/progress.md"},
+ {"name": "PlayRecord_GetU32", "kind": "function", "va": "0x140c01120", "proto": "u32(mgr*, u16 i)", "confidence": "read in code", "note": "takes one of eight locks, shared"},
+ {"name": "PlayRecord_GetU64", "kind": "function", "va": "0x140c011d0", "proto": "u64(mgr*, u16 i)", "confidence": "read in code", "note": ""},
+ {"name": "PlayRecord_GetDouble", "kind": "function", "va": "0x140c012b0", "proto": "double(mgr*, u16 i)", "confidence": "read in code", "note": ""},
+ {"name": "PlayRecord_Load", "kind": "function", "va": "0x140c007a0", "proto": "void(unused, reader*)", "confidence": "read in code", "note": "called by the global load 0x140715f60 for every save, and only there"},
+ {"name": "LikesManagerPtr", "kind": "global", "va": "0x14623f9b8", "proto": "LikesManager*", "confidence": "read in code", "note": "+0x10 SRWLOCK, own likes: i64[6] at +0x20, by kind i64[26] at +0x50, those the next rest counts i64[26] at +0x120. The list at +0 is the online players'"},
+ {"name": "ApasManagerPtr", "kind": "global", "va": "0x14623e5d0", "proto": "DSApasManager*", "confidence": "read in code", "note": "+8 i32 capacity, +0x10 map place -> instance, +0x30 instance*[0x37], +0x1e8 u8 active ones in their order, +0x220 how many, +0x238 u32 mark of each in saves. Instance: +8 u64 place, +0x78 active, +0x79 seen, +0x7a number"},
+ {"name": "Apas_Unlock", "kind": "function", "va": "0x140be1640", "proto": "u8(mgr*, u8 id)", "confidence": "read in code", "note": "finds the place on the board itself. 0: has it already, or no place"},
+ {"name": "Apas_SetActive", "kind": "function", "va": "0x140be12e0", "proto": "u8(mgr*, u8 id, u8 on)", "confidence": "read in code", "note": "0: not unlocked, or more than the capacity"},
+ {"name": "MusicPlayerPtr", "kind": "global", "va": "0x14623e630", "proto": "DSMusicPlayer*", "confidence": "read in code", "note": "0x1910 bytes at +0 are what a save has of it, but +0x1904 from +0x1930 and +0x190c from +0x1911"},
+ {"name": "MusicPlayer_Load", "kind": "function", "va": "0x140c16bb0", "proto": "void(unused, reader*)", "confidence": "read in code", "note": "begins with a reset"},
+ {"name": "TrainingManagerPtr", "kind": "global", "va": "0x14623e498", "proto": "manager*", "confidence": "read in code", "note": "+0x3a0 map mission -> result, +0x18c u32"},
+ {"name": "Training_Save", "kind": "function", "va": "0x140b139c0", "proto": "void(unused, writer*)", "confidence": "read in code", "note": ""},
+ {"name": "Training_Load", "kind": "function", "va": "0x140b13b80", "proto": "void(unused, reader*)", "confidence": "read in code", "note": "begins with a reset that leaves the results in the map; adds what is missing there, changes nothing that is there (seen live); takes nothing while the running order is a training; leaves out missions the game does not know"},
+ {"name": "GarageManagerPtr", "kind": "global", "va": "0x14623e628", "proto": "DSVehicleGarageManager*", "confidence": "read in code", "note": "+0 SRWLOCK, three vehicle presets of 0x20 bytes at +0x50048: u16[4], u32, u32 (0), String, user handle"},
+ {"name": "Garage_SetPreset", "kind": "function", "va": "0x140c1e780", "proto": "void(unused, i32 i, record*)", "confidence": "read in code", "note": "takes the lock, copies"}
+]

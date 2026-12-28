@@ -139,16 +139,17 @@ earlier log as `st2.start<n>.log`.
 ## The long test
 
 ```powershell
-python -u tools\longtest.py 2 --phantoms 6     # about 23 minutes: two real games and six players without one
+python tools\testq.py submit long --label <you>  # tests/live/long.py, almost half an hour: two real games and six players without one
+python -u tools\longtest.py 2 --phantoms 6      # the same by hand, with games of its own
 ```
 
-It starts the games (`tools/live2.sh`), plays, checks, writes `longtest.json` into the run's folder and stops the run. Exit code 0: nothing failed. One session holds
+It plays, checks and writes `longtest.json` into the run's folder. Exit code 0: nothing failed. The queue does nothing else meanwhile, so it belongs at the end of a round. One session holds
 everything players do: walking, cargo from hand to hand and grabbed by all at once, orders accepted, carried by all and handed in at a real terminal, buildings,
 driving, a fight at a camp, deaths, the host's save and load, a guest who leaves and one whose game is killed, both of whom come back while the others go on. After every step
 the tables of all games are compared (hashes, nothing open, every type confirmed by every player, everybody drawn). All the time it reads frame time, memory,
 errors and the state of every feature. It stops when less than 6 GB of memory are free.
 
-It has games of its own, so it needs the turn: `build/turn.sh take <label>` first where agents share the PC, and `ST2_TURN=<label>` for the command in any case.
+By hand it starts the games itself (`tools/live2.sh`) and stops them at the end, so it needs the turn: `build/turn.sh take <label>` first where agents share the PC, and `ST2_TURN=<label>` for the command in any case.
 
 `--only cargo,orders` does some steps, `--attach` uses the run that is going on, `longtest.py 3` takes three real games.
 `--slow 2,80,1` puts a slow line between the host and everybody else: 2 Mbit/s each way, 80 ms there and back, 1 % of the packets lost (`tools/slowline.py`; what went through
@@ -159,7 +160,11 @@ both guests at one terminal. Each scene is photographed in all games at once; lo
 `tools/play.py` has the single moves (walk, press, teleport, ride, a step of the run) for scripts of one's own.
 
 `st2_phantoms.exe` (`tests/phantoms.cpp`) joins the host over UDP like any guest: with a token, a player number, the whole table and its checksums. It shows the double of a real player and
-sends what a guest's game would send: cargo, orders, payments, a driven vehicle. What it cannot show is how a third real game carries out the table.
+sends what a guest's game would send: cargo, orders, payments, a driven vehicle. `twin <n> <token>` lets one come again as somebody else, also as one who plays already. `tow <n> <id>` and `untow` pull a floating carrier round and round, `unfold`, `fold` and `tie` do that to it, and `row <n> <id>` says what he heard of a piece. `ask <n> <hex>` sends any question of the
+campaign (its kind and what follows, `AskKind` in campaign.hpp), `object <n> <key>` says what he has of an object of the table. `act <n> <phase> <state bit> 0` says that he is busy or away (`act <n> ff -1 0`: no longer), `vitals <n> <health> <stamina> <lies>` how he is (full: `20 32`), `like <n> <player> <count> <sign>` gives a player likes; of these the first number after `<n>` is hex. `word <n> <event hex> <first open number> <number> <payload hex>` says a numbered word of the shared world (world_things.hpp). What it cannot show is how a third real game carries out the table.
+
+`st2_phantoms.exe host <port> <secret> <game version> <spot file>` (the version as in the log's `ours is 1.10.89.0-6a3dae46`) is the other way round: a host without a game, who gives a real guest's game the world of a spot. With it one real game (`role=guest` in the scenario's `set`) is enough for
+what a guest's own game does: joining, loading, his saves, coming back. It has no shared tables of its own; `put <key> <field>` and `drop <key>` write a row, `heard` lists the words of the shared world that guests said (events 225 to 228), `tell <player> <event> <data>` answers. `load`: the host has loaded, the same save as another world, so the guest has to load too.
 
 ## The queue
 
@@ -253,6 +258,7 @@ One hidden game at the yard of the finished save, measured with `tools/memwatch.
 | asked from Windows, with the part in the page file | 13000, 14550 |
 | of it in memory (alone, not shared) | 6700, 8400; after `EmptyWorkingSet` about 1000, still at 30 frames per second |
 | video memory | 4300, 5000 |
+| eight players as eight Sams, asked from Windows / in memory | 13620 / 7050; with 21 other characters shown one after another at the most 14340 / 7540, a minute later 13580 / 7030 (`tests/live/eight_characters.py`) |
 | the mod's own allocations | 4 alone, 17 to 22 in a session (13 of it the last world that was sent) |
 
 So the page file is the limit, not the memory: three games need 39 GB of commit at the start, 44 GB after a while of play, and 13 to 15 GB of video memory. `-reduce_world_textures_on`, a window of

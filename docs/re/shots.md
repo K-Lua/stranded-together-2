@@ -49,8 +49,9 @@ not on who fires it: his parent (+0x80) is asked as well.
 
 ## What lasts: beams, water, fire, gas, sparks
 
-**Off in 0.4.0** (`[shots] effects=1` turns it on, in the games of both). It is built, and the charge of the maser pistol was told and begun at the friend once, but no picture shows it, and what
-happens when the shooter leaves while an effect plays was not tried.
+**Off by default** (`[shots] effects=1` turns it on, in the games of both; `shots glow 1` in a test). LIVE in one game, at the test body (`players echo`): the tip of the high-voltage rod (weapon 128) glows in the
+picture, the charge of the maser pistol (59) and the jet of the water gun (204) are told and begun and end again, but the hands were outside the picture. Not tried: a second real game, a shooter who leaves
+while an effect plays (`tests/live/shooters.py`), fire, gas and what ghost mechs and other enemies show (`tests/live/mech_weapons.py`). These two tests have not passed yet; both before it goes on by default.
 
 They are effects of the weapon that begin and end, so they are not told shot by shot: each game looks every frame at what plays on its player's weapons and on those of the enemies it thinks for, and
 tells the list when it changed (`kEvGlow`), again every so often while something plays. The others begin and end the same on their copy of the weapon. Nothing of it does damage: the attack is
@@ -73,7 +74,7 @@ Not shown: the drops of the water gun (an object of its behaviour, +0x798). The 
 `0x142029DF0(behaviour, i32 which, u8 spread, float speed[3])` throws one out: the place is vt+0x180(behaviour, transform*, hole), hole = *(*(behaviour+0x30)+0x44). It puts a record of 0x80 bytes into the list
 of `*(0x14623FA58)`: records at +0x80, count i32 +0x880, 16 at most, spin lock i16 +0x890. Record: u64 kind (ammo+0x28), f32 scale (ammo+0xE4), 4, 4.8, transform +0x18, velocity +0x60, turning +0x70.
 The list is worked off without asking whether an entity was made, so the mod adds only while there is plenty of room for entities, and 8 records at most.
-Told are place and velocity as seen from the weapon, up to 25 m, shown up to 15 m.
+Told are place and velocity as seen from the weapon, up to 25 m, shown up to 15 m. The water gun, the maser pistol and the bola gun go through the same function, with a kind the list has no shell for: not told.
 Seen on 2026-12-27 with a pistol, a machine gun and a grenade launcher: as many at the friend as told; revolvers throw none out, as in the shooter's game.
 
 ## Drums, magazines, rods and swords

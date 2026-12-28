@@ -20,6 +20,7 @@
 #include "enemies_area.hpp"
 #include "enemies_body.hpp"
 #include "enemies_game.hpp"
+#include "enemies_made.hpp"
 #include "vehicle_lock.hpp"
 #include "vehicle_rules.hpp"
 #include "world_common.hpp"
@@ -40,12 +41,18 @@ constexpr u64 kSettle = 1000;             // a body that just appeared is not fi
 constexpr u64 kForgetBt = 15 * 60 * 1000; // BTs come back by themselves: an old death must not strike the next one
 constexpr u64 kForgetIdle = 10 * 60 * 1000;
 constexpr u64 kForgetBoss = 5000;         // one whose kind is its name: seen by nobody, the fight is over, and the next one is another
+constexpr u64 kForgetMade = 10000;        // one made in the middle of play: when nobody has it any more, the game has taken it away
+constexpr double kCopyFrom = 250;         // m: nearer than this to one that another game made, a player gets a copy
+// Both are complete, and off until they have been seen with two real games (docs/live-enemies.md, "Switched off"). Host and guests must have the same.
+constexpr bool kTurnsAtOnce = false;      // an enemy goes to whom he would turn to if he saw everybody, as alarmed as he is; else to who fights him or is clearly nearer
+constexpr bool kShareMade = false;        // reinforcements, drones, mech dogs, support hunters: one for all; else each game has its own
+constexpr u64 kLook = kTurnsAtOnce ? 250 : 500;   // ms between two views, and two decisions
 constexpr u64 kHealAgain = 5 * 60 * 1000;
 constexpr u64 kAreaAgain = 15000;         // a boss area that ended here while the others still fight in it
 constexpr double kStrayed = 150;          // a boss this far from where its owner has it is not in the fight at all
 constexpr u64 kHitWait = 1500;            // a hit may arrive before the news that its enemy is ours
 
-enum Sub : u8 { kHit = 1, kDown, kPhase, kRevive, kReset, kArea, kAnew };
+enum Sub : u8 { kHit = 1, kDown, kPhase, kRevive, kReset, kArea, kAnew, kMadeHere, kMadeGone };
 // What a player says of an enemy, above the 55 bits of its name. engaged: he hit it lately, or a BT is at him. sits: at the wheel of the vehicle the table has it in. plain: thinks in
 // every game. Above them: how far, in steps of 12 m.
 enum ViewBit : u16 { kSits = 1, kEngaged = 2, kNoticed = 4, kDownHere = 8, kPlain = 16 };
@@ -57,7 +64,7 @@ constexpr u16 ViewBits(u64 e) { return static_cast<u16>(e >> 55); }
 struct StaticWire { u8 type = 0, full = 0, led = 0; u64 camp = 0; Guid guid; u32 hash = 0; };
 enum Seat : u8 { kOnFoot, kRides, kDrives };                            // rot of a driver is that of the vehicle, of a passenger how he sits in it
 struct PoseWire { double ms = 0; i32 pos[3]{}; i16 rot[6]{}; u8 seat = kOnFoot; u64 ride = 0; i16 in[3]{}; };   // cm; right and forward, the third axis follows; which vehicle, and where in it he is
-struct GaugeWire { u8 on = 0; u16 frac[4]{}; };
+struct GaugeWire { u8 on = 0, alert = 0; u16 frac[4]{}; };             // alert: how sure he is that somebody is there
 struct LifeWire { u32 serial = 0; u8 defeat = kAlive; float pos[3]{}; Hit hit; };
 struct CampWire { Guid guid; float pos[3]{}, seen[3]{}; u8 phase = 0; u32 alarm = 0, revive = 0, reset = 0; u8 reset_by = kNobody; };   // reset_by: whose game asked for it, and has done it
 struct Transform { double pos[3]; float right[3], fwd[3], up[3]; u32 pad; };
@@ -102,6 +109,14 @@ decltype(ReviveCore)::Ptr o_revive;
 decltype(ReviveAll)::Ptr o_revive_all;
 decltype(ResetCore)::Ptr o_reset;
 decltype(WeaponFires)::Ptr o_fires;
+decltype(SpawnBody)::Ptr o_body;
+
+Origins g_origins;
+u8* DBody(u8* info) {
+    u8* e = o_body(info);
+    if (e && !At<Guid>(info, 0xC8)) if (const u8* setup = Loaded(At<void*>(info, 0x28))) g_origins.Saw(At<Guid>(e, 0x10), At<Guid>(setup, 0x10));
+    return e;
+}
 
 SRWLOCK g_still_lock = SRWLOCK_INIT;
 std::vector<const u8*> g_still;                // whom another game thinks for, as entities
@@ -125,7 +140,7 @@ void DQueue(void* queue, const void* result) {
         std::lock_guard l(g_hook_mutex);
         const auto m = g_marks.find(static_cast<const u8*>(queue) - 0x60);
         if (m != g_marks.end()) {
-            if (At<u64>(r, 0xB0) >> 56 == 0 && g_seen.size() < 512) g_seen.push_back({Seen::hit, m->second.id, Read(r), 0, {}});
+            if (const u8 by = At<u8>(r, 0xB7); (by == 0 || (kShareMade && Helper(by))) && g_seen.size() < 512) g_seen.push_back({Seen::hit, m->second.id, Read(r), 0, {}});
             if (m->second.swallow && Beating()) return;
         }
     }
@@ -241,6 +256,7 @@ struct Local {                            // an enemy as it stands in this game
     bool arms_due = false;
 };
 struct CampRec { CampWire w; u32 alarm = 0, revive = 0, reset = 0; std::map<PlayerId, u8> phase; };
+struct Copied { u8* info = nullptr; Guid body; u64 ms = 0; u8 tries = 0; bool stood = false; };   // one of another game's that this game made after it
 struct BossRec { BossWire w; u32 done = 0; u64 last_ms = 0; std::map<PlayerId, bool> in; };
 struct Inbox { PlayerId from; Bytes data; u64 ms; };
 
@@ -258,6 +274,7 @@ public:
         }
         Puppet::Setup();
         if (!hook::Install(WeaponFires, DFires, &o_fires)) Note("a bandit that changes hands may shoot in two games for a moment");
+        if (kShareMade && !hook::Install(SpawnBody, DBody, &o_body)) Note("enemies made in the middle of play stay each game's own");
         session::OnEvent(kEvEnemy, false, [this](PlayerId from, Reader& r) {
             const std::size_t n = r.left();
             const u8* p = r.Take(n);
@@ -274,10 +291,12 @@ public:
         c.interval_ms = 100;
         session::Define(kCamp, "camps", c);
         session::Define(kBoss, "boss areas", c);
+        c.fields = 2;
+        session::Define(kMade, "enemies made in play", c);
         TypeInfo v;
         v.fields = kViewFields;
         v.players_create = v.dies_with_owner = true;
-        v.interval_ms = 400;
+        v.interval_ms = kLook * 4 / 5;
         v.priority = 0.5f;
         v.relevance = [](PlayerId, ObjKey) { return 0.05f; };   // only the host reads it
         session::Define(kEnemyView, "enemy views", v);
@@ -292,6 +311,8 @@ public:
         for (const auto& u : session::All(kEnemy)) TakeEnemy(u);
         for (const auto& u : session::All(kCamp)) TakeCamp(u);
         for (const auto& u : session::All(kBoss)) TakeBoss(u);
+        made_.clear();
+        for (const auto& u : session::All(kMade)) TakeMade(u);
         if (same) {
             for (const auto& [id, c] : camps) if (const auto n = camps_.find(id); n != camps_.end()) { n->second.revive = c.revive; n->second.reset = c.reset; }
             for (const auto& [id, b] : bosses) if (const auto n = bosses_.find(id); n != bosses_.end()) { n->second.done = b.done; n->second.last_ms = b.last_ms; }
@@ -301,10 +322,18 @@ public:
         for (auto& [cid, l] : locals_) l.birth = 0;               // the rows are read anew: they are still the same ones
         for (auto& [id, l] : fallen_) l.birth = 0;
         area_told_ = {};
+        if (same && session::Guest()) for (Bytes& b : asked_.Again(NowMs())) { session::Send(kHost, kEvEnemy, std::move(b)); ++counters["asks_again"]; }
+    }
+    // The game goes on without us: whom we held is let go, and the hooks know nobody any more.
+    void Stopped() override {
+        { std::lock_guard l(g_hook_mutex); g_marks.clear(); g_off.clear(); }
+        { shared_world::Srw l(&g_still_lock, true); g_still.clear(); }
+        Release();
     }
 
     void Before(float dt) override {
         const Stopwatch watch{spent_};
+        lap_ = std::chrono::steady_clock::now();
         ++frames_;
         const u64 now = NowMs();
         dt_ = dt;
@@ -313,8 +342,10 @@ public:
             for (const auto& u : session::Updates(kEnemy)) TakeEnemy(u);
             for (const auto& u : session::Updates(kCamp)) TakeCamp(u);
             for (const auto& u : session::Updates(kBoss)) TakeBoss(u);
+            for (const auto& u : session::Updates(kMade)) TakeMade(u);
             for (const auto& u : session::Updates(kEnemyView)) TakeView(u);
         }
+        Lap("table");
         WatchLoads(now);
         counters["held_fire"] = g_held_fire;
         const bool acting = Acting();
@@ -328,8 +359,10 @@ public:
         const bool entered = acting && serial_ != g_world.serial;
         if (entered) NewWorld();
         std::vector<Seen> seen;
-        { std::lock_guard l(g_hook_mutex); seen.swap(g_seen); }
+        if (const std::unique_lock l(g_hook_mutex, std::try_to_lock); l) seen.swap(g_seen);   // taken: with the next frame
+        Lap("hooks");
         if (session::Up()) for (Inbox& i : std::exchange(inbox_, {})) Hear(i, now);
+        Lap("events");
         // Camps the host's game stands up while it changes places are stood up for everybody all the same.
         if (session::Host()) for (const Seen& s : seen) if (s.what >= Seen::revive) TellCamp(s);
         if (!acting && now >= scan_ms_) {
@@ -337,19 +370,34 @@ public:
             scan_ms_ = now + 250;
             if (g_world.in && serial_ == g_world.serial) Scan(now); else PayOwed();
         }
-        if (!acting) for (const Seen& s : seen) if (s.what == Seen::down) Witness(s, now);
+        if (!acting) for (const Seen& s : seen) {
+            if (s.what == Seen::down) Witness(s, now);
+            else if (s.what >= Seen::revive && session::GuestRole() && g_world.in && serial_ == g_world.serial && !fresh_) TellCamp(s, false);   // the line is down: said when it is back
+        }
         if (acting) {
             ms_ = session::Ms();
             Puppet::Clock(ms_);
-            if (now >= scan_ms_) { scan_ms_ = now + 250; Scan(now); }
+            if (now >= scan_ms_) { scan_ms_ = now + 250; Scan(now); Copies(now); }
+            Lap("scan");
             for (const Seen& s : seen) if (s.what < Seen::revive) { if (!entered) Witness(s, now); } else if (!session::Host()) TellCamp(s);
-            for (auto& [cid, l] : locals_) if (Ready(l)) { l.led_now = false; Step(l, now); if (!l.led_now) LetWalk(l); }
+            for (auto& [cid, l] : locals_) if (Ready(l)) { l.led_now = false; Step(l, now); if (!l.led_now) LetWalk(l); Lap(TypeName(l.type)); }
             TellFallen(now);
             Camps(now);
+            Lap("camps");
             Bosses(now);
+            Lap("bosses");
         }
-        if (session::Host() && now >= decide_ms_) { decide_ms_ = now + 500; Decide(now); }
+        if (session::Host() && now >= decide_ms_) { decide_ms_ = now + kLook; Decide(now); }
+        Lap("decide");
         Marks();
+        Lap("marks");
+    }
+    // What of this took the longest at once: a frame that stood still says why.
+    void Lap(const char* what) {
+        const auto now = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(now - std::exchange(lap_, now)).count();
+        if (ms > slowest_ms_) { slowest_ms_ = ms; slowest_ = what; counters["slowest_us"] = static_cast<i64>(ms * 1000); }
+        if (ms > 100) Log("enemies: %s took %.0f ms", what, ms);
     }
 
     void After(float) override {
@@ -370,8 +418,10 @@ public:
             if (!l.heavy && ++l.snaps >= 3) { l.heavy = true; ++counters["placed"]; }
         }
         if (now < view_ms_) return;
-        view_ms_ = now + 500;
+        view_ms_ = now + kLook;
+        lap_ = std::chrono::steady_clock::now();
         PublishView(now);
+        Lap("view");
         counters["objects"] = static_cast<i64>(recs_.size());
         counters["here"] = static_cast<i64>(locals_.size());
         i64 mine = 0, frozen = 0, zombies = 0;
@@ -410,8 +460,9 @@ public:
         for (const auto& [cid, l] : locals_) if (const u8* car = Lives(l.e, cid) ? VehicleOf(l.e) : nullptr) { if (l.frozen) v.push_back(car); else if (Fit(l)) ours.push_back(car); }
         std::erase_if(v, [&](const u8* car) { return std::find(ours.begin(), ours.end(), car) != ours.end(); });
         for (const auto& [cid, l] : locals_) if (l.frozen && Lives(l.e, cid)) v.push_back(l.e);
-        shared_world::Srw lock(&g_still_lock, true);
+        if (!TryAcquireSRWLockExclusive(&g_still_lock)) return;   // some weapon asks just now: with the next frame
         g_still.swap(v);
+        ReleaseSRWLockExclusive(&g_still_lock);
     }
     std::string Why(u64 cid) const {
         const auto l = locals_.find(cid);
@@ -514,6 +565,15 @@ private:
         for (const Bytes& b : u.data)
             for (std::size_t i = 0; i + 8 <= b.size(); i += 8) { u64 e; std::memcpy(&e, b.data() + i, 8); v[ViewId(e)] = ViewBits(e); }
     }
+    void TakeMade(const session::Update& u) {
+        if (u.removed) { made_.erase(u.id()); return; }
+        MadeRec& m = made_[u.id()];
+        if (!m.ms) m.ms = NowMs();
+        if (!u.data.empty()) Load(u.data[0], m.w);
+        if (u.data.size() < 2) return;
+        m.claims.clear();
+        for (Reader r(u.data[1]); r.left() >= sizeof(Claim);) m.claims.push_back(r.Pod<Claim>());
+    }
     void PutLife(u64 id, Rec& r, u8 defeat, const float* pos, const Hit& h) {
         LifeWire w;
         w.serial = r.life.serial + 1;
@@ -551,7 +611,8 @@ private:
     void Forget(u64 now) {
         Log("enemies: another world, %zu forgotten", recs_.size());
         for (const auto& [id, r] : recs_) session::Remove(MakeKey(kEnemy, id));
-        recs_.clear(); reported_.clear();
+        for (const auto& [id, m] : made_) session::Remove(MakeKey(kMade, id));
+        recs_.clear(); reported_.clear(); made_.clear();
         { std::lock_guard l(g_hook_mutex); g_served.clear(); }
         for (auto& [id, b] : bosses_) { b.in.clear(); b.w.active = 0; session::Put(MakeKey(kBoss, id), 0, b.w); }
         ++CampFor(kEveryCamp, {}).w.revive;
@@ -572,6 +633,7 @@ private:
         healed_.clear();
         fallen_.clear();
         buried_.clear();
+        asked_.Clear();
     }
     // The line is down: every enemy thinks for itself again. They are still watched, as what they were is needed when it is back.
     void Release() {
@@ -586,6 +648,9 @@ private:
         locals_.clear();
         by_id_.clear();
         ambiguous_.clear();
+        for (auto& [id, c] : copies_) LetInfo(c.info);            // the entities went with their world
+        copies_.clear();
+        told_.clear();
         marks_dirty_ = true;
         if (!g_world.in) serial_ = 0;
     }
@@ -613,6 +678,8 @@ private:
                 continue;
             }
             if (const auto b = by_id_.find(i->second.id); b != by_id_.end() && b->second == i->first) by_id_.erase(b);
+            // Taken away alive by the game that made it and has it: it is over for everybody.
+            if (const Rec* r = made_.count(i->second.id) && !copies_.count(i->second.id) ? Of(i->second.id) : nullptr; r && !r->down() && i->second.last == kAlive && r->owner == session::Self()) TellGone(i->second.id);
             Bury(i->second);
             i = locals_.erase(i);
             marks_dirty_ = true;
@@ -621,6 +688,7 @@ private:
         EachCamp([&](u8* info) { camp_names[At<u64>(info, 8)] = CampName(info); return false; });
         i64 nameless = 0;
         for (const u8 type : kTypes) {
+            if (Helper(type) && !kShareMade) continue;
             const Table t = LiveOf(type);
             int alive = 0;
             if (type == 5) for (int i = 0; i < t.n; ++i) alive += t.at[i] != nullptr;
@@ -650,10 +718,11 @@ private:
         l.guid = At<Guid>(e, 0x288);
         // The game itself takes a sneaking one's spawn guid for a name only when it was placed by the world (0x141bd4720).
         if (l.full) { l.hash = At<u32>(l.low, 0x5C); if (!At<u64>(l.low, 0x60)) l.guid = {}; }
-        if (Unique(type)) l.id = Name(type, Guid{1, 1});
+        if (const u64 id = MadeAs(At<Guid>(e, 0x10))) l.id = id;
+        else if (Unique(type)) l.id = Name(type, Guid{1, 1});
         else if (type == 5 && alive == 1 && ActiveArea()) l.id = Name(type, AreaGuid(ActiveArea()));
         else if (l.guid || l.hash) l.id = Name(type, l.guid, l.hash);
-        else return false;                                        // made by this game alone: it stays this game's own
+        else { TellMade(l, now); return false; }                  // made by this game in the middle of play: nameless until the host has given it a row
         if (ambiguous_.count(l.id)) return false;
         if (const auto b = by_id_.find(l.id); b != by_id_.end()) {
             Local& other = locals_[b->second];
@@ -681,6 +750,89 @@ private:
         locals_[cid] = l;
         marks_dirty_ = true;
         return true;
+    }
+    // ---- made in the middle of play
+    u64 MadeAs(const Guid& body) const {
+        for (const auto& [id, m] : made_) if (m.Is(body)) return id;
+        return 0;
+    }
+    // Only those that one game can lead: of the others each game would have one that thinks for itself, for one that is there.
+    void TellMade(const Local& l, u64 now) {
+        const Guid body = At<Guid>(l.e, 0x10), setup = l.led && Down(l) == kAlive ? g_origins.Of(body) : Guid{};
+        if (!kShareMade || !setup || !Acting()) return;
+        u64& told = told_[body];
+        if (told && now - told < 3000) return;                    // said again until its row is here: a dying line may have lost it
+        told = now;
+        MadeWire m{l.type, session::Self(), setup, body, {}};
+        ToFloat(Pos(l.e), m.pos);
+        Bytes b;
+        Writer w(b);
+        w.U8(kMadeHere); w.Raw(&m, sizeof m);
+        session::Send(kHost, kEvEnemy, std::move(b));
+        ++counters["made_here"];
+    }
+    void TellGone(u64 id) {
+        Bytes b;
+        Writer w(b);
+        w.U8(kMadeGone); w.U64(id);
+        session::Send(kHost, kEvEnemy, std::move(b));
+    }
+    void HearMade(MadeWire m, PlayerId from, u64 now) {   // host
+        m.by = from;
+        if (!kShareMade || !m.setup || !m.body || !SanePos(m.pos) || std::find(std::begin(kTypes), std::end(kTypes), m.type) == std::end(kTypes)) return;
+        for (const auto& [id, r] : made_) if (r.Is(m.body)) return;
+        if (const u64 id = Twin(made_, m, now)) {
+            MadeRec& r = made_[id];
+            r.claims.push_back({from, m.body});
+            session::Set(MakeKey(kMade, id), 1, r.claims.data(), r.claims.size() * sizeof(Claim));
+            ++counters["made_twins"];
+            return;
+        }
+        const u64 id = Name(m.type, m.body);
+        if (made_.size() >= 200 || !session::Create(MakeKey(kMade, id))) return;
+        session::Put(MakeKey(kMade, id), 0, m);
+        made_[id] = {m, {}, now};
+    }
+    static u8* OwnBody(const MadeRec& m) {   // what this game itself made of one that another game told first
+        for (const Claim& c : m.claims) { const Guid body = c.body; if (u8* e = EntityBy(nullptr, &body)) return e; }
+        return nullptr;
+    }
+    void ForgetMade(u64 id) { if (made_.erase(id)) session::Remove(MakeKey(kMade, id)); }   // host
+    // What another game made stands here as well, for who is near enough to meet it. Its life, its place and who leads it are in its row
+    // as an enemy, like everybody's.
+    void Copies(u64 now) {
+        if (!kShareMade) return;
+        for (auto i = copies_.begin(); i != copies_.end();) {
+            Copied& c = i->second;
+            u8* e = EntityBy(nullptr, &c.body);
+            if (c.info && (e || At<u8>(c.info, 0x173) || now - c.ms > 10000)) { LetInfo(std::exchange(c.info, nullptr)); if (!e) ++counters["copies_failed"]; }
+            c.stood |= e != nullptr;
+            const auto m = made_.find(i->first);
+            // The row is gone, or this game has made its own of it after all.
+            if (!c.info && (m == made_.end() || OwnBody(m->second))) {
+                if (e && Awake(e)) TakeOut(e);
+                i = copies_.erase(i);
+                continue;
+            }
+            ++i;
+        }
+        for (const auto& [id, m] : made_) {
+            const Rec* r = Of(id);
+            if (!r || r->down() || !r->has_pose || now - m.ms < kOwnFirst || !with_me_.count(r->owner) || by_id_.count(id)) continue;
+            const double at[3] = {r->to.pos[0] / 100.0, r->to.pos[1] / 100.0, r->to.pos[2] / 100.0};
+            if (Dist(at, g_world.pos) > kCopyFrom || OwnBody(m)) continue;
+            u8* setup = setups_.Get(m.w.setup, m.w.type, now);
+            Copied& c = copies_[id];
+            c.body = m.w.body;
+            if (c.info || c.tries >= 3 || (c.ms && now - c.ms < 10000) || !setup || EntityBy(nullptr, &c.body)) continue;
+            c.ms = now;
+            if (!c.stood) ++c.tries;                              // one that stood here and left with the distance may come back any number of times
+            const Transform t = Unpack(r->to, r->to, 1);
+            Applying a;
+            c.info = Make(setup, &t, c.body);
+            ++counters["copies_made"];
+        }
+        setups_.Tidy(now);
     }
     // The body is gone. A dead one of a kind that comes again by itself (a camp's are revived) is not the next one of that name; and that it
     // died may not have been told yet.
@@ -735,13 +887,14 @@ private:
     static u8 Down(const Local& l) { return !l.blow && l.fell != kAlive ? l.fell : DefeatOf(l.comp, l.blow); }   // a bandit gets up again
     void Marks() {
         if (!marks_dirty_) return;
-        marks_dirty_ = false;
         std::unordered_map<const u8*, Mark> m;
         std::unordered_set<const u8*> off;
         for (const auto& [cid, l] : locals_) if (l.comp) { m[l.comp] = {l.id, l.frozen}; if (l.frozen) off.insert(l.mind); }
-        std::lock_guard lock(g_hook_mutex);
+        const std::unique_lock lock(g_hook_mutex, std::try_to_lock);
+        if (!lock) return;                                        // an AI worker has it, perhaps one without a processor: with the next frame
         g_marks.swap(m);
         g_off.swap(off);
+        marks_dirty_ = false;
     }
 
     // ---- one enemy, every frame: make it what the table says, or the table what it is
@@ -836,8 +989,6 @@ private:
         Switch(l.e, false);
         l.frozen = true;
         marks_dirty_ = true;
-        shared_world::Srw lock(&g_still_lock, true);
-        g_still.push_back(l.e);
     }
     // Only what was switched off here is switched on again: a scene may hold it too.
     void Thaw(Local& l) {
@@ -875,6 +1026,8 @@ private:
             if (Dist(t.pos, Pos(l.e)) > 0.5) { Applying a; Place(l.e, &t, 0, 0); }
         }
         WriteGauges(l, r);
+        // He goes on where the other game's had got to: who was alarmed does not have to notice anybody first, and a calm one stays calm.
+        if (Alert* a = kTurnsAtOnce && l.camp && r.has_gauges ? AlertOf(l.cid, l.low) : nullptr; a && a->level != r.g.alert) *a = {r.g.alert, r.g.alert == kAlert ? 100.0f : 0.0f, r.g.alert == kAlert ? 1.0f : 0.0f};
         Thaw(l);
         ++counters["taken_over"];
     }
@@ -1019,7 +1172,8 @@ private:
                 w.frac[i] = static_cast<u16>(std::lround(std::clamp(g.value / g.max, 0.0f, 1.0f) * 65535));
                 changed |= std::abs(w.frac[i] - r.g.frac[i]) > 330;
             }
-            changed |= w.on != r.g.on;
+            if (const Alert* a = l.camp ? AlertOf(l.cid, l.low) : nullptr) w.alert = static_cast<u8>(std::clamp(a->level, 0, kAlert));
+            changed |= w.on != r.g.on || w.alert != r.g.alert;
             if (changed && session::Put(key, kGauges, w)) { r.g = w; r.has_gauges = true; }
         }
     }
@@ -1039,7 +1193,7 @@ private:
             counters["pose_bytes"] += static_cast<i64>(b.size());
             if (session::Set(key, kLimbs, b)) { r.limbs.Push(ms, std::move(p)); ++counters["poses_told"]; }
         }
-        if (now - l.limbs_ms >= (seen_from < 60 ? 100u : 250u)) { l.limbs_ms = now; l.body->Watch(); }
+        if (now - l.limbs_ms >= (seen_from < 60 ? 100u : 250u)) { if (l.body->Watch()) l.limbs_ms = now; }
         if (now - l.arms_ms < 200) return;
         l.arms_ms = now;
         if (auto arms = ArmsOf(l.e); arms != r.arms) {
@@ -1074,18 +1228,24 @@ private:
         h.flags = want == kSleep ? 4 : 0;                         // which gauge it is; the attack's own flags could turn it into something else
         h.attack = 0;
         h.Amounts(want == kDead ? lethal : 0, want == kFaint || want == kSleep ? lethal : 0);
-        if (want == kRestrained) { Gauge& g = GaugeOf(Life(l.comp), kRestrained); g.before = std::max(g.before, 1.0f); g.value = 0; }
+        if (want == kRestrained) EmptyRope(l.comp);
         Give(l.comp, h);
         ++counters["defeats_applied"];
     }
 
-    void TellCamp(const Seen& s) {
+    // Tied up is who has nothing left of that gauge when the next hit is worked off, whatever hit that is.
+    static void EmptyRope(u8* comp) { Gauge& g = GaugeOf(Life(comp), kRestrained); g.before = std::max(g.before, 1.0f); g.value = 0; }
+
+    void TellCamp(const Seen& s, bool now = true) {
+        const u64 number = Mix(static_cast<u64>(__rdtsc()) ^ static_cast<u64>(session::Self()) << 56);
         Bytes b;
         Writer w(b);
         w.U8(s.what == Seen::revive ? kRevive : kReset);
         w.Raw(&s.camp, sizeof s.camp);
+        w.U64(number);
         ++counters[s.what == Seen::revive ? "revives_seen" : "resets_seen"];
-        session::Send(kHost, kEvEnemy, std::move(b));
+        if (!session::Host()) asked_.Add(number, b, NowMs());
+        if (now) session::Send(kHost, kEvEnemy, std::move(b));
     }
     void Witness(const Seen& s, u64 now) {
         Local* l = Here(s.id);
@@ -1150,6 +1310,17 @@ private:
             session::Remove(MakeKey(kEnemy, id));                 // whoever sees the new one makes it a new row
             recs_.erase(id);
             ++counters["anew"];
+        } else if (what == kMadeHere) {
+            const auto m = r.Pod<MadeWire>();
+            if (r.ok()) HearMade(m, in.from, now);
+        } else if (what == kMadeGone) {
+            const u64 id = r.U64();
+            const Rec* rec = Of(id);
+            if (!r.ok() || !made_.count(id) || !rec || rec->owner != in.from || rec->down()) return;
+            session::Remove(MakeKey(kEnemy, id));
+            recs_.erase(id);
+            ForgetMade(id);
+            ++counters["made_gone"];
         } else if (what == kPhase) {
             const Guid g = r.Pod<Guid>();
             const auto pos = r.Pod<std::array<float, 3>>();
@@ -1164,8 +1335,9 @@ private:
             PutPhase(id, c);
         } else if (what == kRevive || what == kReset) {
             const Guid g = r.Pod<Guid>();
+            const u64 number = r.U64();
             const bool did = in.from == session::Self();          // the host's own game has done it already
-            if (!r.ok()) return;
+            if (!r.ok() || !heard_.New(number)) return;
             if (!g && !did) { ++counters["asks_refused"]; return; }   // everybody's camps at one guest's word: no
             if (!(did && what == kRevive) && !IsNew(g, what, in.from)) return;   // the host's own revival was asked about before it was done
             const u64 id = g ? Name(2, g) : kEveryCamp;
@@ -1363,10 +1535,12 @@ private:
         for (const u64 e : all) own[ViewId(e)] = ViewBits(e);
         others_near_ = false;
         others_.clear();
+        with_me_ = {session::Self()};
         for (const auto& u : session::All(kPresence)) {
             PresenceWire w;
             if (MadeBy(u.key) == session::Self() || u.data.empty() || !Load(u.data[0], w) || w.area != g_world.area) continue;
             others_.push_back({w.pos[0], w.pos[1], w.pos[2]});
+            with_me_.insert(MadeBy(u.key));
             others_near_ |= Dist(w.pos, g_world.pos) < 500;
         }
     }
@@ -1416,8 +1590,10 @@ private:
             if (s != seen.end() || !r.seen_ms) r.seen_ms = now;
             const u64 idle = now - r.seen_ms;
             const bool boss = r.has_static && Unique(r.st.type);
-            if (r.down() ? r.has_static && !r.st.full && idle > 60000 && (boss || now - r.down_ms > kForgetBt) : idle > (boss ? kForgetBoss : kForgetIdle)) {
+            const bool made = made_.count(i->first) != 0;
+            if (made ? idle > (r.down() ? 60000 : kForgetMade) : r.down() ? r.has_static && !r.st.full && idle > 60000 && (boss || now - r.down_ms > kForgetBt) : idle > (boss ? kForgetBoss : kForgetIdle)) {
                 session::Remove(MakeKey(kEnemy, i->first));
+                ForgetMade(i->first);
                 i = recs_.erase(i);
                 continue;
             }
@@ -1425,6 +1601,7 @@ private:
             else if (!there.count(r.owner)) Seize(i->first, r);   // gone or loading, and nobody else sees it
             ++i;
         }
+        for (auto i = made_.begin(); i != made_.end();) { const auto m = i++; if (!Of(m->first) && now - m->second.ms > 15000) ForgetMade(m->first); }
         for (auto& [id, c] : camps_) {
             const std::size_t n = c.phase.size();
             std::erase_if(c.phase, [&](const auto& x) { return !there.count(x.first); });
@@ -1435,7 +1612,8 @@ private:
             std::erase_if(b.in, [&](const auto& x) { return !there.count(x.first); });
             if (n && b.in.empty()) { b.w.active = 0; session::Put(MakeKey(kBoss, id), 0, b.w); }
         }
-        std::lock_guard l(g_near_mutex);
+        const std::unique_lock l(g_near_mutex, std::try_to_lock);
+        if (!l) return;                                           // the network asks: in half a second again
         g_player_at.clear();
         for (const auto& [p, t] : there) { g_player_at[p].area = t.area; ToFloat(t.pos.data(), g_player_at[p].pos); }
         g_enemy_at.clear();
@@ -1488,6 +1666,7 @@ private:
             if (to == kNobody) to = best([&](PlayerId, u16 bits) { return r.down() || up(bits); });
         }
         else if (!r.has_static || (!r.st.led && !Drawn(r.st.type))) return;   // these think in every game: no reason to move them
+        else if (Helper(r.st.type)) return;                       // his player's, as long as his game has him
         else if (r.st.led && Boss(r.st.type)) {
             // A boss fights the player whose game leads it. Everybody around it has his turn.
             std::vector<Turn> all;
@@ -1504,12 +1683,22 @@ private:
         else {
             const u64 held = now - r.held_ms;
             const double d = dist(r.owner);
-            const bool fights = cur->second & kEngaged, sees = cur->second & kNoticed;
-            if (Leaves(Drawn(r.st.type), fights, sees, held)) to = best([&](PlayerId, u16 bits) { return fit(bits) && (bits & kEngaged); });
-            if (to == kNobody && Leaves(false, fights, sees, held))
-                to = best([&](PlayerId p, u16 bits) { return fit(bits) && ((bits & (kEngaged | kNoticed)) || (dist(p) < 8 && d > 12)); });
-            if (to == kNobody && (fights || sees)) to = best([&](PlayerId p, u16 bits) { return fit(bits) && (bits & kEngaged) && TurnsTo(d, dist(p), held); });
-            if (to == kNobody && held > 10000 && !fights) to = best([&](PlayerId p, u16 bits) { return fit(bits) && dist(p) + 15 < d; });
+            const bool fights = cur->second & kEngaged;
+            if (!kTurnsAtOnce) {
+                const bool sees = cur->second & kNoticed;
+                if (Leaves(Drawn(r.st.type), fights, sees, held)) to = best([&](PlayerId, u16 bits) { return fit(bits) && (bits & kEngaged); });
+                if (to == kNobody && Leaves(false, fights, sees, held)) to = best([&](PlayerId p, u16 bits) { return fit(bits) && ((bits & (kEngaged | kNoticed)) || (dist(p) < 8 && d > 12)); });
+                if (to == kNobody && (fights || sees)) to = best([&](PlayerId p, u16 bits) { return fit(bits) && (bits & kEngaged) && ClearlyNearer(d, dist(p), held); });
+            } else if (Drawn(r.st.type)) {
+                if (Leaves(true, fights, false, held)) to = best([&](PlayerId, u16 bits) { return fit(bits) && (bits & kEngaged); });
+            } else {
+                std::vector<Aim> all;
+                const double here[3] = {r.to.pos[0] / 100.0, r.to.pos[1] / 100.0, r.to.pos[2] / 100.0};   // he himself, not his camp
+                if (r.has_pose) for (const auto& [p, bits] : by)
+                    all.push_back({p, (p == r.owner ? up(bits) : fit(bits)) && !there.at(p).dead, (bits & kEngaged) != 0, (bits & kNoticed) != 0, Dist(there.at(p).pos.data(), here)});
+                to = TurnsTo(all, r.owner, r.has_gauges ? r.g.alert : 0, held);
+            }
+            if (to == kNobody && held > 10000 && !fights && !(kTurnsAtOnce && r.has_gauges && r.g.alert >= kWary)) to = best([&](PlayerId p, u16 bits) { return fit(bits) && dist(p) + 15 < d; });
         }
         if (to == kNobody || !session::SetOwner(MakeKey(kEnemy, id), to)) return;
         r.led[r.owner] = now;
@@ -1545,6 +1734,7 @@ private:
             h = Fnv(&id, 8, h); h = Fnv(&r->owner, 1, h); h = Fnv(&r->life.serial, 4, h); h = Fnv(&r->life.defeat, 1, h);
         }
         for (const auto& [id, c] : camps_) { h = Fnv(&id, 8, h); h = Fnv(&c.w.phase, sizeof c.w - offsetof(CampWire, phase), h); }
+        for (const auto& [id, m] : made_) { h = Fnv(&id, 8, h); h = Fnv(&m.w, sizeof m.w, h); h = Fnv(m.claims.data(), m.claims.size() * sizeof(Claim), h); }
         for (const auto& [id, b] : bosses_) { h = Fnv(&id, 8, h); h = Fnv(&b.w.active, sizeof b.w - offsetof(BossWire, active), h); }
         return h;
     }
@@ -1553,12 +1743,19 @@ private:
     std::unordered_map<u64, std::pair<u64, PlayerId>> drivers_;       // host: vehicle -> the rider who leads instead of a driver (0: there is one), and who has him
     std::map<u64, CampRec> camps_;
     std::map<u64, BossRec> bosses_;
+    std::map<u64, MadeRec> made_;                 // those made in the middle of play, by their name as an enemy
+    std::map<u64, Copied> copies_;                // of them, the ones that others' games made and this one after them
+    std::map<Guid, u64> told_;                    // this game's own, and when the host was told
+    std::unordered_set<PlayerId> with_me_;        // who is in this game's area
+    Setups setups_;
     std::map<PlayerId, std::map<u64, u16>> views_;
     std::unordered_map<u64, Local> locals_;       // by ContentID
     std::unordered_map<u64, u64> by_id_;
     std::unordered_set<u64> ambiguous_;
     std::unordered_map<u64, int> reported_;       // camp phases as told to the host
     std::vector<Inbox> inbox_;
+    Asked asked_;                                 // what this game asked the host for its camps
+    Heard heard_;                                 // host: the numbers of those that came
     std::unordered_map<u64, std::pair<u8*, u8*>> owed_;   // by ContentID: the entity of a brain still off, and its walker
     std::unordered_map<u64, u64> healed_;         // camps stood up once more in this world, and when
     std::unordered_map<u64, Local> fallen_;       // dead here and the body gone, before everybody knew: only its numbers are of use
@@ -1569,6 +1766,9 @@ private:
     std::vector<std::array<double, 3>> others_;   // where the other players in this area are
     u32 serial_ = 0, births_ = 0;
     double ms_ = 0;                               // the session's clock, once a frame
+    std::chrono::steady_clock::time_point lap_;
+    double slowest_ms_ = 0;
+    const char* slowest_ = "";
     std::atomic<i64> spent_{0};                   // what this costs the game's frame, for the counters
     int frames_ = 0;
     int drive_ = 1;                               // 0 off, 1 as needed, 2 always the heavy call
@@ -1600,7 +1800,7 @@ std::string Enemies::Command(const std::vector<std::string>& a) {
         for (const auto& [id, c] : camps_) if (c.w.phase) alarms += (alarms.size() > 1 ? "," : "") + Json().Raw("camp", Hex(id)).Int("phase", c.w.phase).Object();
         for (const auto& [id, b] : bosses_) if (b.w.active) areas += (areas.size() > 1 ? "," : "") + Json().Raw("area", Hex(id)).Int("players", static_cast<i64>(b.in.size())).Object();
         j.Bool("acting", Acting()).Int("here", static_cast<i64>(locals_.size())).Int("mine", mine).Int("frozen", frozen).Int("foreign", foreign).Int("zombies", zombies)
-            .Int("ambiguous", static_cast<i64>(ambiguous_.size())).Raw("kinds", k.Object()).Raw("alarms", alarms + "]").Raw("areas", areas + "]");
+            .Int("ambiguous", static_cast<i64>(ambiguous_.size())).Raw("kinds", k.Object()).Str("slowest", Fmt("%s %.1f ms", slowest_, slowest_ms_)).Raw("alarms", alarms + "]").Raw("areas", areas + "]");
         return Ok(j.Fields());
     }
     if (cmd == "objects") {               // the table alone, whether or not anything of it is here
@@ -1612,6 +1812,14 @@ std::string Enemies::Command(const std::vector<std::string>& a) {
                 .Num("life", r.has_gauges ? r.g.frac[0] / 65535.0 : -1).Num("x", r.to.pos[0] / 100.0, 1).Num("y", r.to.pos[1] / 100.0, 1).Num("z", r.to.pos[2] / 100.0, 1).Object();
         }));
     }
+    if (cmd == "made")
+        return Ok("\"made\":" + JsonList(made_, [&](const auto& x) {
+            const MadeRec& m = x.second;
+            const auto c = copies_.find(x.first);
+            const u8* own = OwnBody(m);
+            return Json().Raw("id", Hex(x.first)).Str("type", TypeName(m.w.type)).Int("by", m.w.by).Str("setup", Str(m.w.setup)).Str("body", Str(own ? At<Guid>(own, 0x10) : m.w.body)).Int("claims", static_cast<i64>(m.claims.size()))
+                .Int("copy", c == copies_.end() ? -1 : c->second.tries).Bool("here", by_id_.count(x.first) != 0).Object();
+        }));
     if (cmd == "drive" && a.size() > 1) {
         drive_ = arg == "off" ? 0 : arg == "place" ? 2 : 1;
         if (arg == "set") for (auto& [cid, l] : locals_) l.heavy = false;
@@ -1632,6 +1840,7 @@ std::string Enemies::Command(const std::vector<std::string>& a) {
             Json j;
             j.Raw("id", Hex(l.id)).Raw("cid", Hex(l.cid)).Str("type", TypeName(l.type)).Num("dist", x.first, 1).Int("owner", r ? r->owner : -1).Bool("full", l.full).Bool("led", l.led).Bool("frozen", l.frozen).Bool("awake", l.awake)
                 .Num("life", g.value, 1).Num("max", g.max, 1).Int("defeat", d == kAlive ? -1 : d).Int("table", r && r->down() ? r->life.defeat : -1);
+            if (const Alert* a = l.camp ? AlertOf(l.cid, l.low) : nullptr) j.Int("alert", a->level).Num("sure", a->sure, 0);
             if (l.camp) j.Raw("camp", Hex(l.camp));
             j.Num("x", Pos(l.e)[0]).Num("y", Pos(l.e)[1]).Num("z", Pos(l.e)[2]).Num("yaw", std::atan2(Forward(l.e)[1], Forward(l.e)[0]), 3).Str("guid", Str(l.guid)).Int("name", l.hash);
             if (const auto at = LimbsAt(l.e); !at.empty()) j.Raw("limbs", JsonList(at, [](float f) { return Fmt("%.3f", f); }));
@@ -1639,6 +1848,16 @@ std::string Enemies::Command(const std::vector<std::string>& a) {
             if (r && r->to.seat) j.Raw("ride", Hex(r->to.ride)).Bool("ride_here", VehicleBy(r->to.ride));
             if (const u8* v = VehicleOf(l.e)) j.Raw("in", Hex(VehicleName(v)));
             return j.Object();
+        }));
+    }
+    if (cmd == "bodies") {                // also who lies there or sleeps, and has none of the parts `near` asks for
+        const double within = a.size() > 1 ? std::atof(a[1].c_str()) : 150;
+        std::vector<const Local*> v;
+        for (const auto& [cid, l] : locals_) if (Lives(l.e, cid) && Dist(Pos(l.e), g_world.pos) <= within) v.push_back(&l);
+        return Ok("\"bodies\":" + JsonList(v, [&](const Local* l) {
+            const Rec* r = Of(l->id);
+            return Json().Raw("id", Hex(l->id)).Str("type", TypeName(l->type)).Raw("flags", Hex(Flags(l->e))).Bool("awake", Awake(l->e)).Int("last", l->last == kAlive ? -1 : l->last).Int("table", r && r->down() ? r->life.defeat : -1)
+                .Num("dist", Dist(Pos(l->e), g_world.pos), 1).Num("x", Pos(l->e)[0], 1).Num("y", Pos(l->e)[1], 1).Num("z", Pos(l->e)[2], 1).Object();
         }));
     }
     if (cmd == "camps") {
@@ -1692,7 +1911,7 @@ std::string Enemies::Command(const std::vector<std::string>& a) {
         else ReviveCore(cid, &cid);
         return Ok(Json().Raw("camp", Hex(CampName(info))).Fields());
     }
-    if (cmd == "hit" || cmd == "kill" || cmd == "own" || cmd == "freeze") {
+    if (cmd == "hit" || cmd == "kill" || cmd == "own" || cmd == "freeze" || cmd == "tie") {
         const u64 id = Find(arg);
         Local* l = Here(id);
         Rec* r = Of(id);
@@ -1712,12 +1931,18 @@ std::string Enemies::Command(const std::vector<std::string>& a) {
             Switch(l->e, !on);
             return Ok(j.Fields());
         }
+        if (cmd == "tie") {               // as the rope does in the end
+            if (!(GaugeOf(Life(l->comp), kRestrained).on & 1)) return Fail("this kind cannot be tied up");
+            EmptyRope(l->comp);
+            Give(l->comp, Blank(0, 0));
+            return Ok(j.Fields());
+        }
         const bool faint = a.size() > 2 && a.back() == "faint";
         if (cmd == "kill") Strike(l->comp, 1e6f, faint);
         else Strike(l->comp, a.size() > 2 ? static_cast<float>(std::atof(a[2].c_str())) : 10.0f, faint);
         return Ok(j.Fields());
     }
-    return Fail("state | hash | objects | near [m] | camps | territories | hit <id> <damage> [faint] | kill <id> [faint] | alert, reset, revive <camp> | boss <territory> | own <id> <player> | freeze <id> 0|1 | drive set|place|off");
+    return Fail("state | hash | objects | made | near [m] | bodies [m] | camps | territories | hit <id> <damage> [faint] | kill <id> [faint] | tie <id> | alert, reset, revive <camp> | boss <territory> | own <id> <player> | freeze <id> 0|1 | drive set|place|off");
 }
 }  // namespace
 

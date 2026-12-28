@@ -2,10 +2,13 @@
 // Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // The decisions about enemies that need no game. tests/enemies_tests.cpp.
+#include <algorithm>
+#include <cmath>
 #include <map>
 #include <vector>
 
 #include "../../core/replica.hpp"
+#include "../common.hpp"
 
 namespace st2::npc {
 
@@ -24,18 +27,33 @@ constexpr bool AtPlayer(bool was, double metres) { return metres < (was ? 4 : 2)
 // thinks in every game (plain) is with whoever it is at, even if the owner has it in sight.
 constexpr bool Leaves(bool plain, bool owner_fights, bool owner_sees, u64 held) { return !owner_fights && (plain ? held > 500 : !owner_sees && held > 3000); }
 
-// Two players fight one enemy: he sees only the one whose game thinks for him. So he goes to the other as soon as that one is clearly nearer,
-// as he would turn to him if he saw both. Clearly, or he would go back and forth, and forget each time what he was about.
-constexpr bool TurnsTo(double owner, double other, u64 held) { return held > 8000 && other + 5 < owner && other < owner * 0.6; }
+// Two players fight one enemy: he goes to the other as soon as that one is clearly nearer. Clearly, or he would go back and forth, and forget
+// each time what he was about.
+constexpr bool ClearlyNearer(double owner, double other, u64 held) { return held > 8000 && other + 5 < owner && other < owner * 0.6; }
+
+// Whom an enemy would turn to if he saw everybody. He sees only the player whose game thinks for him, so the host judges in his place, by what
+// each player's game says: how near, whether he was hit from there, whether that player stands before his eyes, and whether he has noticed
+// the one he is with. That one keeps him unless somebody else is clearly the better aim: he would go back and forth, and begin anew each time.
+struct Aim { PlayerId who; bool can, hit, seen; double metres; };
+constexpr int kWary = 2;                   // from this level on he has noticed somebody (0 calm .. 4 alarmed)
+constexpr double Pull(const Aim& a, bool noticed) { return (a.metres + 2) * (a.hit ? 0.5 : 1) * (a.seen ? 0.7 : 1) * (noticed ? 0.7 : 1); }   // the less, the more
+inline PlayerId TurnsTo(const std::vector<Aim>& all, PlayerId owner, int level, u64 held) {
+    if (held < (level >= kWary ? 5000u : 1500u)) return kNobody;
+    double mine = 1e18, best = 1e18;
+    for (const Aim& a : all) if (a.who == owner && a.can) mine = Pull(a, level >= kWary);
+    PlayerId to = kNobody;
+    for (const Aim& a : all) if (a.who != owner && a.can && (a.hit || a.seen || a.metres < 8)) if (const double p = Pull(a, false); p < best) { best = p; to = a.who; }
+    return best < mine * 0.7 ? to : kNobody;
+}
 
 // A boss goes for one player: the one whose game leads it. Who gets it next, or nobody: it stays. Everybody who fights it or stands near has
 // his turn, whoever waited longest first, so that none of them is safe beside it; a player who is dead or gone gives it up at once.
 struct Turn { PlayerId who; bool can, fights; double metres; u64 last_ms; };   // last_ms: when he had it last, 0 never
-constexpr u64 kBossTurn = 15000;
+constexpr u64 kBossTurn = 15000, kBossIdle = 3000;   // idle: with a player who is far away and does nothing to it
 inline PlayerId NextTurn(const std::vector<Turn>& all, PlayerId owner, u64 held) {
-    bool stays = false;
-    for (const Turn& t : all) stays |= t.who == owner && t.can;
-    if (stays && held < kBossTurn) return kNobody;
+    bool stays = false, idle = false;
+    for (const Turn& t : all) if (t.who == owner && t.can) { stays = true; idle = !t.fights && t.metres > 50; }
+    if (stays && held < (idle ? kBossIdle : kBossTurn)) return kNobody;
     const Turn* best = nullptr;
     for (const Turn& t : all) {
         if (t.who == owner || !t.can || (stays && !t.fights && t.metres > 50)) continue;
@@ -119,5 +137,58 @@ private:
     struct One { u64 ms; std::map<PlayerId, u64> by; };
     std::vector<One> v_;
 };
+
+// What this game asked for a camp, kept until the line has surely carried it: a line that is dead but not given up yet loses an event without a
+// word. After a reconnect the latest are said again, and whoever hears them knows each by its number.
+class Asked {
+public:
+    static constexpr u64 kKeep = 60000;        // a line is given up after 10 s of silence, and is mostly back within the minute
+    void Add(u64 number, Bytes data, u64 now) { Drop(now); v_.push_back({number, now, std::move(data)}); }
+    std::vector<Bytes> Again(u64 now) { Drop(now); std::vector<Bytes> out; for (const One& x : v_) out.push_back(x.data); return out; }
+    void Clear() { v_.clear(); }
+private:
+    struct One { u64 number, ms; Bytes data; };
+    void Drop(u64 now) { std::erase_if(v_, [&](const One& x) { return now - x.ms > kKeep; }); }
+    std::vector<One> v_;
+};
+class Heard {                                  // the other side of it
+public:
+    bool New(u64 number) {
+        if (std::find(v_.begin(), v_.end(), number) != v_.end()) return false;
+        if (v_.size() >= 256) v_.erase(v_.begin());
+        v_.push_back(number);
+        return true;
+    }
+private:
+    std::vector<u64> v_;
+};
+
+// Enemies a game made in the middle of play, as the host keeps them. An alarm rings in every game, and each may send its own reinforcements:
+// what two games made from the same thing, about the same time and place, is one enemy with a body in both, and is not made a second time.
+#pragma pack(push, 1)
+struct Claim { PlayerId who; Guid body; };     // which entity is this one in that player's game
+struct MadeWire { u8 type = 0; PlayerId by = kNobody; Guid setup, body; float pos[3]{}; };
+#pragma pack(pop)
+struct MadeRec {
+    MadeWire w;
+    std::vector<Claim> claims;                 // of the others: whose own game made it too
+    u64 ms = 0;
+    Guid BodyIn(PlayerId p) const { for (const Claim& c : claims) if (c.who == p) return c.body; return p == w.by ? w.body : Guid{}; }
+    // By the body alone, those are never the same in two games: a player who comes back may have another number, and somebody else his old one.
+    bool Is(const Guid& body) const { return body == w.body || std::any_of(claims.begin(), claims.end(), [&](const Claim& c) { return c.body == body; }); }
+};
+constexpr u64 kTogether = 20000;
+constexpr double kNearby = 80;                 // m: the games' spawn points for one alarm are around one camp
+constexpr u64 kOwnFirst = 3000;                // so long a game waits for its own before it makes a copy of another's
+template <class Rows> u64 Twin(const Rows& rows, const MadeWire& w, u64 now) {
+    u64 best = 0;
+    double bd = kNearby;
+    for (const auto& [id, r] : rows) {
+        if (r.w.type != w.type || r.w.setup != w.setup || now - r.ms > kTogether || r.BodyIn(w.by)) continue;
+        const double d = std::hypot(static_cast<double>(r.w.pos[0]) - w.pos[0], static_cast<double>(r.w.pos[1]) - w.pos[1], static_cast<double>(r.w.pos[2]) - w.pos[2]);
+        if (d < bd) { bd = d; best = id; }
+    }
+    return best;
+}
 
 } // namespace st2::npc

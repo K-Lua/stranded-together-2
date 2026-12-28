@@ -7,6 +7,12 @@
 
 namespace st2::shared_world {
 
+// Complete, but never seen in the real game: off, so vehicles do as in 0.4.0. What each is and how to test it: docs/live-world.md, "Switched off".
+constexpr bool kShareHits = false;             // the owner is told of hits, a copy itself takes none
+constexpr bool kShareLamps = false;            // the driver's headlight switch, on the others' copies
+constexpr bool kOneOfTwo = false;              // a vehicle made twice for one request: the second goes
+constexpr bool kTellTakenDown = false;         // a vehicle a guest took apart while his line was down is gone for all afterwards
+
 constexpr double kOnTop = 0.6;                 // metres above the vehicle's origin, which is on the ground while it stands
 constexpr float kNudge = 2;                    // metres per second
 
@@ -50,6 +56,11 @@ inline bool RestAgain(bool fresh, double off, float turn, std::uint64_t since_la
     if (fresh) return off > 0.4 || turn > 0.12f;
     return off > 4 ? since_last > 30000 : off > 0.3 && since_last > 4000 && tries < 3;
 }
+
+// This game took life from a vehicle that another player's game keeps. He is told of what his own game does not see: a hit by the player here, and any
+// hit while he himself is too far away for the vehicle to be loaded there.
+constexpr double kSees = 200;                  // metres
+inline bool Told(bool mine, bool owner_sees) { return mine || !owner_sees; }
 
 // The enemies tell which vehicle they put right in this frame, and how fast it goes. Game thread.
 void Led(const std::uint8_t* vehicle, const double* pos, const float* axes, const float* speed);

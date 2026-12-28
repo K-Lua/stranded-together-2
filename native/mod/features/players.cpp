@@ -181,6 +181,13 @@ public:
         for (const auto& u : session::All(kLook)) Look(u);
     }
 
+    // The others go by this list and touch what it names: it must not outlive the bodies.
+    void Stopped() override {
+        g_drawn.clear();
+        echo_.reset();
+        others_.clear();
+    }
+
     void Before(float) override {
         if (measures_) for (auto& [id, r] : others_) if (VehicleOf(id) == r.ride) Measure(r, r.drawn);   // as the last frame left them
         bodies::Observe(g_world.in ? g_world.entity : nullptr);
@@ -227,14 +234,16 @@ public:
         ++counters["frames_out"];
     }
 
-    // players echo <model>|off      players list      players seats: how the others sat in their vehicles since the last question
+    // players echo <model> [metres to his right] [metres ahead]      players echo off      players list      players seats: how the others sat in their vehicles since the last question
     std::string Command(const std::vector<std::string>& a) override {
-        if (a.size() == 2 && a[0] == "echo") {
+        if (a.size() >= 2 && a[0] == "echo") {
             echo_.reset();
             if (a[1] == "off") return Ok();
             if (!bodies::FindKind(a[1])) return Fail("no such model");
             echo_ = std::make_unique<Remote>();
             echo_->model = a[1];
+            echo_at_[0] = a.size() > 2 ? static_cast<float>(std::atof(a[2].c_str())) : 1.5f;
+            echo_at_[1] = a.size() > 3 ? static_cast<float>(std::atof(a[3].c_str())) : 0;
             return Ok();
         }
         if (a.size() == 1 && a[0] == "seats") {
@@ -259,7 +268,7 @@ public:
             if (echo_) add("echo", *echo_);
             return Ok("\"players\":[" + s + "]");
         }
-        return Fail("echo <model>|off, list, seats");
+        return Fail("echo <model> [right] [ahead], echo off, list, seats");
     }
 
 private:
@@ -282,7 +291,8 @@ private:
         f.area = g_world.area;
         // Who died lies there for the others too, until he is in the Seam (25 m above the ground) or in a scene of his own.
         const bool lies = g_world.phase == Phase::dead && !g_world.bit(6) && !g_world.bit(10) && !g_world.bit(20);
-        f.flags = g_world.in && (g_world.phase == Phase::world || lies) && (transfer::InSession() || !session::Up()) ? 1 : 0;
+        // In a hot spring he sits undressed, and his body here has its suit on: nobody is better than that, and his name says where he is.
+        f.flags = g_world.in && (g_world.phase == Phase::world || lies) && !g_world.bit(27) && (transfer::InSession() || !session::Up()) ? 1 : 0;
         if (!g_world.in || !bodies::Usable(g_world.entity)) { f.flags = 0; f.pose = pose_; return true; }
         const Transform t = At<Transform>(g_world.entity, 0xE8);
         std::copy(t.pos, t.pos + 3, f.pos);
@@ -428,6 +438,7 @@ private:
         d.entity = r.body->entity();
         d.model = k->name;
         d.late = late;
+        d.foot = f.flags & 2;
         std::copy(t.pos, t.pos + 3, d.pos);
         if (!r.body->Head(d.head)) { std::copy(t.pos, t.pos + 3, d.head); d.head[2] += 1.7; }
         g_drawn.push_back(std::move(d));
@@ -442,7 +453,7 @@ private:
         const double now = static_cast<double>(NowMs());
         f.ms = now;
         const Transform t = ToTransform(f);
-        for (int i = 0; i < 3; ++i) f.pos[i] += t.rot[i] * 1.5;
+        for (int i = 0; i < 3; ++i) f.pos[i] += t.rot[i] * echo_at_[0] + t.rot[3 + i] * echo_at_[1];
         if (echo_->frames.empty() || f.ms - echo_->frames.back().ms >= 33) echo_->Add(f, now);
         Frame old;
         if (echo_->At(now - 1000, old)) Put(*echo_, old, players::kEcho, 1000);
@@ -469,6 +480,7 @@ private:
 
     std::map<PlayerId, Remote> others_;
     std::unique_ptr<Remote> echo_;
+    float echo_at_[2]{1.5f, 0};
     pose::Pose pose_;
     u32 serial_ = 0;
     u64 next_ = 0;

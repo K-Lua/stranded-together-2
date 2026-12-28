@@ -113,7 +113,12 @@ static void Languages() {
     CHECK(Is(s, "L'hôte a quitté la session"));
 }
 static void HostMenu() {
-    CHECK(!AsksForNew(4, 0) && !AsksForNew(6, 8) && AsksForNew(5, 8) && AsksForNew(6, 4) && AsksForNew(7, 4) && !AsksForNew(4, 4) && !AsksForNew(7, 8));
+    // As seen in the game, New Game and all the way back: the list, the note about saving, the difficulty, "start at it?", the birthday,
+    // the difficulty again (step 4), the list.
+    constexpr Cursor no = Cursor::elsewhere, list = Cursor::main_list, difficulty = Cursor::difficulty;
+    CHECK(!AsksForNew(4, 0, list) && !AsksForNew(6, 8, no) && AsksForNew(5, 8, difficulty) && AsksForNew(6, 4, no) && AsksForNew(7, 4, no));
+    CHECK(AsksForNew(4, 4, difficulty) && !AsksForNew(4, 4, list));
+    CHECK(!AsksForNew(6, 4, list) && AsksForNew(6, 4, difficulty) && !AsksForNew(7, 8, no) && !AsksForNew(4, 4, no) && AsksForNew(5, 8, no));
     CHECK(PressOf(0, 0, false) == Press::resume && PressOf(0, 0, true) == Press::wait);
     CHECK(PressOf(1, 0, true) == Press::new_game && PressOf(2, 0, true) == Press::load && PressOf(3, 0, true) == Press::recap && PressOf(4, 0, true) == Press::updates);
     CHECK(PressOf(0, 1, false) == Press::session && PressOf(1, 1, false) == Press::resume && PressOf(2, 1, false) == Press::new_game && PressOf(3, 1, false) == Press::load && PressOf(4, 1, false) == Press::recap);

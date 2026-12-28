@@ -6,6 +6,7 @@
 #include <ws2tcpip.h>
 #include <mstcpip.h>
 
+#include <atomic>
 #include <cstdio>
 
 #ifndef SIO_UDP_CONNRESET
@@ -54,8 +55,13 @@ Addr UdpTransport::Parse(const std::string& s) {
     return Make(ntohl(ip.s_addr), static_cast<u16>(port));
 }
 
+static std::atomic<u64> s_cut_until{0};
+static bool IsCut() { return GetTickCount64() < s_cut_until; }
+void UdpTransport::Cut(u64 ms) { s_cut_until = GetTickCount64() + ms; }
+
 bool UdpTransport::Send(Addr to, const u8* data, std::size_t size) {
     if (!ok_ || size > kMaxDatagram) return false;
+    if (IsCut()) return true;      // sent, and nothing comes back
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_port = htons(static_cast<u16>(to));
@@ -74,6 +80,7 @@ void UdpTransport::Receive(const std::function<void(Addr, const u8*, std::size_t
             if (WSAGetLastError() == WSAEMSGSIZE) continue;
             return;
         }
+        if (IsCut()) continue;
         sink(Make(ntohl(a.sin_addr.s_addr), ntohs(a.sin_port)), buf, static_cast<std::size_t>(n));
     }
 }

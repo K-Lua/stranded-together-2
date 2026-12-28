@@ -46,6 +46,17 @@ The host gives the seat. `kRider` (type 45), number = the vehicle's, one field: 
 game's way. The host removes it when he says he got off, when the driver is gone for a second or the passenger for five.
 A passenger gets off when nobody is at the wheel any more, when the seat is refused, and when the line is down.
 
+LIVE, one game and two players without one (`tests/live/ride_alone.py`):
+
+| What | Seen |
+|---|---|
+| a friend asks for the seat of a full truck, and the player at a full truck | refused, the ride goes on |
+| the player gets off at 4.9 m/s | on his feet, no life lost, the truck goes on without him, engine 2 |
+| the driver's line is cut without a word | the player is out about 16 s later (10 s until the line counts as down), stands, engine 0 |
+| the passenger's line is cut | his seat is free after about 15 s, the driver drives on |
+| the driver dies | the passenger's seat is free, the truck is there again after the way back, nobody at its wheel |
+| the truck breaks (life 0) | engine 5, both out, he walks |
+
 The others draw his body at the seat of **their** copy of the truck, and `VehicleOf(player)` answers for a passenger as well as for a driver. The seat hangs on a part of the truck that swings on its springs,
 up to 0.2 m against the vehicle's origin. So the frame carries his place relative to that **joint** of the truck (24, found by the name of the helper the mover is attached to), and after the vehicle has moved in a
 frame the body is put exactly there. Before that step it is 24 to 53 mm behind on the average at 10 m/s, up to 0.33 m over a bump (LIVE); at rest 0.1 mm.
@@ -77,6 +88,12 @@ our controller still on it: the engine runs on and one press gets the player in.
 
 It is not given to a vehicle that is asleep, driven, broken or drowned. It is taken off when the friend gets off, when the line drops, and before the local player gets on (`SetDriver` refuses a
 vehicle that has a controller). A vehicle that is no longer there is only forgotten. The controllers are never freed.
+
+**Headlights.** D-pad left, a short press, switches them. The lamps are at vehicle +0xcf0; `VehicleLamps_Update` 0x141f219e0 sets how bright they are (+0x58) in every frame: on while the engine is in state 2, there is
+power (+0x9b4 = 0) and they are wanted. Wanted is +0xa8 bit 6 (the button, 0x140ea29c7), **or that nobody is named as driver** (+0x4b0 = -1; the bit is then cleared). So a friend's copy always had them on. Bit 1 only
+says that they are on. The driver's switch travels in his controls (`dark`). **Switched off in 0.5.0, never seen working** (`kShareLamps`, vehicle_rules.hpp): the mod's detour would give the copy +0xac = 0 and +0xa0 = 0 for the length of the call, the lamps' own way to say "this bright, whatever else". The
+tail lights are another function (0x141f21cb0) and stay. A passenger is named as driver in his own game: there the detour writes the bit anew in every frame, so his button would do nothing.
+The game has sounds named Horn (`DSVehicleSoundResource`), but no button of the player blew one: all of the pad were tried on the truck, alone and with a shoulder button (LIVE). The view button is the shout.
 
 Slots of a controller: dtor, `Update(this, dt)`, clear, `bool Reversing`, `float Brakes`, told.
 

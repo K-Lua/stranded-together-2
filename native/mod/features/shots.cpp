@@ -301,8 +301,9 @@ public:
         plays_ = sees && hook::Install(Damage, &OnDamage, &o_damage) && hook::Install(DamageBt, &OnDamageBt, &o_damage_bt) && hook::Install(Impact, &OnImpact, &o_impact);
         if (!plays_) { state = FeatureState::failed; Note("a hook is missing: the others' shots are neither seen nor heard"); }
         else if (!hook::Install(MuzzleEffects, &OnMuzzle, &o_muzzle)) { state = FeatureState::degraded; Note("launchers make no flash and no sound at the others"); }
-        // Off unless asked for: never watched in a game to the end, least of all when the shooter goes while one plays.
-        glows_ = plays_ && g_set.on("shots.effects", false) && StopEffect && AddEffect && EndEffect && FindEntity && hook::Install(PlayEffect, &OnEffect, &o_effect);
+        // Off unless asked for: seen at the test body only, not with a second game, nor when the shooter goes while one plays.
+        may_glow_ = plays_ && StopEffect && AddEffect && EndEffect && FindEntity && hook::Install(PlayEffect, &OnEffect, &o_effect);
+        glows_ = may_glow_ && g_set.on("shots.effects", false);
         ejects_ = plays_ && g_set.on("shots.shells", true) && ShellSystem && GameWorld && hook::Install(EjectShell, &OnEject, &o_eject);
     }
     void SessionStart() override { due_.clear(); launches_.clear(); watched_.clear(); shown_.clear(); shells_.clear(); }
@@ -371,11 +372,12 @@ public:
         }
     }
 
-    // state | effects: what plays at the weapons on Sam now | echo 0|1: the test body of `players echo` fires what this player fires
+    // state | effects: what plays at the weapons on Sam now | echo 0|1: the test body of `players echo` fires what this player fires | glow 0|1: effects that last, on or off
     std::string Command(const std::vector<std::string>& a) override {
         const std::string c = a.empty() ? "state" : a[0];
         if (c == "echo" && a.size() == 2) { echo_ = a[1] != "0"; return Ok(); }
-        if (c != "state" && c != "effects") return Fail("state | effects | echo 0|1");
+        if (c == "glow" && a.size() == 2) { glows_ = may_glow_ && a[1] != "0"; return glows_ == (a[1] != "0") ? Ok() : Fail("not possible in this game"); }
+        if (c != "state" && c != "effects") return Fail("state | effects | echo 0|1 | glow 0|1");
         if (!g_world.in) return Fail("no world");
         if (c == "effects") return Ok("\"weapons\":" + JsonList(Own(), [](u8* w) {
             std::string names;
@@ -478,6 +480,13 @@ private:
     }
 
     // ---- empty shells
+    // Water, a charge or a bola leaves nothing behind: the weapon throws all the same, a kind for which the game has no shell.
+    static bool Throws(const u8* ammo) {
+        const u8* system = *ShellSystem;
+        if (!system || !ammo) return false;
+        const u32 kind = At<u32>(ammo, 0x28);
+        return kind < 11 && kind < At<u32>(system, 0x70) && At<void*>(system, 0x18 + kind * 8);
+    }
     void Tell(const std::vector<Thrown>& thrown) {
         std::map<Guid, std::pair<shots::Shells, std::vector<shots::Shell>>> all;
         for (const Thrown& t : thrown) {
@@ -494,6 +503,7 @@ private:
             const auto& [s, v] = x;
             u8* w = FindEntity(nullptr, &weapon);
             if (!w || (!s.enemy && !s.piece)) continue;
+            if (!Throws(AmmoById(nullptr, s.ammo))) continue;
             const Bytes b = shots::Write(s, v);
             if (echo_ && !s.enemy) Shells(players::kEcho, b.data(), b.size());
             Tell(kEvShells, b, &At<double>(w, 0xE8), shots::kShellTell);
@@ -517,12 +527,11 @@ private:
         u8* copy = s.enemy ? enemies::Copy(s.enemy) : nullptr;
         u8* held = s.enemy ? copy ? WeaponOf(copy, s.weapon) : nullptr : players::Worn(from, s.piece);
         if (!held || Dist(&At<double>(held, 0xE8), g_world.pos) > shots::kShellSight) return "shells_not_here";
-        const u32 kind = At<u32>(ammo, 0x28);
-        if (kind >= At<u32>(system, 0x70) || kind >= 11 || !At<void*>(system, 0x18 + kind * 8)) return "shells_unknown";
+        if (!Throws(ammo)) return "shells_unknown";
         if (std::abs(static_cast<i64>(At<u32>(world, 0x4AB0)) - static_cast<i64>(At<u32>(world, 0x4B68))) < 200) return "shells_full";
         struct Record { u64 kind; float scale, a, b, none; bodies::Transform at; float pad[2]; float v[4], spin[4]; };
         static_assert(sizeof(Record) == 0x80 && offsetof(Record, at) == 0x18 && offsetof(Record, v) == 0x60);
-        Record r{kind, At<float>(ammo, 0xE4), 4.f, 4.8f, 0, {}, {}, {}, {}};
+        Record r{At<u32>(ammo, 0x28), At<float>(ammo, 0xE4), 4.f, 4.8f, 0, {}, {}, {}, {}};
         double place[3], v[3];
         const float* axes = &At<float>(held, 0x100);
         shots::OutOf(axes, x.at, place);
@@ -629,7 +638,7 @@ private:
         SoundSubmit(*SoundSystem, &s);
     }
 
-    bool on_ = true, plays_ = false, echo_ = false, glows_ = false, ejects_ = false;
+    bool on_ = true, plays_ = false, echo_ = false, glows_ = false, may_glow_ = false, ejects_ = false;
     u32 world_ = 0, serial_ = 0;
     std::deque<Shot> due_;
     std::map<u64, Rate> launches_;          // shots without a bullet, by the shooter

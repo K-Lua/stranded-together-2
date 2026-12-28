@@ -48,6 +48,11 @@ bind::Fn<void(u8* resource)> InitResource{"players", "EntityResource_Init"};
 bind::Fn<u8*(void* container, const void* type)> FindComponent{"players", "EntityFindComponent"};
 bind::Fn<u8*(u8* e, u8* resource, u8 replace)> CreateComponent{"players", "Entity_CreateComponent"};
 bind::Fn<float*(u8* mover, float* out)> MoverMatrix{"players", "PhysicsCharacterMoverRigidBody_GetMatrix"};
+bind::Fn<Transform*(u8* mover, Transform* out, u64 more)> MoverWhere{"players", "PhysicsCharacterMover_GetTransform"};
+bind::Fn<void(u8* wheel, u8* vehicle, float dt)> SpinWheel{"players", "VehicleWheel_UpdateSpin"};
+bind::Fn<float*(u8* bodies, float* place, const u8* id)> BodyPlace{"players", "PhysicsBodies_GetPosition"};
+bind::Fn<float*(u8* bodies, float* turn, const u8* id)> BodyTurn{"players", "PhysicsBodies_GetRotation"};
+bind::Fn<void(float* out, const float* turn)> TurnMatrix{"players", "Quat_ToMatrix"};
 bind::Fn<void(u8* controller, u8 on)> ShowPart{"players", "ArtPartController_SetVisible"};
 bind::Fn<void(u8* child, u8* parent, const Guid* mount, u8 remove_with_parent)> AttachTo{"players", "Entity_SetParentAndAttachToHelperByUUID"};
 bind::Fn<void(u8* e, u8 on, u8 a)> SetCollision{"players", "Entity_SetCollision"};
@@ -730,11 +735,12 @@ void Body::Show(const pose::Pose& p) {
     has_pose_ = true;
 }
 void Body::Remove() {
-    AcquireSRWLockExclusive(&g_table);
-    for (Wearer& s : g_sams) if (s.worn == this) s.worn = nullptr;
-    if (worn_ == 1) g_sams[1].model = nullptr;
-    for (std::size_t i = 0; i < kMost; ++i) if (g_bodies[i] == this) { g_models[i] = nullptr; g_bodies[i] = nullptr; }
-    ReleaseSRWLockExclusive(&g_table);
+    {
+        HoldSrw table(&g_table, HoldSrw::exclusive);
+        for (Wearer& s : g_sams) if (s.worn == this) s.worn = nullptr;
+        if (worn_ == 1) g_sams[1].model = nullptr;
+        for (std::size_t i = 0; i < kMost; ++i) if (g_bodies[i] == this) { g_models[i] = nullptr; g_bodies[i] = nullptr; }
+    }
     model_ = nullptr;
     if (info_) {
         g_orphans.push_back({info_, id, asked_ms_, asked_world_});
@@ -766,18 +772,47 @@ std::string Body::Describe() const {
     if (!entity_) return info_ ? "being made" : tries_ >= 3 ? "cannot be made" : "waiting";
     return Fmt("in the world, %u poses%s", animated.load(), !capsule_ ? "" : put_away_ ? ", let through" : ", solid");
 }
-// A wheel asks the mover it touched last where that is, also in the moment in which the mover has left the world and is not yet deleted.
-// The game does not look, and crashes. On the threads of the physics: any place will do, the wheel looks for its ground right after.
-float* (*o_mover_matrix)(u8*, float*) = nullptr;
+// A wheel asks the mover it touched last where that is now, to know how fast it runs over it, also in the moment in which the mover has left the
+// world and is not yet deleted. The game does not look, and crashes. So this is its function once more for the capsules, with that look, and all
+// of it under one hold of the lock the mover's body goes under. For one that is gone: the point it touched has not moved, which is also what the
+// game takes for a wheel without a mover. On the threads of the physics.
+thread_local const u8* t_wheel = nullptr;
+void (*o_spin_wheel)(u8*, u8*, float) = nullptr;
+void OnSpinWheel(u8* wheel, u8* vehicle, float dt) {
+    t_wheel = wheel;
+    o_spin_wheel(wheel, vehicle, dt);
+    t_wheel = nullptr;
+}
+Transform* (*o_mover_where)(u8*, Transform*, u64) = nullptr;
 std::atomic<unsigned> g_asked_gone{0};
-float* OnMoverMatrix(u8* mover, float* out) {
-    if (At<u8*>(mover, 0xD8)) return o_mover_matrix(mover, out);
-    for (int i = 0; i < 16; ++i) out[i] = i % 5 ? 0.f : 1.f;
+Transform* OnMoverWhere(u8* mover, Transform* out, u64 more) {
+    if (At<void*>(At<u8*>(mover, 0), 0x1D0) != reinterpret_cast<void*>(MoverMatrix.at)) return o_mover_where(mover, out, more);
+    alignas(16) float turn[4] = {0, 0, 0, 1}, at[4]{}, m[16]{};
+    double origin[3]{};
+    bool there = false;
+    {
+        HoldSrw hold(mover + 0xD0, HoldSrw::shared);
+        const u8* body = At<u8*>(mover, 0xD8);
+        const u8* world = At<u8*>(mover, 0x58);
+        if (body && world) {
+            there = true;
+            BodyTurn(At<u8*>(body, 0x18) + 0x1C0, turn, body + 0x90);
+            BodyPlace(At<u8*>(body, 0x18) + 0x1C0, at, body + 0x90);
+            std::memcpy(origin, world + 0xF0, sizeof origin);
+        }
+    }
+    TurnMatrix(m, turn);
+    for (int i = 0; i < 9; ++i) out->rot[i] = m[i / 3 * 4 + i % 3];
+    const float* middle = &At<float>(mover, 0xA0);       // of the capsule, seen from its feet
+    for (int i = 0; i < 3; ++i) out->pos[i] = origin[i] + at[i] - (middle[0] * m[i] + middle[1] * m[4 + i] + middle[2] * m[8 + i]);
+    if (there) return out;
     ++g_asked_gone;
+    for (int i = 0; i < 3; ++i) out->pos[i] = t_wheel ? At<double>(t_wheel, 0x60 + 8 * i) - At<float>(t_wheel, 0x50 + 4 * i) : 0;
     return out;
 }
 bool Setup() {
-    hook::Install(MoverMatrix, &OnMoverMatrix, &o_mover_matrix);   // a net only: bodies do without it
+    // A net only: bodies do without it.
+    if (MoverMatrix && BodyTurn && BodyPlace && TurnMatrix && hook::Install(SpinWheel, &OnSpinWheel, &o_spin_wheel)) hook::Install(MoverWhere, &OnMoverWhere, &o_mover_where);
     return hook::Install(Animate, &OnAnimate, &o_animate);
 }
 void Observe(u8* e) {

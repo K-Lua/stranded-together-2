@@ -9,6 +9,7 @@
 #include <sstream>
 #include <thread>
 
+#include "../net/udp_transport.hpp"
 #include "feature.hpp"
 #include "json.hpp"
 #include "platform.hpp"
@@ -125,13 +126,15 @@ std::string Run(const std::string& line) {
         if (a.size() == 2 && a[1] == "load") return transfer::Load(why) ? Feature::Ok() : Feature::Fail(why);
         if (a.size() > 2 && a[1] == "keep") return transfer::Keep(std::string(transfer::After(line, 2)), why) ? Feature::Ok() : Feature::Fail(why);
         if (a.size() > 2 && a[1] == "from") return transfer::From(std::string(transfer::After(line, 2)), why) ? Feature::Ok() : Feature::Fail(why);
-        if (a.size() > 1) return Feature::Fail("save | save load | save keep <absolute path> | save from <absolute path>");
+        if (a.size() == 3 && a[1] == "spoil") { transfer::Spoil(std::atoi(a[2].c_str())); return Feature::Ok(); }
+        if (a.size() > 1) return Feature::Fail("save | save load | save keep <absolute path> | save from <absolute path> | save spoil <copies>");
         return transfer::Snapshot() ? Feature::Ok() : Feature::Fail("busy");
     }
+    if (c == "cut") { UdpTransport::Cut(static_cast<u64>(a.size() > 1 ? Number(a[1]) : 0) * 1000); return Feature::Ok(); }
     if (c == "quit") { session::Stop(); platform::Quit(); return Feature::Ok(); }
     if (probe::Is(c)) return probe::Run(a);
     if (c == "help") {
-        std::vector<std::string> v = {"ping", "status", "pad", "shot", "start", "save", "quit", "log"};
+        std::vector<std::string> v = {"ping", "status", "pad", "shot", "start", "save", "cut", "quit", "log"};
         v.insert(v.end(), probe::kHelp.begin(), probe::kHelp.end());
         for (Feature* f : Features()) v.push_back(f->name);
         return Feature::Ok("\"commands\":" + JsonList(v, Quote));

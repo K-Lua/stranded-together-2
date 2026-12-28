@@ -194,7 +194,7 @@ Hold one Ref per kind of body, not per player.
 
 **Giving a character back.** A minute after the last use (`players::Unused`), and only while the world is there and none of the entities made from it is left: every identity that was made is
 kept until the engine no longer finds it. A character that is wanted again is loaded again (0.1 to 0.8 s). A description of our own holds pointers into the old group, so each load makes a new
-one, with an identity of its own. LIVE
+one, with an identity of its own. LIVE, with eight players and 21 characters: 100 to 400 MB more for seven of them, and nothing of it left a minute after they became Sam again.
 
 ## 5. Creating the body
 
@@ -274,14 +274,15 @@ What to write per joint (`pose::Fit`): the rotation from the wire; translation a
 A body with Sam's proportions takes the plain copy. `tests/pose_tests.cpp` checks feet and hands.
 
 Seen on Tomorrow: standing, walking, crouching, aiming, two cases in her hands, on the bike, in the truck, on a rope, on a ladder (feet on the rungs), wading in a river and in
-the sea. LIVE. Not seen: swimming (the sea's floor is at 99.65, 0.35 m under the surface, and the rivers tried were 0.5 to 0.8 m deep).
+the sea. LIVE. Swimming: in the lake at (985 to 1108, 655), feet at z 106.8 all the way; Tomorrow as the own body and Fragile as a friend swim at the right height, are seen through the water and mirrored in it. LIVE. The sea's floor
+is 0.35 m under the surface, the rivers are 0.5 to 0.8 m deep.
 
 **Parts**: `EnableModelPart` 0x14022D8A0 `(Model*, ModelPartResource*, bool)`, matched by the part's UUID. Hood up = enable 9255213b, disable 63374d43. PROVEN
 
 Joint order: 0 root, 1 hips, 2-5 spine, 6-9 right arm, 10-26 right fingers, 30-31 neck, 32 head, 36-39 left arm, 40-56 left fingers, 63-66 right leg,
 68-71 left leg. The other 21 (27-29, 33-35, 57-62, 67, 72-79, `MTP_*`) are attachment points. Those of the hands (27-29, 57-59) are sent when they leave the bind pose, with their place; the others stay at rest.
 
-The face is a second skeleton (299 joints for Tomorrow) on a child entity. The first version leaves it neutral.
+The face is a second skeleton (299 joints for Tomorrow) on a child entity. It blinks, looks about and speaks: senses.md, section 5.
 
 ## 7. Being solid
 

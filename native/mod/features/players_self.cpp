@@ -109,11 +109,12 @@ public:
             return Ok();
         }
         if (a.size() != 1 || a[0] != "state") return Fail("state, as <character>|picked");
-        return Ok(Json().Str("as", Model()).Bool("shown", shown_).Str("body", body_ ? body_->Describe() : "none").Fields());
+        return Ok(Json().Str("as", Model()).Bool("shown", shown_).Bool("sam_hidden", hidden_ != nullptr).Str("body", body_ ? body_->Describe() : "none").Fields());
     }
 
-private:
     std::string Model() const { return !test_.empty() ? test_ : session::HostRole() || session::GuestRole() ? g_set.model : kHostCharacter; }
+
+private:
     static bool SamSeen() { const u64 f = At<u64>(g_world.entity, 0x98); return (f >> 1 & 1) && !(f >> 2 & 1) && !(f >> 9 & 1); }
     // His Sam, also while the loading screen is still up: the character is on him when the picture comes, textures and all.
     static u8* Sam() {
@@ -182,6 +183,7 @@ private:
 } g_self_view;
 }  // namespace
 
+std::string players::OwnCharacter() { return g_self_view.Model(); }
 bool players::HideSam(u8* sam, u8 covers, bool hide, u8 chosen) {
     const bool done = HideParts(sam, hide);
     HidePieces(sam, covers, hide && done, chosen);

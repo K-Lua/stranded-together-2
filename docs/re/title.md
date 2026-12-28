@@ -53,8 +53,9 @@ The GUID of the resource (+0x10 of it) tells which one it is:
 The list object (menu+0xF8) has vt+0xC0 `SetIndex(list, i, 0, 0, 1)` and vt+0xC8 `GetIndex(list)`. The game puts the cursor on the first entry that shows when the menu comes up; an entry that shows
 up above it later does not move it.
 The state of the page is found by key 0x25: 0x140843BF0(ui + 0x19C0, &key) gives the place in the map there (entries of 0x18 bytes, the object first), `ui = **(void***)0x14623EBF8`. Its
-byte +0x38 is the step: 4 the main list, 5 the difficulty of a new game, 6 on the way out (it stays 6 when the note about the autosave is closed with "back", though the list is there again), 7 the birthday, asked for after the difficulty, or the way back from a page (as 10 options, 11 updates), 8 the load page, 9 the recap. +0x30 is what was chosen: 8 New Game,
-4 a difficulty.
+byte +0x38 is the step: 4 the main list, 5 the difficulty of a new game, 6 on the way out and while a note is open (the one about the autosave, "Start the game at the selected difficulty level?"; it stays 6 when that is closed with "back"), 7 the birthday, asked for after the difficulty, or the way back from a page (as 10 options, 11 updates), 8 the load page, 9 the recap. +0x30 is what was chosen: 8 New Game,
+4 a difficulty. Back from the birthday the difficulty is asked for again and the step is 4 (seen live): the step alone does not say what is on the screen.
+Who has the cursor does: `g_UIInput` 0x1462473F8, +0xA0, the entry and all its parents, menu+0xF8 the main list, menu+0x100 the difficulties (`CursorAt` in title.cpp).
 
 ### The language
 
@@ -117,4 +118,4 @@ the page, its order and its sounds stay the game's. Without any save of the game
 stands on New Game by then, is put on it once.
 Until the mod has looked at its files (well under a second after the menu is there, at most 10 s) Continue answers "not possible now": it might lead hours back.
 Update Overview says "Quit the game to accept the invitation" for half a minute when he accepted one in Steam: a host's game cannot follow it.
-While he answers the questions of a new game (step 5, or 6 and 7 with a difficulty chosen) his guests' line says so.
+While he answers the questions of a new game (the cursor is in the difficulties; or in neither list, and the step is 6 or 7 with a difficulty chosen) his guests' line says so.

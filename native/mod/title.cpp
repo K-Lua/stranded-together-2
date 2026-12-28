@@ -63,6 +63,7 @@ bind::Fn<void(void* string)> String_Release{"menu", "String_Release"};
 bind::Var<char> EmptyString{"menu", "EmptyStringText"};
 bind::Var<u8> Application{"menu", "g_Application"};
 bind::Fn<i32(void* map, const u8* key)> UI_StateIndex{"menu", "UI_StateIndex"};
+bind::Var<u8*> UIInput{"menu", "g_UIInput"};
 
 constexpr u32 kHasSave = 0x7339FA72, kNewGame = 0x06F2B2AF;             // crc32c of the names the page binds to: "is there a save", the text of New Game
 constexpr u32 kContinue = 0x3774B9F7, kLoadGame = 0x43F7DF2A, kRecap = 0x33647238, kUpdates = 0x72AF794D;     // the texts of the others
@@ -141,6 +142,8 @@ void Declined() {
 // it. Without a save of the game's there is nothing to move.
 std::atomic<int> g_offer{0};            // 0 the game's menu, 1 moved, 2 only the first entry is ours
 std::atomic<bool> g_play{false};
+std::atomic<int> g_step{-1};            // Flow()'s step, for the tests
+std::atomic<int> g_cursor{0};           // the same: Cursor
 std::atomic<bool> g_new{false};         // he answers the questions of a new game, or it begins
 std::atomic<bool> g_first{false};       // the first entry has appeared under a list that stood on the second one already
 
@@ -152,12 +155,30 @@ const u8* Flow() {
     const i32 i = UI_StateIndex(map, &key);
     return i < 0 ? nullptr : At<const u8*>(At<u8*>(map, 0), static_cast<std::size_t>(i) * 0x18);
 }
+// The list that has the cursor. The game keeps the entry under it and all that is around it, 0x20 bytes each, every one named by its place + 0x40;
+// in a list of its own while a note is open.
+Cursor CursorAt(const u8* menu) {
+    const u8* focus = UIInput && *UIInput ? At<const u8*>(*UIInput, 0xA0) : nullptr;
+    if (!focus) return Cursor::elsewhere;
+    const std::size_t which = At<i32>(focus, 0x20) ? 0x20 : 0x10;
+    const i32 n = At<i32>(focus, which);
+    const u8* chain = At<const u8*>(focus, which + 8);
+    const u8 *list = At<const u8*>(menu, 0xF8), *difficulty = At<const u8*>(menu, 0x100);
+    for (i32 i = 0; chain && i < n && i < 64; ++i) {
+        const u8* tag = At<const u8*>(chain, static_cast<std::size_t>(i) * 0x20);
+        if (list && tag == list + 0x40) return Cursor::main_list;
+        if (difficulty && tag == difficulty + 0x40) return Cursor::difficulty;
+    }
+    return Cursor::elsewhere;
+}
 void OnHostMenu(u8* menu, float dt) {
     o_menu(menu, dt);
     const u8* flow = Flow();
     if (!flow) return;
     const u8 step = At<u8>(flow, 0x38);
-    g_new = AsksForNew(step, At<i32>(flow, 0x30));
+    g_step = step;
+    g_cursor = static_cast<int>(CursorAt(menu));
+    g_new = AsksForNew(step, At<i32>(flow, 0x30), static_cast<Cursor>(g_cursor.load()));
     if (step != kMainList) return;
     if (void* list = At<void*>(menu, 0xF8); list && g_first.exchange(false)) {
         const auto call = *static_cast<u8***>(list);
@@ -323,6 +344,6 @@ bool Return() {
 }
 std::string Describe() {
     const bool again = [] { std::lock_guard l(g_line_mutex); return g_line_press; }();
-    return Json().Bool("ready", Ready()).Str("line", g_ours ? LineNow() : "").Bool("again", again).Int("hidden", g_hidden).Int("offer", g_offer).Fields();
+    return Json().Bool("ready", Ready()).Str("line", g_ours ? LineNow() : "").Bool("again", again).Int("hidden", g_hidden).Int("offer", g_offer).Int("step", g_step).Int("cursor", g_cursor).Bool("new", g_new).Fields();
 }
 } // namespace st2::title

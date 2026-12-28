@@ -4,6 +4,7 @@
 // docs/re/missions.md says how the game does it, campaign_*.hpp hold one part each.
 #include "campaign_corpus.hpp"
 #include "campaign_facts.hpp"
+#include "campaign_lost.hpp"
 #include "campaign_missions.hpp"
 #include "campaign_places.hpp"
 #include "campaign_scenes.hpp"
@@ -29,12 +30,14 @@ public:
         session::Define(kQpid, "network", t);
         session::Define(kHousehold, "facility", t);
         session::Define(kCorpus, "corpus", t);
+        session::Define(kLost, "lost cargo order", t);
         t.priority = 4;
         t.interval_ms = 50;
         t.players_create = t.dies_with_owner = true;
         session::Define(kScene, "scene", t);
     }
     void Setup() override {
+        g_untried = {g_set.on("campaign.lost_orders", false), g_set.on("campaign.offline_orders", false), g_set.on("campaign.fact_sweep", false)};
         session::OnEvent(kEvMission, false, [this](PlayerId from, Reader& r) { Heard(from, r); });
         const bool facts = facts_.Setup(), missions = missions_.Setup(), scenes = scenes_.Setup(), places = places_.Setup();      // each, whatever the others say
         if (!facts || !missions || !scenes || !places) { state = FeatureState::degraded; Note("some hooks were refused"); }
@@ -42,6 +45,7 @@ public:
     void SessionStart() override {
         Look();
         missions_.SessionStart();
+        lost_.SessionStart();
         facts_.SessionStart();
         places_.SessionStart();
         corpus_.SessionStart();
@@ -58,12 +62,14 @@ public:
         if (turn != Turn::same) {
             const bool loaded = turn == Turn::world;
             missions_.NewWorld(loaded);
+            lost_.NewWorld(loaded);
             facts_.NewWorld(loaded);
             places_.NewWorld(loaded);
             corpus_.NewWorld(loaded);
             scenes_.NewWorld(loaded);
         }
         missions_.Before();     // an order first: it sets most of its facts by itself
+        lost_.Before();
         facts_.Before();
         places_.Before();
         scenes_.Before();
@@ -90,6 +96,7 @@ public:
         if (c == "missions") return Ok(missions_.List(arg(1, "active")));
         if (c == "mission") { const std::string s = missions_.Show(id); return s.empty() ? Fail("no such mission") : Ok(s); }
         for (const u8 op : {kStart, kSuccess, kFail, kCancel}) if (c == OpName(op)) return done(missions_.Press(op, id, static_cast<u32>(std::strtoul(arg(2, "0").c_str(), nullptr, 0))));
+        if (c == "lost") return Ok(lost_.List());
         if (c == "steps") return Ok(facts_.Steps(id));
         if (c == "step") return done(facts_.PressStep(arg(1), arg(2, "1") != "0"));
         if (c == "facts") return Ok(facts_.List(arg(1, "recent")));
@@ -102,10 +109,11 @@ public:
         if (c == "corpus") return arg(1) == "open" ? done(Corpus::Press()) : Ok(corpus_.List());
         if (c == "scenes") return Ok(scenes_.List());
         if (c == "scene") return done(scenes_.PressStart(arg(1), arg(2)));
+        if (c == "bring") return done(scenes_.PressBring(arg(1), arg(2)));
         if (c == "skip") return done(scenes_.PressSkip());
         if (c == "busy") { hold_until_ = NowMs() + static_cast<u64>(std::clamp(std::atoi(arg(1).c_str()), 0, 3600)) * 1000; return Ok(); }
-        return Fail("state | hash | missions [active|open|done|differ|all|<part of id>] | mission <id> | start|success|fail|cancel <id> [arg] | steps [id] | step <section> [0|1] | facts [recent|shared|differ|<part>] | "
-                    "fact <global|goals> <guid> <bool|int|enum|float> <value> | filtered | network | connect <id> [state] [bandwidth] | facilities | points <id> <add> | corpus [open] | scenes | scene <network> <node> | skip | "
+        return Fail("state | hash | missions [active|open|done|differ|all|<part of id>] | mission <id> | start|success|fail|cancel <id> [arg] | lost | steps [id] | step <section> [0|1] | facts [recent|shared|differ|<part>] | "
+                    "fact <global|goals> <guid> <bool|int|enum|float> <value> | filtered | network | connect <id> [state] [bandwidth] | facilities | points <id> <add> | corpus [open] | scenes | scene <network> <node> | bring <group> [actor] | skip | "
                     "busy <seconds>: as if in a scene or a menu");
     }
 
@@ -143,6 +151,7 @@ private:
         else if (kind == kAskFact) get(FactAsk{}, [&](const FactAsk& v) { facts_.OnAsk(from, v); });
         else if (kind == kAskQpid) get(QpidAsk{}, [&](const QpidAsk& v) { places_.OnAsk(from, v); });
         else if (kind == kAskPoints) get(PointsAsk{}, [&](const PointsAsk& v) { places_.OnAsk(from, v); });
+        else if (kind == kAskLost) get(LostWire{}, [&](const LostWire& v) { lost_.OnAsk(from, v); });
         else if (kind == kAskCorpus) get(CorpusBits{}, [&](const CorpusBits& v) { corpus_.OnAsk(v); });
         else if (kind == kAskScene) get(Spot{}, [&](const Spot& v) { scenes_.OnAsk(from, v); });
         else if (kind == kSceneEnded) get(EndWire{}, [&](const EndWire& v) { scenes_.OnEnded(v); });
@@ -157,6 +166,7 @@ private:
     }
 
     Missions missions_;
+    Lost lost_{missions_};
     Facts facts_;
     Places places_;
     Corpus corpus_;

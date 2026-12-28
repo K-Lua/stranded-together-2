@@ -1,4 +1,5 @@
 """The standard long test: one session with everything that players do, checked in every game after every step.
+Normally it goes through the test queue: python tools/testq.py submit long --label <you> (tests/live/long.py). By hand, with a turn of your own:
 
     python -u tools/longtest.py 2            starts host + g1 (tools/live2.sh), plays, stops them. 3: host + g1 + g2
     python -u tools/longtest.py 3 --attach   uses the run that is going on, and leaves it running
@@ -807,6 +808,61 @@ def start(players, slow=None):
     T0 = time.time()
 
 
+def error_lines(g):
+    """All ERROR lines in the logs of a game, also of its earlier starts."""
+    out = []
+    for f in sorted(os.listdir(os.path.join(run_dir(), g))):
+        if re.fullmatch(r"st2(\.start\d+)?\.log", f):
+            with open(os.path.join(run_dir(), g, f), encoding="utf-8", errors="replace") as h:
+                out += [f + ": " + x.strip() for x in h if " ERROR " in x]
+    return out
+
+
+def play_through(steps, minutes=0):
+    """The whole test in games that run already, G; `ghosts` are there. Its numbers go to longtest.json in the run's folder. Also played by tests/live/long.py."""
+    began = time.time()
+    games = list(G)
+    old = {g: collections.Counter(error_lines(g)) for g in games}      # of tests before this one in the same games
+    watch = Watch()
+    watch.start()
+    say(run_dir(), {g: number(g) for g in G})
+    together(lambda g: ask(g, "cargo tell 1"))       # the logs say who moved which piece
+    try:
+        check("the start", 60)
+        picture("start")
+        for n in steps:
+            say("---", n)
+            try:
+                STEPS[n]()
+            except Gone as e:
+                fail("%s stopped: %s does not answer" % (n, e))
+            except Exception as e:
+                fail("%s stopped: %r" % (n, e))
+            check(n, 45)
+            watch.mark(n)
+        while time.time() - began < minutes * 60:
+            step_walk()
+        picture("end")
+        check("the end")
+        together(lambda g: ask(g, "cargo tell 0"))
+    except Gone as e:
+        fail("%s does not answer any more" % e)
+    watch.stop = True
+    watch.join()
+    out = watch.report()
+    logs = {}
+    for g in games:
+        new = list((collections.Counter(error_lines(g)) - old[g]).elements())
+        logs[g] = len(new)
+        for x in new[:6]:
+            say(g, x[:220])
+        expect(not new, "%d errors in the logs of %s" % (len(new), g))
+    out.update(minutes=round((time.time() - began) / 60, 1), fails=fails, errors_in_logs=logs, steps=list(steps))
+    with open(os.path.join(run_dir(), "longtest.json"), "w", encoding="utf-8") as f:
+        json.dump(out, f, indent=1)
+    say("%.1f minutes, %d failed" % (out["minutes"], len(fails)))
+
+
 def main():
     global ghosts
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -822,49 +878,8 @@ def main():
     G.extend(["host"] + ["g%d" % i for i in range(1, o.players)])
     expect(everywhere(in_world, 120), "not everybody is in the world")
     ghosts = Phantoms(o.phantoms)
-    watch = Watch()
-    watch.start()
-    say(run_dir(), {g: number(g) for g in G})
-    together(lambda g: ask(g, "cargo tell 1"))       # the logs say who moved which piece
-    try:
-        check("the start", 60)
-        picture("start")
-        for n in o.only.split(",") if o.only else ORDER:
-            say("---", n)
-            try:
-                STEPS[n]()
-            except Gone as e:
-                fail("%s stopped: %s does not answer" % (n, e))
-            except Exception as e:
-                fail("%s stopped: %r" % (n, e))
-            check(n, 45)
-            watch.mark(n)
-        while time.time() - T0 < o.minutes * 60:
-            step_walk()
-        picture("end")
-        check("the end")
-    except Gone as e:
-        fail("%s does not answer any more" % e)
+    play_through(o.only.split(",") if o.only else ORDER, o.minutes)
     ghosts.end()
-    watch.stop = True
-    watch.join()
-    out = watch.report()
-    logs = {}
-    for g in G:
-        n = 0
-        for f in os.listdir(os.path.join(run_dir(), g)):
-            if re.fullmatch(r"st2(\.start\d+)?\.log", f):
-                with open(os.path.join(run_dir(), g, f), encoding="utf-8", errors="replace") as h:
-                    lines = [x.strip() for x in h if re.search(r" ERROR ", x)]
-                n += len(lines)
-                for x in lines[:6]:
-                    say(g, f, x[:220])
-        logs[g] = n
-        expect(not n, "%d errors in the logs of %s" % (n, g))
-    out.update(minutes=round((time.time() - T0) / 60, 1), fails=fails, errors_in_logs=logs, steps=list(o.only.split(",") if o.only else ORDER))
-    with open(os.path.join(run_dir(), "longtest.json"), "w", encoding="utf-8") as f:
-        json.dump(out, f, indent=1)
-    say("%.1f minutes, %d failed" % (out["minutes"], len(fails)))
     for t, w in fails:
         print("  %5d %s" % (t, w[:600]))
     if not o.attach:

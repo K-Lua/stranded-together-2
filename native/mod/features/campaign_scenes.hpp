@@ -4,6 +4,7 @@
 // Story scenes. A scene that begins for one begins for all who can see it: each game plays it with its own Sam. Nobody waits for a
 // player whose game does not have the scene at hand. A skip counts when everybody still watching wants it. Who is on the other map, dead, in
 // his room or in a load misses the scene and goes on playing; his game takes the story up where it stands when the others are through.
+// Players who are apart can be in different scenes at the same time: the table holds a few, and each player takes part in one of them.
 #include <set>
 
 #include "campaign.hpp"
@@ -28,13 +29,22 @@ inline bind::Fn<bool(u8* event)> SkipAutomatic{"campaign", "SkipEventAutomatic"}
 inline bind::Fn<bool(u8* sequence)> SkipReady{"campaign", "SequenceSkipReady"};
 inline bind::Var<u8*> SceneUI{"campaign", "g_UIManager"};
 inline bind::Fn<void(u8* fader, u32 owner, u8 color, u8 kind, float seconds, u8 drop)> FadeIn{"campaign", "UIFadeIn"};
+inline bind::Var<u8*> GroupStreaming{"players", "StreamingManagerPtr"};
+inline bind::Var<u8> NoGroupPath{"players", "EmptyPathString"};
+inline bind::Fn<void(u8* mgr, void* ref, void* path, const Guid* id)> GroupSubscribe{"players", "StreamingManager_Register"};
+inline bind::Fn<void(u8* mgr, void* ref, char priority)> GroupLoad{"players", "StreamingManager_Load"};
+inline bind::Fn<bool(u8* sys, const Guid* id)> IsGroup{"players", "StreamingSystem_HasRoot"};
+inline bind::Fn<u8*(void* unused, const Guid* id)> LoadedObject{"players", "FindObjectByUUID"};
+inline bind::Fn<u8*(u64 size)> ActorMemory{"players", "EngineAlloc"};
+inline bind::Fn<u8*(u8* mem, const void* transform, u8* resource, const Guid* id)> ActorInfo{"players", "EntitySpawnInfoCtor"};
+inline bind::Fn<void(u8* info, void* source)> ActorSpawn{"players", "EntitySpawnStart"};
 
 enum SceneStatus : u8 { kIdle, kWaiting, kWatching, kFinished, kCannot };
 inline const char* StatusName(u8 s) { static const char* const n[] = {"idle", "waiting", "watching", "finished", "cannot"}; return s < 5 ? n[s] : "?"; }
 
 #pragma pack(push, 1)
 struct Spot { Guid net, node; double pos[3]{}; u16 area = 0; u8 local = 0; };    // local: a small scene, only for who is near where it began
-struct SceneWire { u32 serial = 0; Spot at; double ms = 0; PlayerId by = kNobody; u8 on = 0; };                        // object 0, the host's
+struct SceneWire { u32 serial = 0; Spot at; double ms = 0; PlayerId by = kNobody; u8 on = 0; };                        // objects 0 to 3, the host's
 struct EndWire { Guid net, node; u32 serial = 0; };                                                                     // named by its network, the host's: where the story stands after it
 struct WatchWire { u32 serial = 0; u8 status = kIdle, skip = 0, beat = 0; bool operator==(const WatchWire&) const = default; };  // made(player, 0)
 #pragma pack(pop)
@@ -77,12 +87,13 @@ public:
         session::Create(me_key_);
         session::Put(me_key_, 0, me_);
         if (session::HostRole()) {
-            scene_.on = 0;
-            session::Create(MakeKey(kScene, 0));
-            session::Put(MakeKey(kScene, 0), 0, scene_);
+            for (u32 k = 0; k < kSlots; ++k) session::Create(MakeKey(kScene, k)), Off(k);
             for (const auto& [net, w] : std::map(ends_)) TellEnd(w);
+        } else {
+            scene_ = {};
+            slots_ = {};
+            for (u32 k = 0; k < kSlots; ++k) if (session::Update u; session::Get(MakeKey(kScene, k), u)) Learn(u);
         }
-        else { scene_ = {}; if (session::Update u; session::Get(MakeKey(kScene, 0), u)) Learn(u); }
     }
     void NewWorld(bool loaded) {
         cut_ = false;
@@ -100,10 +111,8 @@ public:
         begun_.clear();
         ends_.clear();
         if (!session::HostRole()) return;
-        for (const auto& u : session::All(kScene)) if (u.id() && !IsMade(u.key)) session::Remove(u.key);
-        scene_.on = 0;         // it was one of the world that is gone; here the same scene may come once more
-        scene_.at = {};
-        session::Put(MakeKey(kScene, 0), 0, scene_);
+        for (const auto& u : session::All(kScene)) if (u.id() >= kSlots && !IsMade(u.key)) session::Remove(u.key);
+        for (u32 k = 0; k < kSlots; ++k) slots_[k].w.at = {}, Off(k);         // they were those of the world that is gone; here the same scene may come once more
     }
     void OnAsk(PlayerId from, const Spot& at) { if (session::Host() && SanePlace(at.pos)) Announce(at, from); }
     // The first who is through with it says where its network stands then.
@@ -120,7 +129,8 @@ public:
     }
 
     void Before() {
-        for (const auto& u : session::Updates(kScene)) if (!u.id()) Learn(u);
+        for (const auto& u : session::Updates(kScene)) if (u.id() < kSlots) Learn(u);
+        Pick();
         Beat();
         if (!g_f.acting) {
             sh::shared = false;
@@ -162,7 +172,8 @@ public:
                 here_ = at.net;
                 missed_.erase(here_);
                 late_.erase(here_);
-                if (!part && !(scene_.on && scene_.at.net == here_)) {
+                if (const int s = SlotOf(here_); s >= 0) { if (s != slot_) Enter(s, false); }      // others are in it already
+                else if (!part) {
                     if (g_f.host) Announce(at, g_f.self);
                     else campaign::Tell(kHost, kAskScene, at);
                 }
@@ -190,17 +201,19 @@ public:
         sh::playing = p ? p - 0x20 : nullptr;
         if (shared && sh::wish && !me_.skip) { me_.skip = 1; Tell(); Log("campaign: a wish to skip; %s", sh::agreed ? "everybody agrees" : "others still watch"); }
         Count("skips_held") = sh::held;
-        if (g_f.host && scene_.on && g_f.now - since_ > 9000 && g_f.now >= next_end_) {
+        if (g_f.host && g_f.now >= next_end_) {
             next_end_ = g_f.now + 250;
-            if (!StillOn()) { scene_.on = 0; session::Put(MakeKey(kScene, 0), 0, scene_); Log("campaign: scene %u is over for everybody", scene_.serial); }
+            for (u32 n = 0; n < kSlots; ++n) if (slots_[n].w.on && g_f.now - slots_[n].since > 9000 && !StillOn(slots_[n])) { Off(n); Log("campaign: scene %u is over for everybody", slots_[n].w.serial); }
         }
     }
     bool InScene() const { return cut_; }
     std::string State() const {
         std::vector<std::string> v;
-        for (const auto& u : session::All(kScene)) if (WatchWire w; u.id() && Unpack(u, 0, w) && w.serial == scene_.serial)
+        for (const auto& u : session::All(kScene)) if (WatchWire w; IsMade(u.key) && Unpack(u, 0, w) && w.serial == scene_.serial)
             v.push_back(Json().Int("player", u.owner).Str("status", StatusName(w.status)).Bool("skip", w.skip).Object());
-        return Json().Int("serial", scene_.serial).Bool("on", scene_.on).Str("net", Str(scene_.at.net)).Int("by", scene_.by).Bool("cutscene", cut_).Bool("own", own_).Str("me", StatusName(me_.status))
+        std::vector<const Slot*> on;
+        for (const Slot& s : slots_) if (s.w.on) on.push_back(&s);
+        return Json().Raw("all", JsonList(on, [](const Slot* s) { return Json().Int("serial", s->w.serial).Str("net", Str(s->w.at.net)).Int("by", s->w.by).Object(); })).Int("serial", scene_.serial).Bool("on", scene_.on).Str("net", Str(scene_.at.net)).Int("by", scene_.by).Bool("cutscene", cut_).Bool("own", own_).Str("me", StatusName(me_.status))
             .Bool("wish", sh::wish).Bool("agreed", sh::agreed)
             .Int("dark", static_cast<i64>(dark_.size())).Int("parked", static_cast<i64>(parked_.size())).Int("missed", static_cast<i64>(missed_.size())).Raw("players", JsonList(v, [](const std::string& s) { return s; })).Object();
     }
@@ -214,6 +227,34 @@ public:
         if (!ParseGuid(net, at.net) || !ParseGuid(node, at.node)) return "a network and a node are 32 hex digits each";
         u8* i = Resident(at.net);      // as the game would step it, even into the dark
         return i && Goto(i, at.node) ? "" : "not at hand here";
+    }
+    // A scene's data mostly comes with its order. For a test: brings the group of the game's data that has it, and keeps it. A network is there once the
+    // actor that carries it stands in the world: that one is made when it is asked for again, with the actor's name.
+    std::string PressBring(const std::string& root, const std::string& actor) {
+        static void* ref = nullptr;    // the engine keeps its address: one for a run
+        Guid id;
+        if (!actor.empty()) {
+            if (!ParseGuid(actor, id)) return "an actor is 32 hex digits";
+            u8* what = ref && LoadedObject && ActorMemory && ActorInfo && ActorSpawn ? LoadedObject(nullptr, &id) : nullptr;
+            u8* mem = what ? ActorMemory(0x200) : nullptr;
+            if (!mem) return "it is not loaded";
+            struct { double pos[3]; float rot[9]{1, 0, 0, 0, 1, 0, 0, 0, 1}, pad = 0; } here;      // the scene leaves Sam where its actor stands
+            std::copy_n(g_world.pos, 3, here.pos);
+            id.b ^= NowMs();           // the engine wants a name that is free
+            u8* info = ActorInfo(mem, &here, what, &id);
+            At<u8>(info, 0x99) = 0;    // not onto the ground
+            InterlockedIncrement(reinterpret_cast<long*>(info + 8));
+            ActorSpawn(info, nullptr);
+            return {};
+        }
+        if (!ParseGuid(root, id)) return "a group is 32 hex digits";
+        u8* mgr = GroupStreaming ? *GroupStreaming : nullptr;
+        u8* sys = mgr ? At<u8*>(mgr, 0x578) : nullptr;
+        if (!sys || !NoGroupPath || !GroupSubscribe || !GroupLoad || !IsGroup || !IsGroup(sys, &id)) return "this game has no such group";
+        if (ref) return "one was brought already";
+        GroupSubscribe(mgr, &ref, NoGroupPath.at, &id);
+        GroupLoad(mgr, &ref, 7);
+        return {};
     }
     std::string PressSkip() { if (!sh::shared) return "no shared scene is running here"; sh::wish = true; return {}; }
 
@@ -285,7 +326,7 @@ private:
         for (i32 k = 0; v && k < n && k < 10000; ++k) if (v[k] && At<Guid>(v[k], 0x10) == node) return v[k];
         return nullptr;
     }
-    static ObjKey EndKey(const Guid& net) { const u64 id = Mix(net.a, net.b) & (kMadeBit - 1); return MakeKey(kScene, id ? id : 1); }
+    static ObjKey EndKey(const Guid& net) { const u64 id = Mix(net.a, net.b) & (kMadeBit - 1); return MakeKey(kScene, id < kSlots ? id + kSlots : id); }
     // Where the story stands after a scene of this network that was not seen here.
     bool Ended(const Guid& net, Guid& node) const {
         const auto m = missed_.find(net);
@@ -329,7 +370,8 @@ private:
             s.free = Free();
             const u64 since = d.since() ? d.since() : g_f.now;
             const auto late = late_.find(net);
-            const Spot* there = late != late_.end() ? &late->second : scene_.on && scene_.by != g_f.self && SameEvent(net == scene_.at.net, since_, since) ? &scene_.at : nullptr;
+            const Slot& o = slots_[SlotOf(net) >= 0 ? SlotOf(net) : slot_];
+            const Spot* there = late != late_.end() ? &late->second : o.w.on && o.w.by != g_f.self && SameEvent(net == o.w.at.net, o.since, since) ? &o.w.at : nullptr;
             s.others = there && there->area == g_world.area && Apart(g_world.area, g_world.pos, there->area, there->pos) >= 100;
             s.ended = Ended(net, after);
             s.known = before != stands_.end() && before->second != at && NodeOf(i, before->second);
@@ -337,7 +379,7 @@ private:
             if (act == Dark::wait) continue;
             if (act == Dark::fetch) { Fetch(*there); continue; }
             Count("scenes_left")++;
-            missed_.try_emplace(net, scene_.serial);
+            missed_.try_emplace(net, SerialOf(net));
             Log("campaign: network %s waits for a place%s: after %llu ms %s", Str(net).c_str(), s.place ? "" : " of the other map", static_cast<unsigned long long>(g_f.now - since),
                 act == Dark::jump ? "on to where it stands for the others" : act == Dark::back ? "back to where it stood" : "stopped for now");
             if (act == Dark::jump) { missed_.erase(net); if (Goto(i, after)) continue; }
@@ -355,7 +397,7 @@ private:
             if (Busy(i)) { ++k; continue; }
             if (Ended(k->first, after)) { missed_.erase(k->first); Goto(i, after); k = parked_.erase(k); continue; }
             const u8* n = NodeOf(i, k->second.at);
-            if (g_f.quiet && Free() && !scene_.on && g_f.now >= k->second.again && n && (k->second.tries < 2 || OnThisMap(n))) Goto(i, k->second.before ? k->second.before : k->second.at);
+            if (g_f.quiet && Free() && !AnyOn() && g_f.now >= k->second.again && n && (k->second.tries < 2 || OnThisMap(n))) Goto(i, k->second.before ? k->second.before : k->second.at);
             ++k;
         }
     }
@@ -415,10 +457,10 @@ private:
     // Does the scene of the session play here? It is never the player's own, whenever it begins.
     bool SharedPlays() {
         bool small_one = false;
-        const Guid k = scene_.on ? Key(small_one) : Guid{};
+        const Guid k = AnyOn() ? Key(small_one) : Guid{};
         if (!k) return false;
         if (k != looked_) { looked_net_ = Playing(k).net; looked_ = looked_net_ ? k : Guid{}; }
-        return looked_net_ == scene_.at.net;
+        return SlotOf(looked_net_) >= 0;
     }
     // Most networks run all the time and wait at some node: the scene is a step to another node, as the network's own conditions make it.
     static bool Goto(u8* i, const Guid& node) {
@@ -452,7 +494,7 @@ private:
     // Raised as long as somebody may wait for this player, and heard of everybody else.
     void Beat() {
         const u64 ms = g_f.now - std::exchange(heard_at_, g_f.now);
-        for (const auto& u : session::All(kScene)) if (WatchWire w; u.id() && IsMade(u.key) && Unpack(u, 0, w)) {
+        for (const auto& u : session::All(kScene)) if (WatchWire w; IsMade(u.key) && Unpack(u, 0, w)) {
             u64 word = 0;
             std::memcpy(&word, &w, sizeof w);
             pulses_[MadeBy(u.key)].Step(ms, word);
@@ -465,9 +507,40 @@ private:
     void Learn(const session::Update& u) {
         SceneWire w;
         if (session::HostRole() || !Unpack(u, 0, w)) return;
-        const bool fresh = w.on && w.serial != scene_.serial;
-        scene_ = w;
-        if (fresh) Fresh(session::Ms() - w.ms > 8000);    // a late joiner finds it half over
+        Slot& s = slots_[u.id()];
+        if (w.serial != s.w.serial) s.since = g_f.now;
+        s.w = w;
+        if (static_cast<int>(u.id()) == slot_ && w.serial == scene_.serial) scene_ = w;
+    }
+    // Which scene is this player's? The one that follows on his own; else a new one, once he has none.
+    void Pick() {
+        for (u32 k = 0; k < kSlots; ++k) {
+            const SceneWire& w = slots_[k].w;
+            if (!w.on || slots_[k].met == w.serial) continue;
+            const bool mine = static_cast<int>(k) == slot_ || w.at.net == here_;
+            const bool near_by = me_.status == kWaiting && !cut_ && w.at.local && Apart(g_world.area, g_world.pos, w.at.area, w.at.pos) <= 100;
+            if (mine || near_by || !Engaged()) Enter(static_cast<int>(k), session::Ms() - w.ms > 8000);      // a late joiner finds it half over
+        }
+    }
+    bool Engaged() const { return scene_.on && me_.serial == scene_.serial && (me_.status == kWaiting || me_.status == kWatching); }
+    void Enter(int k, bool late) {
+        slot_ = k;
+        slots_[k].met = slots_[k].w.serial;
+        scene_ = slots_[k].w;
+        Fresh(late);
+    }
+    void Off(u32 k) {
+        slots_[k].w.on = 0;
+        session::Put(MakeKey(kScene, k), 0, slots_[k].w);
+        if (static_cast<int>(k) == slot_) scene_ = slots_[k].w;
+    }
+    int SlotOf(const Guid& net) const { for (u32 k = 0; net && k < kSlots; ++k) if (slots_[k].w.on && slots_[k].w.at.net == net) return static_cast<int>(k); return -1; }
+    bool AnyOn() const { return std::any_of(slots_.begin(), slots_.end(), [](const Slot& s) { return s.w.on != 0; }); }
+    u32 SerialOf(const Guid& net) const {      // of its scene; of none, then the last of all
+        if (const int k = SlotOf(net); k >= 0) return slots_[k].w.serial;
+        u32 n = 0;
+        for (const Slot& s : slots_) n = std::max(n, s.w.serial);
+        return n;
     }
     void Fresh(bool late) {
         since_ = g_f.now;
@@ -481,20 +554,23 @@ private:
         Log("campaign: scene %u: network %s, begun by player %u%s", scene_.serial, Str(scene_.at.net).c_str(), scene_.by, late ? ", too late for this game" : "");
     }
     void Announce(const Spot& at, PlayerId by) {
-        if (!at.net || (scene_.on && scene_.at.net == at.net)) return;                                // begun by another game too
+        if (!at.net || SlotOf(at.net) >= 0) return;                                                   // begun by another game too
         if (const auto t = told_.find(at.node); t != told_.end() && g_f.now - t->second < 600000) return;   // a player who comes to it later sees it alone
-        if (scene_.on && StillOn() && !Watched(by)) { Count("scenes_beside")++; return; }          // one at a time: this one stays a player's own
+        int k = -1;
+        for (int n = 0; n < static_cast<int>(kSlots) && k < 0; ++n) if (slots_[n].w.on && Watched(by, slots_[n].w.serial)) k = n;      // this is how his goes on
+        const bool beside = k < 0 && AnyOn();
+        for (int n = 0; n < static_cast<int>(kSlots) && k < 0; ++n) if (!slots_[n].w.on || !StillOn(slots_[n])) k = n;
+        if (k < 0) { Count("scenes_too_many")++; return; }              // this one stays a player's own
+        if (beside) Count("scenes_beside")++;
         if (ends_.erase(at.net)) session::Remove(EndKey(at.net));       // it goes on from there
-        ++scene_.serial;
-        begun_[at.net] = scene_.serial;
-        scene_.at = at;
-        scene_.ms = session::Ms();
-        scene_.by = by;
-        scene_.on = 1;
+        SceneWire& w = slots_[k].w;
+        w = {SerialOf({}) + 1, at, session::Ms(), by, 1};
+        slots_[k].since = g_f.now;
+        begun_[at.net] = w.serial;
         told_[at.node] = g_f.now;
-        session::Put(MakeKey(kScene, 0), 0, scene_);
+        session::Put(MakeKey(kScene, static_cast<u64>(k)), 0, w);
         Count("scenes_announced")++;
-        Fresh(false);
+        Pick();
     }
     // Every game's own scripts usually start it too: they get a moment; then it is started here, if it can be.
     void Join() {
@@ -518,35 +594,42 @@ private:
     struct Parked { Guid before, at; u64 again = 0; unsigned tries = 0; };
 
     bool Far() const { return scene_.at.local && Apart(stood_area_, stood_, scene_.at.area, scene_.at.pos) > 100; }
-    // f(status, skip) of every other player for the present scene; one who has not said anything yet counts as waiting for a while.
+    // f(status, skip) of every other player for a scene; one who has not said anything yet counts as waiting for a while.
     // One whose line is down keeps the place for minutes and its last word with it, one who still joins has seen nothing, one whose game stands still says
     // nothing new: they hold nobody up.
     static bool LineUp(PlayerId p) {
         session::Update u;
         return session::Get(MakeKey(kPlayers, p), u) && u.data.size() > kPfState && !u.data[kPfState].empty() && u.data[kPfState][0] == static_cast<u8>(PlayerState::here);
     }
-    template <class F> bool Others(F f) const {
+    template <class F> bool Others(u32 serial, u64 since, F f) const {
         for (const PlayerId p : session::Players()) {
             if (p == g_f.self || !LineUp(p)) continue;
             session::Update u;
             WatchWire w;
-            const bool there = session::Get(MakeKey(kScene, MadeId(p, 0)), u) && Unpack(u, 0, w) && w.serial == scene_.serial;
+            const bool there = session::Get(MakeKey(kScene, MadeId(p, 0)), u) && Unpack(u, 0, w) && w.serial == serial;
             if (const auto h = pulses_.find(p); there && h != pulses_.end() && !h->second.alive()) continue;
-            if (f(there ? w.status : g_f.now - since_ < 3000 ? u8{kWaiting} : u8{kIdle}, there && w.skip)) return true;
+            if (f(there ? w.status : g_f.now - since < 3000 ? u8{kWaiting} : u8{kIdle}, there && w.skip)) return true;
         }
         return false;
     }
-    // Did this player see the present scene? Then what begins next in his game is how it goes on.
-    bool Watched(PlayerId p) const {
+    // Did this player see that scene? Then what begins next in his game is how it goes on.
+    bool Watched(PlayerId p, u32 serial) const {
         session::Update u;
         WatchWire w = me_;
         if (p != g_f.self && !(session::Get(MakeKey(kScene, MadeId(p, 0)), u) && Unpack(u, 0, w))) return false;
-        return w.serial == scene_.serial && (w.status == kWatching || w.status == kFinished);
+        return w.serial == serial && (w.status == kWatching || w.status == kFinished);
     }
-    bool Agreed() const { return !Others([](u8 s, bool skip) { return s == kWaiting || (s == kWatching && !skip); }); }
-    bool StillOn() const { return me_.status == kWaiting || me_.status == kWatching || Others([](u8 s, bool) { return s == kWaiting || s == kWatching; }); }
+    bool Agreed() const { return !Others(scene_.serial, since_, [](u8 s, bool skip) { return s == kWaiting || (s == kWatching && !skip); }); }
+    struct Slot { SceneWire w; u64 since = 0; u32 met = 0; };      // met: the last one of it that this player took part in, or was told he cannot
+    bool StillOn(const Slot& s) const {
+        const auto in_it = [](u8 v) { return v == kWaiting || v == kWatching; };
+        return (me_.serial == s.w.serial && in_it(me_.status)) || Others(s.w.serial, s.since, [&](u8 v, bool) { return in_it(v); });
+    }
 
-    SceneWire scene_;
+    static constexpr u32 kSlots = 4;
+    std::array<Slot, kSlots> slots_;  // the scenes that are on, as the table says
+    int slot_ = 0;                    // this player's
+    SceneWire scene_;                 // what is in it, or was when he took part
     WatchWire me_;
     ObjKey me_key_ = 0;
     Guid here_, key_;                 // the network of the last scene in this game; the sequence that plays now

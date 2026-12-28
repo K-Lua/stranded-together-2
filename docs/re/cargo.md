@@ -68,7 +68,8 @@ bikes, trucks, carts, posts, terminals, bandits and hidden storages are all carr
 
 Flags worth knowing:
 - e8 bit1: not in the kd-tree (all clones). bit3: delete pending. bit15: generated lost cargo (L).
-- **e8 bit27 (0x08000000): moving prohibited.** e8 bit28: moving forced allowed.
+- e8 bit26 (0x04000000): a floating carrier stands unfolded (section 16). In the saved record too.
+- **e8 bit27 (0x08000000): not to be moved** (setter 0x140beea00 `(bag, on)`, asked by 0x1412389f0): the coffin board while its vehicle stands somewhere, a floating carrier while somebody pulls it or rides on it (LIVE). e8 bit28: moving forced allowed.
 - ec bit0: other user's online cargo. ec 0x42: also blocks moves. ec 0x40000: a delete becomes a move to Warehouse slot 0x3f.
 - ec 0x800: treated as not present by 0x141231490.
 
@@ -245,7 +246,7 @@ holder's feet) before a save, or keep guests from writing campaign saves at all.
 - `Carrier::Add` fails silently if the piece is still in a slot, delete-pending or ec bit1.
 - `Delete` on a coffin board does nothing, and on ec 0x40000 pieces moves them to the warehouse.
 - 0x141230d00 and 0x1412310f0 are taken-out / put-in notifications (sound graph event, mission notify), not entity destroy and create.
-- Vehicles are baggage too (case type 11, cart 8). Leave the vehicle records to the vehicle topic and sync only what is in their slots.
+- Vehicles are baggage too (case type 11). Leave their records to the vehicle topic and sync only what is in their slots. A floating carrier (case type 8) is an ordinary piece with slots of its own.
 - `tools/re/ds2db.py types` prints wrong fields and handlers: the attribute count is a u16 at RTTI +0x0a with the table at +0x60 (stride
   0x38), message handlers are count +7, table +0x68.
 
@@ -343,3 +344,39 @@ P unless marked.
 - **In a hand (V)** the piece has another mover at entity +0xC0; the `PhysicsMover` is there only some frames after it left the slot. Until then its speeds come from the difference of two places.
 - **Collision instance** (vtable 0x143414330): +0x40 GetTransform 0x1424394f0, +0x48 SetTransform without speeds 0x14243bb50, +0x108 GetVelocity; with speeds 0x14243bf40 `(instance, transform, velocity4,
   spin4)`. In the component's array: flags +0x138 (4 = has an instance, 0x10 = its local matrix is the identity), instance +0xC0, the local 4x4 matrix at the start: body = local * entity.
+
+## 16. Floating carriers, coffin board, strangers' cargo, mines
+
+What the mod does here is switched off in 0.5.0 (constants at the top of cargo.cpp, docs/live-cargo.md); the facts about the game stand.
+
+**Floating carrier ("cart")**, case type 8 of the list item. Its entity has a `DSHoveringCartComponent`: +0x48 entity, +0x3a0 baggage component (+0x50 the piece), +0xf6 / +0xf7 pose now / wanted
+(1 opening, 2 folded, 3 folding, 4 open), +0x4d8 state (1 folded or carried, 2 stands open, 3 pulled by its handle +0x640, 4 hangs on another cart +0x650), +0x5e8 its mover.
+- **Folded or open is bit 26 of the piece's +0xe8**, set by 0x1410ebbd0 `(bag, on)`. The component's updates 0x141215330 and 0x141215680 follow it: set while it lies loose, the cart unfolds. The other way does not work
+  there: loose, the component sets the bit again within 2 s (LIVE). In a slot it clears it. So nobody has a folded cart on the ground for long, and the mod never folds one.
+- **Mover** `DSCartMover` (vtable 0x14327d118), Update 0x14120d590 (slot 41, +0x148): +0x450 speed, +0x5d4 = 1 "stand where the entity is, without speed". A cart that a friend pulls is led like a thrown piece (section 15),
+  with +0x5d4 in every frame; its way does not end while it is pulled.
+- **Letting go**: 0x140d95360 `()` tells the player to let go of the cart he pulls. Two who took hold in the same moment: the lower player number keeps it.
+- **Tied down** (LIVE): byte +0x3a of the cart's slot. The game sets it when the player ties the load with his strand ("Tie Down Cargo"); it alone draws the strand. It stays when pieces are added or taken and while the
+  cart is pulled, and goes with the last piece.
+- **By hand** (LIVE, pad): beside an unfolded cart hold X attaches it, A gets on, a jump to a far place takes it off the line (hold X beside or away from it did not), B kicks while riding (5 to 6 m each), hold Y opens the cargo screen, whose list has the cart's slot; LT and RT take what lies on it
+  or the cart itself. Riding is the same as pulling to the game's lists.
+- A cart in tow is one of the carriers of mgr +0x24298 / +0x242a0. For the table what lies on it lies on the piece: the carrier's name is the cart's own number.
+
+**Order numbers.** Only creation (0x1411c841b) and the load write +0x28 and +0x30. A piece with one is in the list +0x80 / +0x88 or +0x90 / +0x98 of the manager as well (0x1400ba6a0 `(list, pointer)` appends), and has e8 bit 17.
+0x14122f870 and 0x14122f790 take one away.
+
+**Coffin board** (0x5e576a19). Every game makes one for its player (slot 22) and one for the store (slot 57 of the warehouse) by itself, 0x1411d18f2, and no more: it is his own as the backpack is, so it is not in the table.
+Standing, it is a vehicle of kind 3. In slot 22 its entity hangs on Sam without a mover and is not drawn (LIVE), as the shoes and tools in his backpack are not: there is nothing to show to the others.
+On the ground each board vehicle has a hidden piece that carries, kind 0x2a889790 (0x1411c6e90 makes it), and the manager pairs them: +0x24488 count, +0x24490 array of 0x28 (+0 piece, +8 vehicle, +0x10 the piece's id, +0x18 the
+vehicle's handle). "Attach Coffin Board" (hold X) puts a carrier of type 4 on the line, mgr +0x24298 / +0x242a0 as with a cart. Its +0x58 is an entity that is neither the vehicle nor the hidden piece's body (LIVE), so the mod knows the
+board by the place of that carrier. The vehicle has no driver then.
+
+**Bodies** (e.g. 0x037f93b2 "Body Bag", case type 6) are ordinary pieces: picked up with Y, on the back, seen there by the others, put down and picked up by a friend (LIVE). The mod can hold them in the table (`kShareBodies`).
+
+**Strangers' cargo** in the public lockers comes from the game's servers, for each player his own. It is left alone there. What a player takes out is a piece of the table only with `kShareLockers`.
+
+**Mines.** `ConstructionDoMining` is called by the game's scripts alone, in every game. The machine's component makes the pieces (0x14134d5ba) by RequestCreate with 0x16 at +0x69 of the request, which nobody else says. A guest's
+game leaves such requests out only with `kHostMines`: he gets what the host's mine made then.
+
+**Handing a piece to somebody** was not found as an action of the game. The texts of the button prompts (`EDSUIActionLocalizedId`, 0x142e2fd90) have a `GiveBaggage` (121) beside `LeaveBaggages` and `SendBaggages`, but no code of the player or the
+menus was found that asks for it: every 121 between 0x140c00000 and 0x141900000 was read, and they are other lists (input functions, graphics options, numbers of tables). Game data was not searched.

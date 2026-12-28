@@ -202,7 +202,7 @@ With 8 players nothing here is per pair. Each machine has one Sam and N-1 bodies
 ## 8. Vitals, death, game over
 
 DSPlayerLifeComponent (entity+0x56E8, size 0x670): **+0xD8 health, +0xDC max, +0x13C stamina, +0x134 current max stamina**,
-+0x130 base max (LIKELY), +0xF6 last damage reason, +0xF8 attacker id; +0x104/+0x108, +0x158/+0x15C and +0x3DC.. are unnamed gauges.
++0x130 base max (LIKELY), +0xF6 last damage reason, +0xF8 attacker id; +0x158/+0x15C and +0x3DC.. are unnamed gauges.
 BB value: equipment component +0x11E0, 0..100 (LIKELY).
 
 - AddHealth 0x140E6BCC0 `(life, delta, 0, 0, u16 reason, ContentID*)`. The game's exports pass reason 0x337 and id -1.
@@ -210,6 +210,8 @@ BB value: equipment component +0x11E0, 0..100 (LIKELY).
 - Damage path: MsgDamage -> 0x140E4F7F0 -> **0x140E771F0 `(life, info)`**, which applies parry, guard, armour and reactions.
 - **Block damage:** increment the int at DSPlayerSystem+0x2264F8 (decrement later). AddHealth then drops losses. Never write a fixed
   value: the game uses the same counter.
+- Consciousness: +0x104 now, +0x108 max (READ, 0x140E6C000). Electric weapons take no life, they empty this; at 0 he is knocked out, the way bandits mostly win. +0x120 reason and +0x128 attacker of the last knock-out.
+  The last hit's result is kept at +0x2F8 (READ, 0x140E771F0): f32 life, stamina, consciousness.
 
 ### Game state bits (DSGameState +0x160/+0x168, pending +0x170/+0x178)
 
@@ -246,7 +248,7 @@ One player's death must not end the mission for the rest. The mission failure re
 | State | Owner | Identity | Observe | Apply on others | Breaks with 8 players if |
 |---|---|---|---|---|---|
 | Transform, speed, action, flags | that player | session slot | status block | SetWorldTransform on his body | bodies are not indexed by slot |
-| Health, stamina, gauges | that player | session slot | status block | HUD and nameplate only | anyone writes another's vitals |
+| Health, stamina | that player | session slot | status block, `kVitals` on change (feature `friends`) | the line under his name only | anyone writes another's vitals |
 | Death, faint, loading, room | that player | session slot | game state bits | hide or down the body | death is treated as "the partner died" |
 | Outfit, gear, weapon | that player | slot + resource GUID | equipment, inventory | attach the same resources | resources are not loaded: queue and retry |
 | Hits between players | the victim | event id per attacker | our hit test | victim calls AddHealth | events are not deduplicated per attacker |

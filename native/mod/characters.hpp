@@ -9,11 +9,12 @@ struct Character {
     const char* key;
     const char* name;            // in the launcher
     const char* note;            // one short line under it, may be empty
+    bool no_sam_voice = false;   // nothing of what Sam says, breathes or groans is heard from whoever plays this one
 };
 inline constexpr char kHostCharacter[] = "sam", kRecommendedCharacter[] = "tomorrow";
 inline constexpr Character kCharacters[] = {
     {"sam", "Sam", "Sam Porter Bridges, as you know him"},
-    {"tomorrow", "Tomorrow", "In her porter suit"},
+    {"tomorrow", "Tomorrow", "In her porter suit", true},
     {"fragile", "Fragile", ""},
     {"sam_casual", "Sam, casual", "In his everyday clothes"},
     {"porter", "Porter", ""},
@@ -21,8 +22,8 @@ inline constexpr Character kCharacters[] = {
     {"sam_jacket", "Sam, jacket", "In a Drawbridge jacket"},
     {"sam_coat", "Sam, long coat", ""},
     {"sam_bridges", "Sam, Bridges", "In the uniform of Bridges"},
-    {"tomorrow_dress", "Tomorrow, dress", ""},
-    {"tomorrow_jacket", "Tomorrow, jacket", ""},
+    {"tomorrow_dress", "Tomorrow, dress", "", true},
+    {"tomorrow_jacket", "Tomorrow, jacket", "", true},
     {"fragile_suit", "Fragile, suit", ""},
     {"fragile_coat", "Fragile, coat", "With her beret"},
     {"fragile_jacket", "Fragile, jacket", ""},

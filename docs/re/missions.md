@@ -175,13 +175,39 @@ the ones under way +0x28/+0x30 (element +0x10 = resource).
   order runs on neither side, or after 15 s in which the game could have done it, and two tries. Time in a scene, a menu or a terminal does not count.
 - Every game runs the scripts of an order, so a slower player's script (or his queue) comes to a step that the others have finished. The table counts how often a step was switched on. The hook on
   `SectionRun` refuses the script's begin once if the others had that begin already and it is over; a question that reaches the host too late in the same way gets "over" for an answer. When the script
-  comes to it again after 10 s it is a second begin of the step, for everybody. The queue and these rules are read in the code and unit-tested, no run has shown them yet.
+  comes to it again after 10 s it is a second begin of the step, for everybody.
+- **A refused begin can have been meant**: a player who only followed the first begin has not used up his "once", and a script asks a single time. So it stays owed (`StepOnce::MakeUp`): when the order runs, no step
+  that began since is on, and nothing has moved for 15 s, the mod makes the begin itself, for everybody. It is forgotten when another step of the order begins, or when the queue shows that the script had asked before
+  the others were through. Every fact that differs from the table for 10 s and is not on its way is brought to it again.
 - A step's graph may count on something that Sam only has then: step 7549486d of order 000001010000000a, begun by command in a finished save, reads a part that he lacks (DS2.exe+0xF0BD0E). The mod catches
   such a fault and keeps the fact. LIVE: both games ran on, the next step ended the order in both.
 - LIVE, in a finished save with orders 0000010100000014, ...3C, ...46 and ...DC started by command: a step begun or ended by guest or host was under way, or over, in both games within 5 s. A step that
   steps a scene holds the news back until its player is out of the scene.
 - Messages (0x1413A9110) are not sent to anybody: every game says its own when its step begins.
 - An order start that a guest only follows sets its first section's facts anew. These writes are not questions for the host (`Echo`, campaign_facts.hpp): the table's values stand.
+
+### 2.9 Orders the game makes up: lost cargo
+
+Type 7. Every one takes its number from one counter of 28 bits, [impl+0xE0]+0x3BA0, which the save holds: id = 0x7_10000000 | n, with bit 46 or 45 set for some kinds. Four places draw from it: 0x141380820 (something
+the player picks up), 0x14140E9B0 (pieces that a place or an order puts out), 0x141DF52E0 and 0x141DF9910 (the lost cargo generator, which the guests do not run).
+
+- 0x141381D90 (Ref* out, record*, loading) makes the order out of a **plain record of 0x50 bytes**: u64 piece (order | piece number << 52), u16 area +8, i32 where it goes +0xC (below 0: no order), u32 name code of the
+  cargo +0x14, u64 the order it belongs to +0x20, position +0x30. The save holds the same record, and the order keeps a copy: [info+0x10]+0x70.
+- impl+0x218 (= controller+8) points to a list {count, capacity, records} under the lock controller+0x70. 0x1404C34C0 (list, record) adds one; the next update makes an order of each (0x1413EE8E0), unless there is one with
+  that number, and asks for its start.
+- The mod (only with campaign.lost_orders=1): each guest's game counts in a range of its own (player's number in the top four bits, `LostRange`), so a number means one order everywhere. The host tells the record of every such order that runs, and the
+  other games add it to their list; from then on it is an order like the others. What a guest's game made up goes to the host the same way, if its piece is still under that number after 5 s.
+- The online service's orders (types 5, 6, 13 to 16) come from 0x141407AE0 with a counter of their own, +0x3BA8, and aid requests of type 10 with them; the sessions run offline, so none can come.
+
+The game deletes such an order altogether, unlike all others: some time after it is over, and at once when a save from before it is loaded. The host then writes it off in the table (state 0).
+
+### 2.10 Orders to beat enemies, to collect and to break baggage (types 17, 18)
+
+Read in the data and the code, not seen live. `DSBeatEnemyMissionResource` (15), `DSCollectMissionResource` (34) and `DSBreakBaggageMissionResource` (3) keep how far they are in facts
+of their own: `ProgressFact` (bool, +0x78), `Todo0Fact` and `Todo1Fact` (int, +0xF8, +0x100, the first kind). The goals shown for them (`DSMissionDynamicPersistent*TodoInstance`) write their state into an int fact of
+the global context (0x14143EAA0: 1, 0x14143EB40: 2) and count nothing themselves. For "collect" the number comes from the order's pieces (0x141393EC0). For "beat enemy" the target
+(`DSMTGTBeat*Resource`, `DSMTGTSpecialReportBeatEnemyResource`) names groups of enemies in the world (`NpcGroups`, `BanditCpLocators`). So facts, cargo and enemies carry it, and the order's success is shared like any other.
+[0x14623E548] is `DSStoryRemindManager`, the reminders of the story, not a count of these orders.
 
 ## 3. Facts
 
@@ -206,6 +232,9 @@ Containers inside a context (0xC8 bytes), each {vtable, map {entries*, i32 count
 
 The key is at +0 of an entry. Hash = crc32c64(crc32c64(0, a), b) | 0x80000000, linear probing, 0 = empty. A container is guarded
 by the SRWLOCK at 0x146F36B40 + 64 * (crc32c64(0, container address) & 31), taken while the database's own lock is held shared.
+
+Position facts hold nothing of the story: only two are saved (Vec3 ec7a14d3f5ce4a848c9bf9e8f4f43ec6, WorldPosition 526c647bef9d454689e56a9c8cb8314e), and only scripts that show a hint about bandits use them. Of the decimal facts
+that ever changed in our runs, 0f3e9da0e25b4a1ab696e6ad567b554e and 2f52e0b37e17495f92dc9dc7757ecee8 are used by sandstorm areas alone (2000 at first: how far this player is from one, LIKELY). Sharing them would be wrong.
 
 ### 3.2 Observe
 
@@ -363,7 +392,8 @@ LIVE: most loaded networks run all the time and stand at some node. A story scen
 
 `DSGameState` ([0x14623E4C0]) +0x188 points to the game's own table of the cutscenes that play (+0x190: the same for in-game cutscenes):
 {entries*, i32 count +8, i32 capacity +0xC}, entry 0x1C: GUID of the sequence resource, kind +0x14, hash +0x18 (0 = empty). It is filled by
-0x140B2E5D0 and emptied by 0x140B2E7E0.
+0x140B2E5D0 and emptied by 0x140B2E7E0. Both are called from 0x140B2E340 alone, and that one adds only to the table of kind 6 (Cutscene, table+0x10). So the
+table of the in-game cutscenes (kind 0x14) stays empty and state bit 20 never comes on in this version (read in code; no run has shown the bit either).
 
 The scene is named by (network GUID, node GUID): the network whose present node has that sequence at node resource +0x20 (sequence GUID at
 +0x10 there). Present node: instance+0x78[0] -> node instance, +8 = node resource, GUID at +0x10.
@@ -420,6 +450,8 @@ Several instances can share one resource GUID, and 0x1404990D0 returns the first
 - **Who still counts.** Every player raises a number every 2 s while he waits for or watches the shared scene. If it stands still for 10 s his game does, and skip and end go on without him. LIVE: a game was
   stopped in a scene, the other player's wish took effect 8.4 s later (the last sign of life came up to 2 s before the stop), and the stopped game went on as the same player and saw the next scene from its first
   node. A picture that goes dark for less than 15 s on the same map (the ground at the scene's place loads) changes nothing: a wish was held until the player who was fetched from 1100 m away wished it too. LIVE
+- **Two scenes at once.** The table holds up to four (objects 0 to 3). A player takes part in one; a new one is his when his game plays it, when it goes on from his, or when he is in none. The host ends each when
+  nobody waits for it or watches it any more.
 - **A slow player.** While he is in one scene the others may begin and end the next one: after 8 s they no longer wait for him. His own game goes on to that scene when he is done with his, from its first node. LIVE: a
   guest stood at a choice while the host chose, skipped the next scene (51c2aabe) and was in the one after it; 26 s after the host the guest saw 51c2aabe from the same first node. The order that began meanwhile
   waited until he was out of his scenes. Only a scene that his game cannot show because its place is out of reach is passed over (`Missed`, campaign_rules.hpp).
@@ -440,6 +472,10 @@ resource loaded; there is no by-GUID movie start here. Some movies are sequence 
 simply follow their network.
 Both play functions are only registered as script exports (0x140746860): the engine itself never plays one, the compiled graphs of orders, steps and places do. A movie of an order's start, end or
 step therefore plays in every game whose order takes that step (2.8). One that a place starts belongs to who walks in.
+Of the 72 movies in the game's data, those that could be traced to a user are events inside sequences (`KJPGameMovieEventResource`) and so part of a scene that is shared: the opening (network 32049f2ad2be4dc4985a90c82196b604: sq00_000000,
+sq00_000900 and sq00_001010), sq02_005000 (ba92f1b5405b41a59a5dc007f1672d81) and others. LIVE at the host: that last one played in the running game with state bits 6, 7 and 19 for 13 s, was shared like any scene and ended for everybody.
+Its network exists only while the actor that carries it (`EntityResource` with a `SequenceNetworkComponentResource`) stands in the world; `campaign bring <group> <actor>` puts it there for a test. A script starts only those of the journey between the maps (sq98_005020 to 005040); it belongs to who travels. No order, step or place was found that starts one; four large groups of the data
+(499, 896, 1275, 4447) could not be read whole.
 
 ### 6.6 Private room and Magellan
 

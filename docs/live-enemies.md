@@ -5,30 +5,41 @@ leaves or dies. A boss area with its catcher works too: one catcher at one place
 
 What it covers:
 - Sneaking kinds (bandits, armed survivalists, ghost mechs, drones, mech dogs/bikes/soldiers, Neil soldiers) have one simulating owner. Everybody else holds a copy whose brain and mover are off. It stands where the owner's does, with the same joints and the same weapon in hand. Hits on a copy go to the owner.
-- The bosses with that kind of brain (catchers seen live; Higgs, MechOctopus and RedSamurai have it by the code) and animals as well. A boss goes to the next player who fights it after 15 s, so that nobody is safe beside it.
+- The bosses with that kind of brain (catchers seen live; Higgs, MechOctopus and RedSamurai have it by the code) and animals as well. A boss goes to the next player who fights it after 15 s, so that nobody is safe beside it; after 3 s when the one it has is more than 50 m away and does nothing to it.
 - BTs, hunters and EwMine think in every game. Life is lowered to the owner's value and death is shared. A BT of the open world is drawn where its owner has it.
 - Camp alarms, resets and revivals, and the start of BT boss areas, are shared.
 - The host hands an enemy to the player who is nearest, hit it, or stands in its view. From then on it is a real enemy in that player's game, so it can notice and attack him there.
-  Two who fight the same one: it goes to the other as soon as he is clearly nearer. A bullet for one player hurts whoever stands in its way.
+  Until then he does not attack that player. Two who fight the same one: it goes to the other when he is clearly nearer, after 8 s. A bullet for one player hurts whoever stands in its way.
+
+Switched off in 0.5.0, complete in the code, because no two real games have run them (constants at the top of enemies.cpp, the same in every game):
+- `kTurnsAtOnce`: an enemy goes at once to the player he would turn to if he saw everybody, and is as alarmed there. Off: as in 0.4.0, to who fights him after 3 s, to who is clearly nearer after 8 s, to who is 15 m nearer after 10 s.
+  One real game and a player without one: a drone turned and hit at once; a bandit turned, and had not hit within 45 s, one of the game's own knocked the player out after 37 s. One try each: `build/round5/enemies/one_bandit.py` was to measure it.
+- `kShareMade`: enemies made in the middle of play (MADE IN PLAY below) and support hunters are one for all. Off: as in 0.4.0, each game has its own. One real game: a copy of another player's mech dog and a support hunter, both good.
+  The danger with two: a mission that makes its own in each game more than 20 s apart would have both in both. Bringing a setup that is not in memory (`RootOf`) has never run.
+- With them on, run tests/live/enemies_alone, then the two-game tests below. enemies_alone and enemies_made need them on.
 
 Not covered:
+- Reinforcements, drones, mech dogs and bikes made by a mission, and support hunters: each game has its own (see above).
 - Chiral creatures: the one met has neither the brain that could be switched off nor the part that takes damage; each game has its own at the same place.
-- Support hunters are made by one player's own item, for his fight, and have no name. What they do to an enemy is sent like his own hits (by the code, not seen).
-- Rescued NPCs and the Magellan belong to missions and scenes, and those are shared by the campaign.
+- Rescued NPCs and the Magellan belong to missions and scenes, and those are shared by the campaign. The game has a content type for rescued people (56) and nothing else of their own: no class, no setup in the archive.
 - Shots, muzzle flashes, grenades and rockets are shared since 0.3.0 ([shots](re/shots.md), [throws](re/throws.md)). Seen in two real games, both ways: bandits' pistols, machine guns, shotguns, grenades and spears, and the rockets of their vehicle. Not yet seen: ghost mechs' weapons.
 
 ## Design
 
 OBJECTS
-- kEnemyView=33, made(player,0), 2 Hz: ids awake in that game plus bits sits at the wheel / engaged / noticed / down / thinks for itself, and the distance.
-- kEnemy, id = hash(type, spawn GUID, NameHash); unique bosses by kind, a lone catcher by territory. Created by the host from views. The owner writes f0 static, f1 pose, for a driver that of the vehicle and its common name (10 Hz with others within 500 m, else every 1.5 s, only when moved), f2 gauges as fractions of max, f3 life (serial, defeat, place, killing hit), f4 joints (every 100 ms for players within 60 m of it, 250 ms within 150 m, only when they moved), f5 where its weapons hang.
+- kEnemyView=33, made(player,0), 2 Hz (4 Hz with kTurnsAtOnce): ids awake in that game plus bits sits at the wheel / engaged / noticed / down / thinks for itself, and the distance.
+- kEnemy, id = hash(type, spawn GUID, NameHash); unique bosses by kind, a lone catcher by territory. Created by the host from views. The owner writes f0 static, f1 pose, for a driver that of the vehicle and its common name (10 Hz with others within 500 m, else every 1.5 s, only when moved), f2 gauges as fractions of max and how alarmed he is (0 calm .. 4), f3 life (serial, defeat, place, killing hit), f4 joints (every 100 ms for players within 60 m of it, 250 ms within 150 m, only when they moved), f5 where its weapons hang.
 - kCamp and kBoss, host-owned: phase, alarm/revive/reset serials, who asked for the reset; active area, start serial.
+- kMade=70, host-owned, id = the enemy's: one that a game made in the middle of play, without a spawn point's name. f0 kind, SpawnSetup, the entity's GUID, whose game made it, where; f1 which entity it is in the games that made it as well.
 
 EVENTS (kEvEnemy)
-Hit to the owner (the host forwards it if ownership moved). To the host: defeat, camp phase, revive/reset ask, area start/end, "this is another one" for a BT or boss that stands where the table has a dead one.
+Hit to the owner (the host forwards it if ownership moved). To the host: defeat, camp phase, revive/reset ask, area start/end, "this is another one" for a BT or boss that stands where the table has a dead one, "made here" and "taken away" for one made in play. A revival or reset asked by a guest carries a number and is said again after a reconnect within a minute; the host serves each number once.
 
 OWNERSHIP
-The host decides twice a second among players whose view holds the enemy. Nearest wins if 15 m nearer and the owner has held it 10 s. After 3 s it goes to someone who hit it, is noticed or stands under 8 m, if the owner is not involved. Quiet camps are measured from their middle. BTs move only when the owner no longer has them, or to the player they are at. A boss goes round among those who fight it or stand within 50 m, 15 s each, the one who waited longest first; a dead player gives it up at once. Passengers go to who has the driver; a driver goes only to a player in whose game he sits at the wheel, unless his owner is gone. A player whose line is down owns nothing.
+The host decides twice a second among players whose view holds the enemy. An enemy attacks only the player whose game thinks for him. With kTurnsAtOnce he is handed to the one he would turn to if he saw everybody (`TurnsTo`): the nearest, counted nearer when he hit him, stands before his eyes, or is the one already noticed. Somebody else must be a clearly better aim (0.7 of the distance), and he stays at least 1.5 s where he is, 5 s once he has noticed somebody, so he does not go back and forth. How alarmed he is goes with him: he does not have to notice anybody first. Without anybody to turn to, the nearest wins if 15 m nearer and the owner has held him 10 s. Quiet camps are measured from their middle. BTs move only when the owner no longer has them, or to the player they are at. A boss goes round among those who fight it or stand within 50 m, 15 s each, the one who waited longest first; a dead player gives it up at once. Passengers go to who has the driver; a driver goes only to a player in whose game he sits at the wheel, unless his owner is gone. A player whose line is down owns nothing.
+
+MADE IN PLAY (with kShareMade)
+A hook where the game finishes an entity (EntitySpawnBody) keeps from which SpawnSetup it came. One without a spawn point's name whose brain can be switched off is told to the host. What two games made from the same setup within 20 s and 80 m (an alarm rings in every game) is one enemy with a body in each. Every other player within 250 m gets one made from the same setup under the same GUID, 3 s later, unless his own game makes it by then. A setup that is not in memory there is brought by its kind (`RootOf`). From there on it is an enemy like any other. The row goes when nobody has it any more for 10 s, 60 s after its death, or when the game that leads it takes it away.
 
 EVERY FRAME
 Before() compares each local enemy with the table and corrects the difference; nothing is replayed. Down in the table but standing here: a last hit is queued in its damage component, three tries, then counted. Down here, or further down than the table has it (knocked out, then tied up or killed): the owner publishes, others ask the host. The rules are in enemies_rules.hpp and tested by tests/enemies_tests.cpp.
@@ -55,7 +66,7 @@ All game pointers are dropped when g_world.serial changes and re-found by the wo
 No code knows a player count. Relevance stretches updates by distance (full under 150 m, about 2.7 s beyond 400 m or in the other area).
 
 UNNAMED
-Enemies without a persistent name, or two sharing one, stay each game's own and are counted.
+Two that share one name, and those without a name whose brain cannot be switched off, stay each game's own and are counted.
 
 ## Probes
 
@@ -85,11 +96,21 @@ Seen live with a host and one guest on 2026-12-27, copies measured against the o
   run. Hands and feet 5 to 14 mm off standing; about 0.2 m for those who run 60 to 150 m away, whose joints come four times a second.
 - **Catcher**: one place in both (median 0.02 m in the fight, 0.11 m walking), led by the one and then by the other, 5000 from each player taken off in both, dead in both, area ended in both.
 - **An animal** (koala): one place in both, killed by the player who does not lead it, dead in both.
-- **Deng**, the big ghost mech, with four soldiers: median 0.07 m apart, same stance (pictures). Killed by the host: dead in the table, and none stood in the guest's game 4 s later.
+- **Deng**, the big ghost mech, with four soldiers: median 0.07 m apart, same stance (pictures). Killed by the host: dead in the table, and none stood in the guest's game 4 s later. In the host's he is put away by the game itself 5.4 s after his death, and only his weapon lies there.
 - **Knocked out, then hurt by both players**: the life falls by both, dead in both.
 - **A crewman who has no seat in the other game** goes along with the vehicle there (measured only, no picture).
 - **Cost** with 25 bandits: this feature 0.07 to 0.25 ms of a frame and up to 0.06 ms for the joints on the threads that animate, the same with eight players (six of them without a game); the whole mod 1.8 to 2.7 ms at 30 frames a second. The joints of all enemies a game leads
-  come to 2 to 3 KB/s calm, and 12 KB/s in a fight close by, for each player near them. Once, on arriving at the camp while the PC was compiling, both games stood still for a second or two and a frame of this feature took 2.2 s; the cause was not found.
+  come to 2 to 3 KB/s calm, and 12 KB/s in a fight close by, for each player near them. Once, on arriving at the camp while the PC was compiling, both games stood still for a second or two and a frame of this feature took 2.2 s. The likely cause is gone since: the game's thread waited for locks that threads of the animation held; now it goes on and tries again with the next frame. A part of the
+  frame that takes more than 100 ms is named in the log; the longest since was 59 ms.
+
+Seen live on 2026-12-28 in one game, with players without a game who lead enemies:
+
+- **An enemy of another player's turns to the one who comes**: a drone led by a player 90 m away is this game's when the player stands before it, and has hit him by then; one that was this game's all the time took 5.9 s.
+  A red samurai turns the same way.
+- **The kinds the finished save does not have**, made by hand: mech dog, drone, mech bike, Neil, Higgs, red samurai, mech octopus: seen by the mod and led. All but the bike, which had left, and Neil, who loses 5000 of 32000 life at most with one blow, were killed.
+- **Made in another player's game**: a mech dog stands here 3.3 s later, held still where the other has it, goes on here when he leaves, and falls when killed.
+- **Support hunter**: this game's own, a copy while the other player leads him (picture), and gone after his time.
+- **Tied up**: a bandit tied up stays so for all of 12 s, and the camp stays calm.
 
 Not seen yet:
 
@@ -99,9 +120,12 @@ Not seen yet:
 - **A bullet for one player hurts another who stands in its way**
   - do: One player between a shooting bandit and the player he shoots at.
   - expect: His life falls in his own game, once for each bullet.
-- **Drones, mech dogs and bikes**
-  - do: Find them awake (docs/re/enemies.md, 9). Then 'enemies freeze', 'hit', 'kill' from both sides, 'enemies near' in both.
-  - expect: As with bandits. 'defeat_failed' stays 0; the log says nothing about '<kind> does not fall'.
+- **Everything of 2026-12-28 between two real games**
+  - do: tests/live/enemies_camp, _kinds, _made, _mechs, _quiet, _area, _join and _crew, through the queue.
+  - expect: They pass. 'defeat_failed' stays 0; the log says nothing about '<kind> does not fall'.
+- **Who starts his game in the middle of a BT area** (code of 0.4.0, nothing new in 0.5.0)
+  - do: tests/live/enemies_join.
+  - expect: The same fight with the same boss, and he can end it for both.
 - **A dead player comes back into a running boss area** (before the last change his game showed no catcher; cause: docs/re/enemies.md, BTs)
   - do: 'enemies boss near' on the host at (-690, 960, 143). The guest lets the catcher kill him and comes back; the host stays. Then 'enemies territories' in both, and a picture from the same place.
     Ask the guest's game for 'craters state' at once when his status says phase world, and again every few seconds.
@@ -114,7 +138,7 @@ Not seen yet:
 - **A real shot by the host at a bandit the guest owns**
   - do: As the guest's shot, which works (aim with LT held, then RT). So far the host's side was only tried with 'enemies hit' and 'kill'.
   - expect: Life falls in both, once.
-- **More than two games** (players without a game do not lead enemies)
+- **More than two games**
   - do: Three games or more at one camp; compare 'enemies hash' and places in all of them.
   - expect: Equal, one owner per enemy.
 
@@ -122,12 +146,12 @@ Not seen yet:
 
 - Once, for a moment, one enemy of 24 was 17 m off in the other game; it was right at the next look, 12 s later. The cause was not found; a vehicle put in place by teleport is likely.
 - The one-time camp revival also raises members that are dead in the table. They are felled again, which may count as extra kills in that game's mission.
-- Shared alarm: the camp's members may already have copied the local player's place before the mod overwrites it (0x141be27a0 and vt+0x130 were not read).
+- Shared alarm: the camp's members may already have copied the local player's place before the mod overwrites it (vt+0x130 was not read; 0x141be27a0 only copies the camp's own place).
 - Felling a copy may be refused by special kinds (undying bosses, BTs, restrained or captured enemies). After three tries it stays standing and active in that game; see the counter defeat_failed.
 - An attack already under way when a brain is switched off may still finish.
 - A BT goes after the player who owns it; what it does to the other one is his own game's. An enemy cannot target a player who is not its owner; it has to be handed over first.
 - An enemy in a vehicle that a player built is not followed by the enemies feature: its number means something in one game only. It needs the key of the row that world_vehicles.cpp has for it.
 - The mission may count an enemy twice who is knocked out and then killed, as in the game itself.
-- Enemies without a spawn GUID or NameHash (reinforcements, printed mechs, boss helpers), and two with one name, stay each game's own. None was met.
+- Two enemies with one name stay each game's own. None was met.
 - Neil's soldiers (type 49) are not tied to a camp, so a camp revival does not clear their death in the table. The camp field in their info record is not confirmed.
 - Which threads the hooked functions run on is only known for the brain's (AI workers). The hooks only lock, look up, copy and queue.

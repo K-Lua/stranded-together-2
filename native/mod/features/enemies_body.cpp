@@ -19,8 +19,10 @@ bind::Var<u8> THangs{"gear", "RTTI_AttachToHelperMover"};
 bind::Var<SRWLOCK> TreeLock{"shots", "g_EntityTreeLock"};
 bind::Fn<u64(u8* weapon, const Guid* link, u8* parent, const float* local, u32 mode)> Hang{"enemies", "Weapon_AttachTo"};
 
-SRWLOCK g_table = SRWLOCK_INIT;            // shared while a pose is read or written, exclusive while a puppet comes or goes
-std::unordered_map<const u8*, Puppet*> g_puppets;   // by model
+SRWLOCK g_table = SRWLOCK_INIT;            // held only to look one up, to put it in or to take it out
+std::unordered_map<const u8*, std::shared_ptr<Puppet>> g_puppets;   // by model
+std::atomic<int> g_count{0};
+std::vector<const u8*> g_leaving;          // game thread: models whose puppet was let go
 std::atomic<double> g_ms{0};
 std::atomic<i64> g_spent{0};
 
@@ -41,6 +43,16 @@ u8* PoseOf(u8* model, u16& joints) {
     joints = static_cast<u16>(n);
     return n && n <= 2048 && At<u8*>(skeleton, 0x28) && At<u8*>(p, 0x30) && At<u8*>(p, 0x38) - At<u8*>(p, 0x30) == n * static_cast<std::ptrdiff_t>(sizeof(Joint)) ? p : nullptr;
 }
+// The lock if it is free now, for the game's thread.
+class Try {
+public:
+    explicit Try(SRWLOCK* l) : l_(TryAcquireSRWLockExclusive(l) ? l : nullptr) {}
+    ~Try() { if (l_) ReleaseSRWLockExclusive(l_); }
+    Try(const Try&) = delete;
+    explicit operator bool() const { return l_; }
+private:
+    SRWLOCK* const l_;
+};
 template <class F> void EachWeapon(u8* entity, F f) {
     int n = 0;
     for (u8* c = At<u8*>(entity, 0x88); c && n < 64; c = At<u8*>(c, 0x90), ++n)
@@ -59,37 +71,48 @@ std::shared_ptr<Puppet> Puppet::Of(u8* entity) {
     u8* model = At<u8*>(entity, 0xC8);
     if (!model || At<u8*>(model, 0) != ModelTable.at) return nullptr;
     std::shared_ptr<Puppet> p(new Puppet(entity, model));
-    Srw l(&g_table, true);
-    g_puppets[model] = p.get();
-    return p;
+    const Try l(&g_table);
+    if (!l) return nullptr;
+    g_puppets[model] = p;
+    g_count = static_cast<int>(g_puppets.size());
+    return {p.get(), [p](Puppet*) { p->gone_ = true; g_leaving.push_back(p->model_); }};
 }
-Puppet::~Puppet() {
-    Srw l(&g_table, true);
-    if (const auto i = g_puppets.find(model_); i != g_puppets.end() && i->second == this) g_puppets.erase(i);
+void Puppet::Clock(double ms) {
+    g_ms = ms;
+    if (g_leaving.empty()) return;
+    const Try l(&g_table);
+    if (!l) return;
+    for (const u8* model : g_leaving) if (const auto i = g_puppets.find(model); i != g_puppets.end() && i->second->gone_) g_puppets.erase(i);
+    g_leaving.clear();
+    g_count = static_cast<int>(g_puppets.size());
 }
-void Puppet::Clock(double ms) { g_ms = ms; }
 i64 Puppet::Spent() { return g_spent.exchange(0); }
 void Puppet::Setup() { bodies::g_on_animated = &Animated; }
-void Puppet::Watch() { Srw l(&lock_, true); want_ = true; }
+bool Puppet::Watch() { const Try l(&lock_); return l && (want_ = true); }
 bool Puppet::Seen(BodyPose& out, double& ms) {
-    Srw l(&lock_, true);
-    if (seen_.empty()) return false;
+    const Try l(&lock_);
+    if (!l || seen_.empty()) return false;
     ms = seen_ms_;
     out = TakeBody(seen_.data(), rest_.data(), static_cast<u16>(seen_.size()), human_);
     seen_.clear();
     return true;
 }
-void Puppet::Show(BodyPose p) { Srw l(&lock_, true); show_ = std::move(p); shows_ = true; }
-void Puppet::Free() { Srw l(&lock_, true); shows_ = false; }
+void Puppet::Show(BodyPose p) { if (const Try l(&lock_); l) { show_ = std::move(p); shows_ = true; } }
+void Puppet::Free() { shows_ = false; }
 
 void Puppet::Animated(u8* model) {
-    Srw l(&g_table, false);
-    const auto i = g_puppets.find(model);
-    if (i == g_puppets.end()) return;
+    if (!g_count) return;                                     // asked for every model of the game
+    std::shared_ptr<Puppet> it;
+    {
+        Srw l(&g_table, false);
+        const auto i = g_puppets.find(model);
+        if (i == g_puppets.end()) return;
+        it = i->second;
+    }
     const Stopwatch watch{g_spent};
-    if (At<u8*>(model, 0x48) != i->second->entity_) return;   // another one's now, at the same address
+    if (it->gone_ || At<u8*>(model, 0x48) != it->entity_) return;   // another one's now, at the same address
     u16 joints = 0;
-    if (u8* p = PoseOf(model, joints)) i->second->Work(p, joints);
+    if (u8* p = PoseOf(model, joints)) it->Work(p, joints);
 }
 void Puppet::Work(u8* p, u16 joints) {
     Srw l(&lock_, true);

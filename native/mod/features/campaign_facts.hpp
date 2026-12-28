@@ -98,17 +98,26 @@ public:
         for (const auto& u : session::Updates(kFact)) Learn(u);
         Count("steps_late") = sh_step::late;
         if (!g_f.acting) return;
+        Sections::SeeQueue();
+        if (based_ && g_f.settled && g_f.quiet && g_f.now >= next_made_up_) {
+            next_made_up_ = g_f.now + 500;
+            if (Sections::MakeUp()) Count("steps_made_up")++;
+        }
         if (g_f.host) Decide();
         if (!g_f.guest || !based_ || !g_f.settled || !g_f.quiet) return;
         if (!resting_.empty() && g_f.now >= next_rest_) {
             next_rest_ = g_f.now + 5000;
-            std::vector<u64> v;
-            v.swap(resting_);
-            for (const u64 id : v) if (const auto i = recs_.find(id); i != recs_.end()) ApplyLater(id, i->second);
+            for (const u64 id : std::exchange(resting_, {})) apply_.push_back(id);
         }
         if (!waiting_.empty() && g_f.now >= next_wait_) {
             next_wait_ = g_f.now + 500;
-            for (const u64 id : std::exchange(waiting_, {})) if (const auto i = recs_.find(id); i != recs_.end()) ApplyLater(id, i->second);
+            for (const u64 id : std::exchange(waiting_, {})) apply_.push_back(id);
+        }
+        // Whatever the reason, nothing may stay different for good: what is not on its way by now comes to the table again.
+        if (g_untried.fact_sweep && g_f.now >= next_differ_) {
+            next_differ_ = g_f.now + 10000;
+            for (auto& [id, r] : recs_)
+                if (r.has_table && r.seen && !(r.now == r.table) && !r.queued && !r.applying && !r.asked && g_f.now - r.changed > 10000) Count("facts_came_back")++, ApplyLater(id, r);
         }
         for (int n = 0; n < 32 && !apply_.empty(); ++n) {
             const u64 id = apply_.front();
@@ -125,14 +134,14 @@ public:
                 if (sight.runs_here && sh_step::Get(s->section).Through()) { r.step = {}; r.echo = false; r.changed = g_f.now; Queue(id, r); continue; }      // it was on and is over here: the others shall hear that
                 const StepAct act = r.step.Look(g_f.now, sight);
                 if (act != StepAct::write) {
-                    if (act == StepAct::wait || !Switch(r, *s, r.table)) { waiting_.push_back(id); continue; }
+                    if (act == StepAct::wait || !Switch(r, *s, r.table)) { Keep(waiting_, id, r); continue; }
                     r.base = r.now;
                     r.step = {};
                     Count("facts_applied")++;
                     continue;
                 }
             }
-            if (g_f.now < r.fight_until) { resting_.push_back(id); continue; }
+            if (g_f.now < r.fight_until) { Keep(resting_, id, r); continue; }
             if (g_f.now - r.fight_since > 60000) { r.fight_since = g_f.now; r.fights = 0; }
             // The same value again, or two in turn, is a fight; a value that is new is progress.
             if (r.wrote == r.table || r.wrote2 == r.table) ++r.fights;
@@ -140,7 +149,7 @@ public:
             if (r.fights > 8) {      // something here writes it again and again: leave it be for a while
                 r.fight_until = g_f.now + 300000;
                 r.fights = 0;
-                resting_.push_back(id);
+                Keep(resting_, id, r);
                 Count("facts_fought")++;
                 Filtered(r, "is written here again and again");
                 continue;
@@ -228,7 +237,7 @@ private:
     struct Rec {
         FactName name;
         u8 flags = 0, table_flags = 0;
-        bool seen = false, had = false, has_table = false, made = false, queued = false, applying = false, noisy = false, echo = false;    // echo: written by the start of what others began
+        bool seen = false, had = false, has_table = false, made = false, queued = false, applying = false /* in apply_, waiting_ or resting_ */, noisy = false, echo = false;    // echo: written by the start of what others began
         Val now, base, table;             // here; before the last change here; in the table
         Val wish, wrote, wrote2;          // guest: what the host was asked for; what the table put here last, and before that
         u32 n = 0;
@@ -303,6 +312,7 @@ private:
     }
     void Queue(u64 id, Rec& r) { if (!r.queued) { r.queued = true; queue_.push_back(id); } }
     void ApplyLater(u64 id, Rec& r) { if (!r.applying) { r.applying = true; apply_.push_back(id); } }
+    static void Keep(std::vector<u64>& v, u64 id, Rec& r) { r.applying = true; v.push_back(id); }      // to be applied, but not now
 
     // ---- the steps of an order
     const Sections::Step* StepOf(const Rec& r) { return r.name.ctx == 0 && r.name.type == kBool ? sections_.Find(r.name.key) : nullptr; }
@@ -527,7 +537,7 @@ private:
         r.n = v.n;
         r.begins = v.begins;
         r.has_table = true;
-        if (const Sections::Step* s = based_ ? StepOf(r) : nullptr) sh_step::With(s->section, [&](StepOnce& o) { o.Table(v.v.b[0] != 0, v.begins, Sections::Runs(*s)); });
+        if (const Sections::Step* s = based_ ? StepOf(r) : nullptr) sh_step::Table(s->section, v.v.b[0] != 0, v.begins, Sections::Runs(*s));
         // Changed here and not asked yet, or asked before the line broke: the table saying again what it said is no answer to that.
         if (based_ && r.queued && r.seen && !r.asked && !news && !(r.now == v.v)) return;
         const bool granted = r.asked && r.wish == v.v;      // whoever got it so
@@ -553,7 +563,7 @@ private:
         const u32 begins = r.begins + (s && r.now.b[0] && !was.b[0]);
         if (!session::Put(k, 1, FactValue{r.flags, by, ++r.n, r.now, begins})) { Queue(id, r); return 0; }
         r.begins = begins;
-        if (s) sh_step::With(s->section, [&](StepOnce& o) { o.Table(r.now.b[0] != 0, begins, true); });
+        if (s) sh_step::Table(s->section, r.now.b[0] != 0, begins, true);
         r.has_table = r.had = true;
         r.table = r.base = r.now;
         r.table_flags = r.flags;
@@ -644,7 +654,7 @@ private:
     std::deque<std::string> filtered_;
     std::vector<Guid> skip_;
     u32 part_ = 0, slot_ = 0, pass_ = 0, base_pass_ = 1;
-    u64 mission_at_ = 0, next_log_ = 0, next_rest_ = 0, next_wait_ = 0, next_filtered_ = 0;
+    u64 mission_at_ = 0, next_log_ = 0, next_rest_ = 0, next_wait_ = 0, next_filtered_ = 0, next_made_up_ = 0, next_differ_ = 0;
     std::size_t made_ = 0;
     bool based_ = false, floats_ = false;
 };

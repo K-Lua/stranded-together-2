@@ -4,6 +4,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -52,6 +53,7 @@ public:
     int id = 0;
 };
 SteamTransport* g_transport = nullptr;
+std::string g_join;                                  // the newest invitation that was accepted, until somebody takes it
 std::mutex g_transport_mutex;                        // a callback may come while the transport is going away
 class SessionRequest final : public CallbackBase {
     void Run(void* p) override {
@@ -62,15 +64,17 @@ class SessionRequest final : public CallbackBase {
     void Run(void* p, bool, u64) override { Run(p); }
     int GetCallbackSizeBytes() override { return sizeof(Identity); }
 };
+struct JoinRequest { u64 friend_id; char connect[256]; };       // as Steam's client posts it
+static_assert(sizeof(JoinRequest) == 264);
 class JoinRequested final : public CallbackBase {
     void Run(void* p) override {
         char s[257]{};
-        std::memcpy(s, static_cast<const char*>(p) + 8, 256);
+        std::memcpy(s, static_cast<const JoinRequest*>(p)->connect, sizeof(JoinRequest::connect));
         std::lock_guard l(g_transport_mutex);
-        if (g_transport) g_transport->OnJoinRequest(s);
+        g_join = s;
     }
     void Run(void* p, bool, u64) override { Run(p); }
-    int GetCallbackSizeBytes() override { return 264; }
+    int GetCallbackSizeBytes() override { return sizeof(JoinRequest); }
 };
 // Never unregistered: Steam keeps the pointers, and the game may shut Steam down after us or before us.
 SessionRequest* g_session_request = nullptr;
@@ -155,10 +159,9 @@ bool SteamTransport::Start() {
     }
     if (!g_session_request) {
         g_session_request = new SessionRequest;
-        g_join_requested = new JoinRequested;
         a.Register(g_session_request, kCbSessionRequest);
-        a.Register(g_join_requested, kCbJoinRequested);
     }
+    Listen();
     ready_ = true;
     log_("steam: ready as " + Describe(self_));
     return true;
@@ -209,13 +212,27 @@ void SteamTransport::OnSessionRequest(Addr from) {
     std::lock_guard l(mutex_);
     if (api_->Accept(api_->messages, Id(from))) open_.insert(from);
 }
-void SteamTransport::OnJoinRequest(const char* connect) {
-    std::lock_guard l(mutex_);
-    join_ = connect;
+
+bool SteamTransport::Listen() {
+    if (g_join_requested) return true;
+    const HMODULE dll = GetModuleHandleW(L"steam_api64.dll");
+    const auto user = dll ? reinterpret_cast<void* (*)()>(GetProcAddress(dll, "SteamAPI_SteamUser_v023")) : nullptr;
+    const auto add = dll ? reinterpret_cast<void (*)(CallbackBase*, int)>(GetProcAddress(dll, "SteamAPI_RegisterCallback")) : nullptr;
+    if (!user || !add || !user()) return false;      // not before the game has initialised Steam
+    g_join_requested = new JoinRequested;
+    add(g_join_requested, kCbJoinRequested);
+    return true;
 }
 std::string SteamTransport::TakeJoinRequest() {
-    std::lock_guard l(mutex_);
-    return std::exchange(join_, {});
+    std::lock_guard l(g_transport_mutex);
+    return std::exchange(g_join, {});
+}
+void SteamTransport::PlayJoinRequest(const std::string& connect) {
+    static JoinRequested s_own;
+    JoinRequest r{};
+    std::memcpy(r.connect, connect.data(), std::min(connect.size(), sizeof r.connect - 1));
+    CallbackBase* to = g_join_requested ? g_join_requested : &s_own;
+    (*reinterpret_cast<void (***)(void*, void*)>(to))[1](to, &r);      // the second function, as steam_api64.dll does
 }
 
 std::string SteamTransport::Describe(Addr a) const {

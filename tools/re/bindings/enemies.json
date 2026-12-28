@@ -168,6 +168,14 @@
   "note": "drains the heal and damage queues"
  },
  {
+  "name": "DamageInfo_Attack",
+  "kind": "func",
+  "va": "0x140abefe0",
+  "proto": "u8*(DamageInfo*)",
+  "confidence": "proven",
+  "note": "the attack event behind it, or 0: +0x0c u16 what kind, +0x18 its data, +0x20 the attacker's entity handle (top byte 0 = the player)"
+ },
+ {
   "name": "DamageInfo_ctor",
   "kind": "func",
   "va": "0x1401c5120",
@@ -590,5 +598,21 @@
   "proto": "void (DSNpcMoverBase*)",
   "confidence": "proven",
   "note": "queues the entity's place for its collision body; the game calls it from MsgPostSkinnedModelUpdate while the mover is on. Takes its own lock"
+ },
+ {
+  "name": "EntitySpawnInfoFromSetup",
+  "kind": "func",
+  "va": "0x14016b4b0",
+  "proto": "EntitySpawnInfo** (EntitySpawnInfo** out, WorldTransform*, SpawnSetup*, {i32 count; void* facts}*, GGUUID*)",
+  "confidence": "likely",
+  "note": "allocates the info with one reference for the caller; info+0x28 = reference to the setup, +0x30 the facts, +0xC8 the spawn point's GUID, left empty"
+ },
+ {
+  "name": "SpawnSetup_rtti",
+  "kind": "rtti",
+  "va": "0x14427b270",
+  "proto": "",
+  "confidence": "proven",
+  "note": "setup+0x28 = EntityResource reference"
  }
 ]

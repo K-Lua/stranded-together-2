@@ -48,6 +48,9 @@ bind::Fn<u8*(void* unused, u32 name)> FindKind{"cargo", "FindBaggageListItem"};
 bind::Fn<u8*(u8* mgr, u8* kind)> PickModel{"cargo", "BaggageManager_PickEntityResource"};
 bind::Fn<u8*(void* unused, u8* bag)> PickVariation{"cargo", "BaggageManager_PickVariation"};
 bind::Fn<void(void* list, const void* params)> PushPending{"cargo", "PushPendingBaggage"};
+bind::Fn<int(void* list, u8* value)> PushPointer{"cargo", "PushPointer"};
+bind::Fn<void(u8* mover, float dt)> CartMoverUpdate{"cargo", "CartMover_Update"};
+bind::Fn<void()> DisconnectCart{"cargo", "DisconnectCart"};
 bind::Fn<void(u8* bag, void* info)> ApplyDamage{"cargo", "ApplyBaggageDamage"};
 bind::Fn<void(u8* mover, const float* v)> SetVelocity{"cargo", "PhysicsMover_SetVelocity"};
 bind::Fn<void(u8* body, const void* transform, const float* velocity, const float* spin)> SetBody{"cargo", "PhysicsBody_SetTransform"};
@@ -78,6 +81,7 @@ struct Entry {
     State was;               // guest: what the table had when he asked
     bool unheard = false;    // guest: the line went down before the answer
     bool by_hand = false;    // guest: changed beside him while nobody could be told
+    bool rekey = false;      // the table's order number may be another than the one in this game's record
     u32 place_rev = 0;       // host: the revision of the last change of place, whose it was, and where to
     PlayerId place_by = kHost;
     double place_pos[3]{};
@@ -89,18 +93,27 @@ struct Stray { u32 name = 0, pass = 0; u64 mission = 0; double pos[3]{}; bool mi
 // A piece on its way, moved by this game's physics: told to the others until it lies.
 struct Flight { ObjKey key = 0; Tale way; Rest rest; u64 began = 0, over_ms = 0; };
 // The same from somebody else's game: led along here.
-struct Led { ObjKey key = 0; PlayerId from = kHost; Way way; Glide glide; bool here = false, grounded = false; u64 heard_ms = 0, over_ms = 0; Behind behind; };
+struct Led { ObjKey key = 0; PlayerId from = kHost; Way way; Glide glide; bool here = false, grounded = false; u64 heard_ms = 0, over_ms = 0, let_go_ms = 0; Behind behind; };
 struct TrailPoint { double ms = 0; u8 where = kAbsent; bool body = false; double pos[3]{}; float rot[9]{}; };
 struct CarrierRef { u8* at; u8 type; u64 id; double pos[3]; u16 area; };
 
+// Written, but not proven with two real games: off, and all is as in 0.4.0. `true` switches one on; what is missing for it is in docs/live-cargo.md.
+constexpr bool kShareCarts = false;                // floating carriers, what lies on them, tied loads
+constexpr bool kShareBoard = false;                // a coffin board on a player's line is his, though nobody drives it
+constexpr bool kShareBodies = false;               // bodies as cargo
+constexpr bool kShareLockers = false;              // what a player takes out of a public locker
+constexpr bool kHostMines = false;                 // guests get only what the host's mines made
+constexpr bool kOrderNumbers = false;              // a piece's order number is written into the records that exist already
+constexpr bool kKnownAgain = false;                // who returns under another number finds the piece he had just made
+
 // ---- shared with hooks, which run on whatever thread the game likes
 std::atomic<u32> g_loads{0};
-std::atomic<u64> g_saved_serial{0}, g_lost_skipped{0}, g_saved_as_loose{0}, g_not_saved{0}, g_model_waits{0}, g_model_never{0}, g_carrier_gone{0};
+std::atomic<u64> g_saved_serial{0}, g_lost_skipped{0}, g_saved_as_loose{0}, g_not_saved{0}, g_model_waits{0}, g_model_never{0}, g_carrier_gone{0}, g_mined_skipped{0};
 std::atomic<bool> g_quiet{false};
 std::mutex g_mutex;
 struct SavedPlace { Transform t; u16 area; };
 std::unordered_map<u64, SavedPlace> g_parked;      // local id -> where a save shall say it lies
-std::unordered_set<u64> g_copies;                  // host, local ids: guests' equipment lying about; no save shall hold it
+std::unordered_set<u64> g_copies;                  // host, local ids: guests' equipment lying about, and what they delivered a moment ago; no save shall hold it
 std::vector<u64> g_delivered;                      // local ids, from the hook to After
 std::unordered_set<u64> g_led;                     // local ids of pieces that somebody else's game moves
 
@@ -168,20 +181,20 @@ u64 OnLostGenerator(void* gen) {
 
 // Is that carrier still there? -1: the list is in use, ask again later.
 int CarrierStands(u8* m, const u8* carrier, u64 id) {
-    SRWLOCK* lock = &At<SRWLOCK>(m, 0x36748);
-    if (!TryAcquireSRWLockShared(lock)) return -1;
+    HoldSrw hold(m + 0x36748, HoldSrw::try_shared);
+    if (!hold) return -1;
     int there = 0;
     for (const auto& [count, list] : {std::pair{0x24278, 0x24280}, std::pair{0x24268, 0x24270}}) {
         u8** p = At<u8**>(m, list);
         for (i32 i = 0, n = At<i32>(m, count); p && i < n && !there; ++i) there = p[i] == carrier && At<u64>(p[i], 0x18) == id;
     }
-    ReleaseSRWLockShared(lock);
     return there;
 }
 // The game asks for a new piece's model and uses the answer unseen: with a model that is not loaded it ends. It happens to a mission that
 // starts while its things are not there. The game's own loader asks the same question and waits, and so do we, before it makes the piece.
 // Not for ever: the game puts off saves and terminals while a piece is still to be made. A request may name the carrier the piece goes to by its
 // address, and in that time the carrier can go away: the request goes with it.
+constexpr u8 kMined = 0x16;                        // why a piece is made, request +0x69: only a mine says this
 void OnMakePending(u8* m, float dt) {
     constexpr std::size_t kSize = 0xF0;
     struct Held { u64 from, carrier; };            // when it was first held back, by `clock`; its carrier's id
@@ -201,6 +214,12 @@ void OnMakePending(u8* m, float dt) {
         u8* p = At<u8*>(m, 0x12170) + i * kSize;
         u8* kind = FindKind(nullptr, At<u32>(p, 0x10));
         const u64 id = At<u64>(p, 0xE8);
+        if (kHostMines && g_quiet && At<u8>(p, 0x69) == kMined) { // every game runs its mines: what a guest gets is what the host's mine gave
+            ++g_mined_skipped;
+            At<u32>(p, 0x10) = ~0u;                // as below
+            ++i;
+            continue;
+        }
         const u8* carrier = At<u8*>(p, 0x60);
         const auto known = since.find(id);
         const int stands = known == since.end() || !carrier ? 1 : CarrierStands(m, carrier, known->second.carrier);
@@ -279,6 +298,7 @@ public:
         if (!hook::Install(MakePending, &OnMakePending, &o_make_pending)) Note("a mission's piece without a loaded model can end the game");
         if (!hook::Install(ApplyDamage, &OnDamage, &o_damage)) Note("a friend's throw can damage a piece here once more");
         Random(reinterpret_cast<u8*>(&made_), sizeof made_);
+        Random(reinterpret_cast<u8*>(&birth_salt_), sizeof birth_salt_);
         session::OnEvent(kEvCargo, false, [this](PlayerId from, Reader& r) { OnEvent(from, r); });
     }
 
@@ -292,6 +312,7 @@ public:
         if (session::Host()) {
             Clear();
             table_.clear();
+            cart_nets_.clear();
             told_ = {};
             last_at_.clear();
             delivered_count_.clear();
@@ -375,6 +396,11 @@ public:
         Fly(m);
     }
 
+    void Stopped() override {                      // nobody leads a piece any more, and lost cargo is this game's own again
+        g_quiet = false;
+        std::lock_guard l(g_mutex);
+        g_led.clear();
+    }
     std::string Command(const std::vector<std::string>& a) override;
     // Asked for every player in every frame: the table is looked through ten times a second, not once per question.
     std::vector<cargo::Held> CarriedBy(PlayerId who) {
@@ -408,6 +434,17 @@ public:
         u8* b = h.local ? Named(m, h.local, h.name) : nullptr;
         r.colour = b ? ColourOf(b) : h.look;
         return r;
+    }
+    // A coffin board on the line hangs there by a carrier like a cart's, which names neither the vehicle nor a piece: it is known by where it is.
+    bool BoardOnLine(double* pos) {
+        u8* m = kShareBoard ? Usable() : nullptr;
+        u8** list = m ? At<u8**>(m, 0x242A0) : nullptr;
+        for (i32 i = 0, n = list ? std::min(At<i32>(m, 0x24298), 64) : 0; i < n; ++i) {
+            if (!list[i] || At<u8>(list[i], 0x10) != kCart || std::ranges::any_of(Carts(m), [&](const auto& c) { return c.first == At<u8*>(list[i], 0x58); })) continue;
+            CarrierPos(list[i], pos);
+            return true;
+        }
+        return false;
     }
     u64 LocalOf(u64 net) const { const auto it = table_.find(net); return it == table_.end() ? 0 : it->second.local; }
     u32 DeliveredOf(u64 mission) const {
@@ -457,7 +494,7 @@ private:
     static bool MenuOpen() { return g_world.bit(4) || g_world.bit(9) || g_world.bit(0) || g_world.bit(2) || g_world.bit(3) || g_world.bit(12) || g_world.bit(13); }
     static bool Calm() { return !MenuOpen() && (g_world.phase == Phase::world || g_world.phase == Phase::dead); }
     static bool MyCarrier(u8* m, u8* c) {
-        for (int i = 0; c && i < 4; ++i, c = At<u8*>(c, 0x40)) if (c == At<u8*>(m, 0x24288) || c == At<u8*>(m, 0x24290)) return true;
+        for (int i = 0; m && c && i < 4; ++i, c = At<u8*>(c, 0x40)) if (c == At<u8*>(m, 0x24288) || c == At<u8*>(m, 0x24290)) return true;
         return false;
     }
     static u8* MySlot(u8* m, u8 type) {
@@ -465,16 +502,94 @@ private:
         return nullptr;
     }
     static u32 NameOf(u8* b) { u8* k = At<u8*>(b, 0x38); return k ? At<u32>(k, 0x44) : 0; }
-    // Vehicles are records of this array too, but the vehicle feature's; bodies belong to their enemies.
-    static bool Excluded(u8* b) {
+    // Vehicles are records of this array too, but the vehicle feature's. The coffin board is its player's own, 2a889790 carries for one that stands on the ground.
+    bool Excluded(u8* b) const {
         u8* k = At<u8*>(b, 0x38);
         const u8 st = At<u8>(b, 0x83);
-        if (!k || st == 0 || st == 3 || (At<u32>(b, 0xE8) & 0xA) || (At<u32>(b, 0xEC) & 1)) return true;
+        if (!k || st == 0 || st == 3 || (At<u32>(b, 0xE8) & 0xA)) return true;
+        // Strangers' cargo in the public lockers comes from the game's servers, for each player his own. What one of us takes out is in the world.
         const u32 user = At<u32>(b, 0x120);
-        if (user >= 2 && user != ~0u) return true;
+        const u64 id = At<u64>(b, 0x18);
+        const bool strange = (user >= 2 && user != ~0u) || (At<u32>(b, 0xEC) & 1);
+        if (strange && !kShareLockers) return true;
+        if (strange && !net_of_.contains(id) && !table_.contains(id)) {
+            u8* slot = At<u8*>(b, 0x98);
+            if (!slot || !MyCarrier(ManagerPtr ? *ManagerPtr : nullptr, At<u8*>(slot, 8))) return true;
+        }
         const u8 ct = At<u8>(k, 0x49);
         const u32 n = At<u32>(k, 0x44);
-        return ct == 8 || ct == 11 || ct == 6 || n == 0x5E576A19 || n == 0x3B2EAD77 || n == 0x2A889790 || n == 0x648BD970;
+        if ((!kShareCarts && ct == 8) || (!kShareBodies && (ct == 6 || n == 0x3B2EAD77))) return true;
+        return ct == 11 || n == 0x5E576A19 || n == 0x2A889790 || n == 0x648BD970;
+    }
+    // ---- floating carriers: a piece like any other, that also carries. It unfolds where it stands with this flag, and follows whoever pulls it.
+    static bool IsCart(u8* b) { const u8* k = At<u8*>(b, 0x38); return k && At<u8>(k, 0x49) == 8; }
+    static constexpr u32 kOpenFlag = 1u << 26;     // of bag +0xE8, in the save as well
+    static void Unfold(u8* b) {
+        HoldSrw hold(b + 0x128, HoldSrw::exclusive);
+        At<u32>(b, 0xE8) |= kOpenFlag;
+    }
+    // Where the load of an unfolded cart lies.
+    u8* CartSlot(u8* m, u8* b) {
+        const u8* w = IsCart(b) ? BodyOf(b) : nullptr;
+        if (w) for (const CarrierRef& c : Carriers(m)) if (c.type == kCart && At<u8*>(c.at, 0x58) == w && At<i32>(c.at, 0x28) > 0) return At<u8*>(c.at, 0x30);
+        return nullptr;
+    }
+    static constexpr std::size_t kTiedByte = 0x3A;  // of the slot: the game draws the strand and holds the load by this alone, and clears it when the slot is empty
+    // False as long as there is nothing to tie: what lies on it may come later than the cart.
+    bool Tie(u8* m, u8* b, bool on) {
+        u8* s = CartSlot(m, b);
+        if (!s) return !on;
+        if (on && At<i32>(s, 0x10) <= 0) return false;
+        At<u8>(s, kTiedByte) = on;
+        return true;
+    }
+    static u8* CartMoverOf(u8* b) {
+        u8* w = BodyOf(b);
+        u8* mover = w ? At<u8*>(w, 0xC0) : nullptr;
+        return mover && At<u8*>(At<u8*>(mover, 0), 0x148) == reinterpret_cast<u8*>(CartMoverUpdate.at) ? mover : nullptr;
+    }
+    // Pulled by this player: the game counts its load as his.
+    static bool Towed(u8* m, u8* b) {
+        const u8* w = IsCart(b) ? BodyOf(b) : nullptr;
+        return w && Pulled(m, w);
+    }
+    static bool Pulled(const u8* m, const u8* entity) {
+        u8** list = At<u8**>(m, 0x242A0);
+        for (i32 i = 0, n = std::min(At<i32>(m, 0x24298), 64); list && i < n; ++i) if (list[i] && At<u8*>(list[i], 0x58) == entity) return true;
+        return false;
+    }
+    // The carts of this world by their bodies. What lies on one is told by the cart's name in the table: its carrier has another number in every game.
+    const std::vector<std::pair<const u8*, u64>>& Carts(u8* m) {
+        if (carts_known_) return carts_;
+        carts_known_ = true;
+        carts_.clear();
+        for (const u64 net : cart_nets_) {
+            const auto t = table_.find(net);
+            u8* b = t != table_.end() && t->second.local ? Named(m, t->second.local, t->second.kind.name) : nullptr;
+            if (const u8* w = b && !At<u8*>(b, 0x98) ? BodyOf(b) : nullptr) carts_.push_back({w, net});
+        }
+        return carts_;
+    }
+    // Before it is folded up here: what lies on it here would go with it.
+    void Unload(u8* m, u8* b) {
+        const u8* w = IsCart(b) ? BodyOf(b) : nullptr;
+        if (!w) return;
+        std::vector<std::pair<u8*, u8*>> load;
+        for (const CarrierRef& c : Carriers(m)) {
+            if (c.type != kCart || At<u8*>(c.at, 0x58) != w) continue;
+            u8* s = At<u8*>(c.at, 0x30);
+            for (i32 i = 0, n = std::min(At<i32>(c.at, 0x28), 64); s && i < n; ++i, s += 0x1D0) {
+                u8** stacks = At<u8**>(s, 0x18);
+                for (i32 k = 0, q = std::min(At<i32>(s, 0x10), 256); stacks && k < q; ++k) {
+                    u8** pieces = stacks[k] ? At<u8**>(stacks[k], 0x110) : nullptr;
+                    for (i32 j = 0, z = pieces ? std::min(At<i32>(stacks[k], 0x108), 64) : 0; j < z; ++j) load.push_back({s, pieces[j]});
+                }
+            }
+        }
+        for (const auto& [slot, piece] : load) {
+            SlotRemoveBaggage(slot, piece, 1, 0);
+            if (const u64 net = NetOf(At<u64>(piece, 0x18))) if (const auto t = table_.find(net); t != table_.end() && !t->second.seq) Want(net, t->second);
+        }
     }
     static Guid ColourOf(u8* b) { const u8* v = PickVariation(nullptr, b); return v ? At<Guid>(v, 0x10) : Guid{}; }
     // The game moves the pieces of a carrier to another area with it (0x141199d20). One that hangs on another goes where that goes.
@@ -503,6 +618,10 @@ private:
             limbo = st == 2;                       // in a carrier that is not there (yet)
             for (int i = 0; i < 3; ++i) s.pos[i] = std::round(t.pos[i] * 1000) / 1000;
             for (int i = 0; i < 9; ++i) s.rot[i] = Unit(t.rot[i]);
+            if (IsCart(b) && (At<u32>(b, 0xE8) & kOpenFlag)) {
+                s.open = cargo::kUnfolded;
+                if (const u8* load = CartSlot(m, b); load && At<u8>(load, kTiedByte)) s.open |= cargo::kTied;
+            }
             return s;
         }
         s.slot = At<u8>(slot, 0);
@@ -533,7 +652,8 @@ private:
         limbo = s.slot >= 56 || s.ctype == kGroundMenu || (s.ctype >= kShelf && s.ctype <= kBackup) || s.ctype == kOtherAreaBandit || s.ctype == kElevator || s.ctype == 1;
         s.where = s.slot == kTrashSlot ? kGone : kCarrier;
         if (s.where == kGone) s.reason = kVanished;
-        s.carrier = names_.NameOf(At<u64>(c, 0x18), s.ctype);
+        if (s.ctype == kCart) for (const auto& [w, net] : Carts(m)) if (w == At<u8*>(c, 0x58)) s.carrier = net;
+        if (!s.carrier) s.carrier = names_.NameOf(At<u64>(c, 0x18), s.ctype);
         if (!Global(s.ctype)) s.area = CarrierArea(c);
         CarrierPos(c, s.pos);
         if (Wheels(s.ctype)) for (const auto& [p, v] : Driven()) if (v == At<u8*>(c, 0x58)) s.driver = p;
@@ -542,7 +662,7 @@ private:
     // Slots a piece only passes through, and carriers that are a menu.
     static bool Transient(const State& s) { return s.where == kCarrier && (s.slot >= 56 || s.ctype == kGroundMenu || s.ctype == kBackup || s.ctype == 1); }
 
-    void NewFrame() { carriers_.clear(); driven_known_ = false; }
+    void NewFrame() { carriers_.clear(); driven_known_ = carts_known_ = false; }
     const std::vector<std::pair<PlayerId, u8*>>& Driven() {
         if (!driven_known_) {
             driven_known_ = true;
@@ -553,8 +673,8 @@ private:
     }
     std::vector<CarrierRef>& Carriers(u8* m) {
         if (!carriers_.empty()) return carriers_;
-        SRWLOCK* lock = &At<SRWLOCK>(m, 0x36748);
-        if (!TryAcquireSRWLockShared(lock)) return carriers_;
+        HoldSrw hold(m + 0x36748, HoldSrw::try_shared);
+        if (!hold) return carriers_;
         u8** p = At<u8**>(m, 0x24280);
         for (i32 i = 0, n = At<i32>(m, 0x24278); p && i < n && i < 8192; ++i) {
             CarrierRef r{p[i], At<u8>(p[i], 0x10), At<u64>(p[i], 0x18), {}, CarrierArea(p[i])};
@@ -563,7 +683,6 @@ private:
         }
         u8** g = At<u8**>(m, 0x24270);
         for (i32 i = 0, n = At<i32>(m, 0x24268); g && i < n && i < 64; ++i) carriers_.push_back({g[i], At<u8>(g[i], 0x10), At<u64>(g[i], 0x18), {}, 0});
-        ReleaseSRWLockShared(lock);
         return carriers_;
     }
     u8* ParkingSlot(u8* m) {
@@ -573,6 +692,13 @@ private:
     // The same carrier in this game: by its name, else the nearest of its kind where it stood (what was built or driven here has other
     // numbers). While somebody drives it, it is what he drives. Found once beyond doubt, it stays the one, wherever it goes.
     u8* SlotFor(u8* m, const State& s) {
+        if (s.ctype == kCart && cart_nets_.contains(s.carrier)) {
+            for (const auto& [w, net] : Carts(m)) {
+                if (net != s.carrier) continue;
+                for (const CarrierRef& c : Carriers(m)) if (c.type == kCart && At<u8*>(c.at, 0x58) == w) return CarrierFindSlot(c.at, s.slot);
+            }
+            return nullptr;                        // folded, far away, or not here yet
+        }
         const u8* ride = nullptr;
         for (const auto& [p, v] : Driven()) if (p == s.driver) ride = v;
         std::vector<Seen> seen;
@@ -611,14 +737,33 @@ private:
         for (const CarrierRef& c : Carriers(m)) { names_.Common(c.id); if (!common_ms_) common_ms_ = now_; }
     }
     static void SetCondition(u8* b, const State& s, const float* max, bool in_use = false) {   // in_use: he may have fired since
-        SRWLOCK* lock = &At<SRWLOCK>(b, 0x128);
-        AcquireSRWLockExclusive(lock);
+        HoldSrw hold(b + 0x128, HoldSrw::exclusive);
         for (int i = 0; i < 3; ++i) {
             float& f = At<float>(b, 0x84 + i * 4u);
             if (std::abs(f - s.cond[i]) > max[i] * 0.002f + 1e-4f) f = s.cond[i];
         }
         if (u8* ammo = At<u8*>(b, 0xD0); ammo && !in_use && s.armed()) std::copy_n(s.ammo, sizeof s.ammo, ammo);
-        ReleaseSRWLockExclusive(lock);
+    }
+    // Whose order it is, as the table says. The game gives a piece its numbers when it is made or loaded, and enters it in a list for each.
+    bool SetOrder(u8* m, u8* b, const Kind& k) {
+        if (!kOrderNumbers) return true;
+        if (At<u64>(b, 0x28) == k.mission && At<u64>(b, 0x30) == k.second) return true;
+        {
+            HoldSrw hold(m + 0x36738, HoldSrw::try_exclusive);
+            if (!hold) return false;
+            for (const auto& [at, list, key] : {std::tuple{0x28, 0x80, k.mission}, std::tuple{0x30, 0x90, k.second}}) {
+                const bool had = Order(At<u64>(b, at)), has = Order(key);
+                At<u64>(b, at) = key;
+                i32& n = At<i32>(m, list);
+                u8** all = At<u8**>(m, list + 8);
+                if (has && !had) PushPointer(&n, b);
+                else if (had && !has) n = static_cast<i32>(std::remove(all, all + n, b) - all);
+            }
+        }
+        HoldSrw own(b + 0x128, HoldSrw::exclusive);
+        At<u32>(b, 0xE8) = (At<u32>(b, 0xE8) & ~0x20000u) | (Order(k.mission) ? 0x20000u : 0);
+        ++counters["rekeyed"];
+        return true;
     }
     bool ConditionDiffers(const Entry& e, const State& a, const State& b) const {
         for (int i = 0; i < 3; ++i) if (std::abs(a.cond[i] - b.cond[i]) > e.max[i] * 0.01f + 1e-3f) return true;
@@ -651,11 +796,16 @@ private:
     }
 
     // ---- names
+    void NoteCart(u64 net, u32 kind) {
+        const u8* k = FindKind(nullptr, kind);
+        if (k && At<u8>(k, 0x49) == 8) { cart_nets_.insert(net); carts_known_ = false; }
+    }
     void Bind(u64 net, Entry& e, u64 id, u8* b) {
         if (e.local && e.local != id) Unbind(e);
         e.local = id;
         net_of_[id] = net;
         strays_.erase(id);
+        NoteCart(net, e.kind.name);
         if (b) Limits(e, b);
     }
     static void Limits(Entry& e, u8* b) {
@@ -672,7 +822,7 @@ private:
     }
     // The game does not check the index in an id, and some ids here come from another machine.
     static u8* Find(u8* m, u64 id) { return !IsMade(id) && static_cast<i32>(id >> 41 & 0x7FFF) < At<i32>(m, 0x30) ? FindBaggageById(m, &id) : nullptr; }
-    static u8* Named(u8* m, u64 id, u32 kind) { u8* b = Find(m, id); return b && NameOf(b) == kind && !Excluded(b) ? b : nullptr; }
+    u8* Named(u8* m, u64 id, u32 kind) const { u8* b = Find(m, id); return b && NameOf(b) == kind && !Excluded(b) ? b : nullptr; }
     // This game's record of a piece, looked up every time: pointers and slots are reused.
     u8* Resolve(u8* m, u64 net, Entry& e) {
         if (e.local) {
@@ -695,7 +845,7 @@ private:
     bool Park(u8* m, Entry& e, u8* b) {
         u8* slot = ParkingSlot(m);
         if (!slot) return false;
-        if (At<u8*>(b, 0x98) != slot) { SlotMoveBaggageHere(slot, b, 1); ++parked_; }
+        if (At<u8*>(b, 0x98) != slot) { Unload(m, b); SlotMoveBaggageHere(slot, b, 1); ++parked_; }
         if (At<u8*>(b, 0x98) != slot) { ++counters["park_failed"]; return false; }
         e.have = {};
         e.have.where = kParked;
@@ -703,11 +853,12 @@ private:
             const SavedPlace p = Beside(e.want, static_cast<int>(parked_ % 24));
             std::lock_guard l(g_mutex);
             g_parked.insert_or_assign(e.local, p);
-        }
+        } else if (session::Host() && e.local) { std::lock_guard l(g_mutex); g_copies.insert(e.local); }     // a guest delivered it: no save holds it any more
         return true;
     }
     void Destroy(u8* m, Entry& e, u8* b) {
         Say("destroy", net_of_.contains(At<u64>(b, 0x18)) ? net_of_[At<u64>(b, 0x18)] : 0, e, e.want, session::Self());
+        Unload(m, b);
         if (u8* slot = At<u8*>(b, 0x98)) SlotRemoveBaggage(slot, b, 1, 0);
         DeleteBaggage(m, b);
         Unbind(e);
@@ -770,6 +921,15 @@ private:
             Mine(net, e, is);
             return true;
         }
+        if (b && e.rekey) {
+            if (!SetOrder(m, b, e.kind)) return Later(e, 50);
+            e.rekey = false;
+        }
+        // Before all else: somebody may pull it at the same time, and then its place is not the table's business.
+        if (b && is.where == kGround && w.where == kGround && ((is.open ^ w.open) & cargo::kTied) && Tie(m, b, w.open & cargo::kTied)) {
+            is.open ^= cargo::kTied;
+            e.have.open = static_cast<u8>((e.have.open & ~cargo::kTied) | (w.open & cargo::kTied));
+        }
         if (const auto f = leds_.find(net); f != leds_.end()) {
             f->second.grounded |= w.where == kGround;
             if (w.where == kGround || (w.where == kPlayer && w.holder == f->second.from && !f->second.grounded)) return Launch(m, net, e, b, f->second);
@@ -828,14 +988,17 @@ private:
         } else {
             if (!b) return CreateAt(m, net, e, w);
             if (u8* s = At<u8*>(b, 0x98)) SlotRemoveBaggage(s, b, 1, 0);
+            if (IsCart(b) && (w.open & cargo::kUnfolded)) Unfold(b);           // never folded here: one that lies loose unfolds by itself in every game
             if (is.where != kGround || Dist(is.pos, w.pos) > 0.15) { const Transform t = ToTransform(w); SetBaggageTransform(b, &t, 1, 0); ++counters["moved"]; }
             if (At<u16>(b, 0x80) != w.area) SetBaggageArea(b, static_cast<i16>(w.area));
+            if ((w.open & cargo::kTied) && !Tie(m, b, true) && e.tries++ < 20) return Later(e, 500);     // it unfolds first, and is loaded
         }
         SetCondition(b, w, e.max, mine && is.where == kPlayer);
         if (session::Host()) { std::lock_guard l(g_mutex); g_parked.erase(e.local); }
         e.have = Look(m, b, limbo);
         names_.Keep(w, e.have);
-        if (mine && e.have.where == kPlayer && e.have.slot != w.slot) {      // it went where there was room: the others are told
+        const bool open = session::Host() && w.where == kGround && (e.have.open & ~w.open & cargo::kUnfolded);     // called folded, and it is open again already
+        if (open || (mine && e.have.where == kPlayer && e.have.slot != w.slot)) {                // it went where there was room: the others are told
             State lies = e.have;
             lies.flags = w.flags;
             Mine(net, e, lies);
@@ -874,7 +1037,11 @@ private:
         std::copy_n(s, 3, m.spin);
         return true;
     }
-    static bool Moving(u8* b) { Moment m; return Sense(b, 0, m) && std::hypot(m.vel[0], m.vel[1], m.vel[2]) > 0.15f; }
+    static bool Moving(u8* b) {
+        if (const u8* cart = CartMoverOf(b)) return std::hypot(At<float>(cart, 0x450), At<float>(cart, 0x454), At<float>(cart, 0x458)) > 0.15f;
+        Moment m;
+        return Sense(b, 0, m) && std::hypot(m.vel[0], m.vel[1], m.vel[2]) > 0.15f;
+    }
     // How far behind its mover a piece is shown: at first as far as his body, or it would not leave the hand when the arm lets go.
     double Shown(Led& f) {
         const double ms = session::Ms(), news = lags_[f.from].ms();
@@ -933,7 +1100,8 @@ private:
             bool flies = b && !At<u8*>(b, 0x98);
             if (flies && !Sense(b, ms, at) && (flies = Stand(b, ms, at)) && !f.way.empty())       // the first moments out of the hand: no mover of its own yet
                 for (int i = 0; i < 3; ++i) at.vel[i] = static_cast<float>((at.pos[i] - f.way.last().pos[i]) * 1000 / std::max(1.0, ms - f.way.last().ms));
-            const bool over = !flies || f.rest.Step(ms, at) || now_ - f.began > 90000;
+            const bool towed = flies && Towed(m, b), still = flies && f.rest.Step(ms, at);       // a cart in tow is on its way until he lets go
+            const bool over = !flies || (!towed && (still || now_ - f.began > 90000));
             const float speed = std::hypot(at.vel[0], at.vel[1], at.vel[2]);
             const double every = now_ - f.began > 3000 && speed < 1.5f ? 100 : 28;     // a whole load that drifts down a river
             if (!over && !f.way.empty() && ms - f.way.last().ms < every) { ++it; continue; }
@@ -941,7 +1109,7 @@ private:
                 if (over) for (int i = 0; i < 3; ++i) at.vel[i] = at.spin[i] = 0;
                 f.way.Add(at);
             }
-            if (!over && !f.way.Due(ms, pause)) { ++it; continue; }
+            if (!over && !f.way.Due(ms, still ? std::max(pause, 1000.0) : pause)) { ++it; continue; }
             const FlightWire w = f.way.Tell(it->first, b ? At<u16>(b, 0x80) : g_world.area, ms, over);
             if (w.count) session::Set(f.key, 0, &w, w.size());
             if (over) { f.over_ms = now_; landed.push_back(it->first); }
@@ -976,7 +1144,14 @@ private:
         const auto old = leds_.find(w.net);
         if (old != leds_.end() && old->second.key != u.key) Unlead(w.net);
         if (const auto own = flights_.find(w.net); own != flights_.end()) {
-            if (!own->second.over_ms) return;      // this game moves it itself; the table decides whose word counts in the end
+            if (!own->second.over_ms) {            // this game moves it itself; the table decides whose word counts in the end
+                const auto t = table_.find(w.net);
+                u8* m = u.owner < session::Self() && cart_nets_.contains(w.net) && t != table_.end() ? Usable() : nullptr;
+                u8* b = m && t->second.local ? Named(m, t->second.local, t->second.kind.name) : nullptr;
+                if (!b || !Towed(m, b)) return;
+                DisconnectCart();                  // two took hold of it in the same moment: the lower number has it
+                ++counters["carts_let_go"];
+            }
             session::Remove(own->second.key);
             flights_.erase(own);
         }
@@ -1024,6 +1199,7 @@ private:
         std::copy_n(to.rot, 9, t.rot);
         SetEntity(e, &t);
         PropagateEntity(e);
+        if (u8* mover = At<u8*>(e, 0xC0); mover && At<u8*>(At<u8*>(mover, 0), 0x148) == reinterpret_cast<u8*>(CartMoverUpdate.at)) { At<u8>(mover, 0x5D4) = 1; return; }   // it takes this place as its own
         u8* parts = At<u8*>(e, 0xC8);
         u8* part = parts ? At<u8*>(parts, 0x60) : nullptr;
         for (i32 i = 0, n = parts ? At<i32>(parts, 0x58) : 0; part && i < n; ++i, part += 0x140) {
@@ -1045,6 +1221,7 @@ private:
             u8* b = f.here && t != table_.end() && t->second.local ? Named(m, t->second.local, t->second.kind.name) : nullptr;
             if (!b) { if (f.here || now_ - f.heard_ms > 5000) done.push_back(net); continue; }
             if (At<u8*>(b, 0x98)) continue;
+            if (!f.over_ms && now_ - f.let_go_ms > 500 && Towed(m, b)) { f.let_go_ms = now_; DisconnectCart(); ++counters["carts_let_go"]; }      // somebody else pulls it
             const double ms = Shown(f);
             if (!f.over_ms && (f.way.Over(ms) || now_ - f.heard_ms > 3000)) f.over_ms = now_;
             Moment to;
@@ -1082,15 +1259,17 @@ private:
     // ---- game to table
     void Walk(u8* m) {
         const bool host = session::Host();
-        SRWLOCK* lock = &At<SRWLOCK>(m, 0x36738);
-        if (!TryAcquireSRWLockShared(lock)) return;
-        const i32 n = At<i32>(m, 0x60);
-        u8** list = At<u8**>(m, 0x68);
         const bool starts = cursor_ == 0;
+        i32 n, end;
+        {
+            HoldSrw hold(m + 0x36738, HoldSrw::try_shared);
+            if (!hold) return;
+            n = At<i32>(m, 0x60);
+            u8** list = At<u8**>(m, 0x68);
+            end = std::min(n, cursor_ + std::max(64, n / 8 + 1));
+            slice_.assign(list + std::min(cursor_, n), list + std::max(end, std::min(cursor_, n)));
+        }
         if (starts) ++pass_;
-        const i32 end = std::min(n, cursor_ + std::max(64, n / 8 + 1));
-        slice_.assign(list + std::min(cursor_, n), list + std::max(end, std::min(cursor_, n)));
-        ReleaseSRWLockShared(lock);
         if (starts) LearnCommon(m);                // before the first look at what lies on them
         for (u8* b : slice_) {
             if (!b || Excluded(b)) continue;
@@ -1185,6 +1364,7 @@ private:
         const u64 net = !flags && Serial(id) < g_saved_serial && !table_.contains(id) ? id : MadeId(session::Self(), ++made_);
         Entry& e = table_[net];
         Describe(e, b);
+        e.kind.birth = kKnownAgain && IsMade(net) ? BirthMark(birth_salt_, loads_, id) : 0;
         e.pass = pass_;
         e.applied = true;
         e.want = now;
@@ -1206,9 +1386,23 @@ private:
             return;
         }
         if (!e.applied || (e.seq && e.have.where == kPlayer && e.have.holder != session::Self())) return;   // on its way to somebody
-        if (now.where == kGround && leds_.contains(net)) return;
+        if (kOrderNumbers && session::Host() && !e.rekey && e.listed && (At<u64>(b, 0x28) != e.kind.mission || At<u64>(b, 0x30) != e.kind.second)) {   // an order ended, or a load brought another state of it
+            e.kind.mission = At<u64>(b, 0x28);
+            e.kind.second = At<u64>(b, 0x30);
+            session::Put(MakeKey(kCargo, net), 1, e.kind);
+        }
+        if (now.where == kGround && leds_.contains(net)) {                 // somebody else moves it; whether it is tied, all may change
+            if (!e.seq && ((now.open ^ e.have.open) & cargo::kTied)) Mine(net, e, now);
+            return;
+        }
         if (const auto f = flights_.find(net); f != flights_.end() && !f->second.over_ms && now.where == kGround) {
-            if (e.have.where == kGround) { e.touch_ms = now_; return; }    // told when it lies
+            if (e.have.where == kGround) {         // told when it lies; of a cart in tow now and then, for a save and for who joins
+                e.touch_ms = now_;
+                if (e.seq || !Towed(m, b) || (now.open == e.have.open && (now_ - e.soft_ms < 5000 || Dist(now.pos, e.have.pos) < 3))) return;
+                e.soft_ms = now_;
+                Mine(net, e, now);
+                return;
+            }
             if (now_ - f->second.began < 150) return;                      // its way goes first: at the others it leaves the hand with the arm, not with the table
         }
         if (now.where == kParked && e.have.where != kParked) return;       // the game uses that slot too
@@ -1217,6 +1411,7 @@ private:
             if (!e.limbo_ms) e.limbo_ms = now_;
             if (now_ - e.limbo_ms < 3000 || Transient(now)) return;
         } else e.limbo_ms = 0;
+        if (now.where == kGround && e.have.where == kGround && (Towed(m, b) || (now.open != e.have.open && Apart(now.area, now.pos, g_world.area, g_world.pos) < 20))) { e.touch_ms = now_; e.placed_ms = 0; }
         const bool cond = ConditionDiffers(e, e.have, now);
         if (!PlaceDiffers(e.have, now, 0.1)) {
             e.by_hand = false;
@@ -1350,8 +1545,18 @@ private:
             bool limbo;
             if (b && !Excluded(b)) { const State now = Look(m, b, limbo); Ask(id, b, now, kGearCopy); ++counters["gear_copies"]; }
         }
+        // What he made just before the line broke is in the table under his old number, if he has another one now: it is that piece, not a new one.
+        std::unordered_map<u32, u64> births;
+        for (auto& [id, s] : strays_) if (Serial(id) >= g_saved_serial) births[BirthMark(birth_salt_, loads_, id)] = id;
         // What he did meanwhile is his, as long as the table has not moved the piece: then the next look finds the difference and tells it.
         for (auto& [net, e] : table_) {
+            if (const auto own = e.kind.birth && e.listed && !e.local ? births.find(e.kind.birth) : births.end(); own != births.end()) {
+                if (u8* b = Named(m, own->second, e.kind.name)) {
+                    Bind(net, e, own->second, b);
+                    if (e.want.where == kGround || e.want.where == kCarrier) { e.have = e.want; e.applied = e.by_hand = true; }
+                    ++counters["known_again"];
+                }
+            }
             if (e.unheard && e.listed && e.local && cargo::StillStands(e.want, e.was)) { e.have = e.want; e.applied = e.by_hand = true; }
             e.unheard = false;
             const auto s = strays_.find(net);      // picked up before this game was ready to tell
@@ -1363,7 +1568,7 @@ private:
                 e.applied = e.by_hand = true;
                 ++counters["taken_early"];
             }
-            if (!e.seq && !(e.applied && Agrees(e))) Want(net, e);
+            if (!e.seq && !(e.applied && Agrees(e) && !(kOrderNumbers && e.rekey))) Want(net, e);
         }
         Note(Fmt("%zu pieces shared", table_.size()));
     }
@@ -1412,7 +1617,7 @@ private:
             it->second.answered = true;
             it->second.accepted = a.ok;
             it->second.ans_rev = a.rev;                                      // refused: wait as well for the state that was the reason
-            if (!a.ok) { ++counters["refused"]; it->second.fights = 0; it->second.have.where = kAbsent; it->second.applied = false; }
+            if (!a.ok) { ++counters["refused"]; it->second.fights = 0; it->second.rekey = true; it->second.have.where = kAbsent; it->second.applied = false; }
             return;
         }
         if (b.size() != sizeof(Op) || from == session::Self()) return;
@@ -1460,7 +1665,12 @@ private:
         if (op.kind.name != e.kind.name) return false;
         if (st.where == kGone && st.reason != kDelivered && NpcLoad(e.want)) return false;   // his own porter threw it out
         st.flags = e.want.flags;
-        if (Order(op.kind.mission)) { e.kind.mission = op.kind.mission; e.kind.second = op.kind.second; std::copy_n(op.kind.look, 2, e.kind.look); }   // lost cargo gets its order when it is picked up
+        if (Order(op.kind.mission)) {              // lost cargo gets its order when it is picked up
+            e.rekey |= e.kind.mission != op.kind.mission || e.kind.second != op.kind.second;
+            e.kind.mission = op.kind.mission;
+            e.kind.second = op.kind.second;
+            std::copy_n(op.kind.look, 2, e.kind.look);
+        }
         Commit(op.net, e, st, from, false);
         return true;
     }
@@ -1527,13 +1737,15 @@ private:
         if (u.data[2].size() == sizeof st.ammo) std::copy_n(u.data[2].data(), sizeof st.ammo, st.ammo);
         std::memcpy(&k, u.data[1].data(), sizeof k);
         if (e.kind.name && e.kind.name != k.name) Unbind(e);
+        e.rekey |= e.kind.mission != k.mission || e.kind.second != k.second;
         if (st.where == kGone && e.want.where != kGone) e.gone_ms = now_;
+        if (e.kind.name != k.name) NoteCart(net, k.name);        // before what lies on it is looked for
         e.want = st;
         e.kind = k;
         e.listed = true;
         e.removed_ms = 0;
         if (e.seq || !ready_) return;              // the answer is on its way, or BecomeReady looks at it
-        if (e.applied && Agrees(e)) return;
+        if (e.applied && Agrees(e) && !(kOrderNumbers && e.rekey)) return;
         Want(net, e);
     }
 
@@ -1553,6 +1765,7 @@ private:
         counters["loads"] = loads_;
         counters["passes"] = pass_;
         counters["lost_updates_skipped"] = static_cast<i64>(g_lost_skipped.load());
+        counters["mined_skipped"] = static_cast<i64>(g_mined_skipped.load());
         counters["saved_as_loose"] = static_cast<i64>(g_saved_as_loose.load());
         counters["copies_not_saved"] = static_cast<i64>(g_not_saved.load());
         counters["game_model_waits"] = static_cast<i64>(g_model_waits.load());
@@ -1581,7 +1794,7 @@ private:
         std::unordered_map<u64, SavedPlace> places;
         std::unordered_set<u64> copies;
         for (auto& [net, e] : table_) {
-            if (e.local && (e.want.flags & kGearCopy)) copies.insert(e.local);
+            if (e.local && ((e.want.flags & kGearCopy) || (e.want.where == kGone && e.have.where == kParked))) copies.insert(e.local);
             if (e.want.where == kGone) { if (now_ - e.gone_ms > 30000 && (!e.local || now_ - e.gone_ms > 120000)) done.push_back(net); continue; }
             const bool held = e.want.where == kPlayer && e.want.holder != session::Self();
             if ((held || e.have.where == kParked) && e.local) places[e.local] = Beside(e.want, static_cast<int>(places.size() % 24));
@@ -1760,7 +1973,9 @@ private:
     std::vector<u8*> slice_;
     std::vector<CarrierRef> carriers_;
     std::vector<std::pair<PlayerId, u8*>> driven_;  // who drives what, in this frame
-    bool driven_known_ = false;
+    std::vector<std::pair<const u8*, u64>> carts_;  // body and net id of the carts that stand in this world, in this frame
+    std::unordered_set<u64> cart_nets_;
+    bool driven_known_ = false, carts_known_ = false;
     Head told_;
     u64 now_ = 0, sweep_ms_ = 0, ready_ms_ = 0, common_ms_ = 0;
     u32 loads_ = 0, serial_ = 0, pass_ = 0, seq_ = 0, made_ = 0;
@@ -1770,7 +1985,7 @@ private:
     bool complete_ = false, ready_ = false, host_ready_ = false, fresh_pass_ = false, still_ = false, tell_ = false;
     double last_pos_[3]{};
     std::vector<TrailPoint> trail_;
-    u64 trail_net_ = 0, trail_until_ = 0;
+    u64 trail_net_ = 0, trail_until_ = 0, birth_salt_ = 0;
     i64 applied_ = 0, commits_ = 0, sent_ = 0, parked_ = 0, fights_ = 0;
 } g_cargo;
 
@@ -1848,7 +2063,7 @@ std::string Cargo::Limits_(u8* m) {
 }
 
 std::string Cargo::Command(const std::vector<std::string>& a) {
-    static const char* const help = "state | hash | tell <0|1> | trail [<id> [s]] | near [m] | held [player] | order <mission id> | show <id> | local [m] | carriers [m] | limits | take <id> [slot] | drop <id> [m] | load <id> <carrier id> <slot> | give <id> <player> | "
+    static const char* const help = "state | hash | tell <0|1> | trail [<id> [s]] | near [m] | held [player] | order <mission id> | show <id> | local [m [where]] | carriers [m] | limits | take <id> [slot] | drop <id> [m] | load <id> <carrier id> <slot> | give <id> <player> | "
                                     "damage <id> <0..1> | break <id> | delete <id> | deliver <id> | make <name> [slot] | place <name>";
     const std::string c = a.empty() ? "state" : a[0];
     now_ = NowMs();
@@ -1877,11 +2092,11 @@ std::string Cargo::Command(const std::vector<std::string>& a) {
         if (v.size() > 60) v.resize(60);
         return Ok("\"pieces\":" + JsonList(v, [&](auto& p) { return Line(p.second, table_[p.second]); }));
     }
-    if (c == "order") {                            // the pieces of one order, wherever they are
+    if (c == "order") {                            // the pieces of one order, wherever they are, and how many were delivered
         std::vector<std::pair<u64, u64>> v;
         for (auto& [net, e] : table_) if (hex(1) && (e.kind.mission & kOrderMask) == hex(1)) v.emplace_back(e.kind.mission, net);
         std::sort(v.begin(), v.end());
-        return Ok("\"pieces\":" + JsonList(v, [&](auto& p) { return Line(p.second, table_[p.second]); }));
+        return Ok(Json().Int("delivered", DeliveredOf(hex(1))).Raw("pieces", JsonList(v, [&](auto& p) { return Line(p.second, table_[p.second]); })).Fields());
     }
     if (c == "show") { const auto it = table_.find(hex(1)); return it == table_.end() ? Fail("no such piece") : Ok("\"piece\":" + Line(it->first, it->second)); }
 
@@ -1898,8 +2113,9 @@ std::string Cargo::Command(const std::vector<std::string>& a) {
             if (!b || !At<u8*>(b, 0x38) || Apart(At<u16>(b, 0x80), &At<double>(b, 0x40), g_world.area, g_world.pos) > num(1, 15)) continue;
             bool limbo;
             const State is = Look(m, b, limbo);
+            if (a.size() > 2 && a[2] != kWhereNames[is.where]) continue;
             const u64 id = At<u64>(b, 0x18);
-            s += (n++ ? "," : "") + Json().Str("local", Hex(id)).Str("id", Hex(NetOf(id))).Str("name", Hex(NameOf(b))).Str("where", kWhereNames[is.where]).Int("ctype", is.ctype).Int("slot", is.slot)
+            s += (n++ ? "," : "") + Json().Str("local", Hex(id)).Str("at", Hex(reinterpret_cast<u64>(b))).Str("id", Hex(NetOf(id))).Str("name", Hex(NameOf(b))).Str("where", kWhereNames[is.where]).Int("ctype", is.ctype).Int("slot", is.slot)
                                         .Bool("limbo", limbo).Bool("excluded", Excluded(b)).Bool("entity", At<void*>(b, 0xF8) != nullptr).Int("case_type", At<u8>(At<u8*>(b, 0x38), 0x49))
                                         .Str("e8", Hex(At<u32>(b, 0xE8))).Str("ec", Hex(At<u32>(b, 0xEC))).Object();
         }
@@ -1989,6 +2205,8 @@ std::string Cargo::Command(const std::vector<std::string>& a) {
 
 std::vector<cargo::Held> cargo::CarriedBy(PlayerId who) { return g_cargo.CarriedBy(who); }
 cargo::Model cargo::ModelOf(const Held& h) { return g_cargo.ModelOf(h); }
+bool cargo::BoardOnLine(double* pos) { return g_cargo.BoardOnLine(pos); }
+void cargo::LetGo() { DisconnectCart(); }
 u64 cargo::NetOf(u64 local) { return g_cargo.NetOf(local); }
 u64 cargo::LocalOf(u64 net) { return g_cargo.LocalOf(net); }
 u32 cargo::Delivered(u64 mission) { return g_cargo.DeliveredOf(mission); }

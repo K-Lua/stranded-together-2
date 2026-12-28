@@ -87,6 +87,27 @@ static void Equipment() {
     s.flags = 0;
     CHECK(!CopyEnded(s, false, true));           // cargo is no equipment
 }
+static void Births() {
+    const u32 one = BirthMark(5, 1, 100);
+    CHECK_EQ(one, BirthMark(5, 1, 100));         // the same piece, whatever number its player has by now
+    CHECK(one && one != BirthMark(6, 1, 100) && one != BirthMark(5, 2, 100) && one != BirthMark(5, 1, 101));
+}
+static void Carts() {
+    State folded, open;
+    folded.where = open.where = kGround;
+    open.open = 1;
+    CHECK(PlaceDiffers(folded, open, 0.1));      // unfolded where it stands: that is news
+    State tied = open;
+    tied.open |= kTied;
+    CHECK(PlaceDiffers(open, tied, 0.1));
+    folded.where = open.where = kPlayer;
+    CHECK(!PlaceDiffers(folded, open, 0.1));     // on a back it is folded, whatever is noted
+    // A cart left standing says something once a second. That is no slow line: pulled again it must not be shown a second late.
+    Lag still, slow;
+    for (int i = 0; i < 60; ++i) still.Heard(20, 1000);
+    for (int i = 0; i < 60; ++i) slow.Heard(20, 300);
+    CHECK(still.ms() < 120 && slow.ms() > 300);
+}
 // A throw at 9 m/s, 4 up, turning; flat ground at 0 swallows most of the speed.
 struct Ball {
     Moment m;
@@ -382,4 +403,4 @@ static void Rows() {
     kind.mission = 3;                            // whose order it is counts as well
     CHECK(RowHash(1, kind, On(2, 55)) != a);
 }
-int main() { Names(); Rolls(); Taken(); Equipment(); Down(); Trucks(); Rows(); Flight(); Narrow(2); Narrow(50); std::printf("ok\n"); }
+int main() { Names(); Rolls(); Taken(); Equipment(); Births(); Carts(); Down(); Trucks(); Rows(); Flight(); Narrow(2); Narrow(50); std::printf("ok\n"); }

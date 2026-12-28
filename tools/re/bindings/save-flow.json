@@ -488,6 +488,14 @@
   "note": "root = **(void***)0x14623EBF8; used by the load menu"
  },
  {
+  "name": "SubspaceEnd",
+  "kind": "func",
+  "va": "0x1413d3630",
+  "proto": "void(u8 fade)",
+  "confidence": "proven",
+  "note": "asks DSSubspaceState to end, as the map page does when it closes (fade 4); does nothing when it does not run"
+ },
+ {
   "name": "UIPageManagerTick",
   "kind": "func",
   "va": "0x1414a5cb0",
@@ -958,5 +966,13 @@
   "proto": "i32(map*, const u8* key)",
   "confidence": "PROVEN",
   "note": "map at ui+0x19C0: entries of 0x18 bytes, the object first; -1 = none. Key 0x25 = the title menu: +0x38 step (4 the main list, 6 on the way to what was chosen), +0x30 what was chosen (2 or 8 new game)"
+ },
+ {
+  "name": "g_UIInput",
+  "kind": "global",
+  "va": "0x1462473f8",
+  "proto": "u8*",
+  "confidence": "PROVEN",
+  "note": "+0xA0 who has the cursor: count +0x10 and array +0x18 (while a note is open +0x20 and +0x28), 0x20 bytes each: the tag under it + 0x40, then its parents (tag+0x30)"
  }
 ]

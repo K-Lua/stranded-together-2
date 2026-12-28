@@ -134,6 +134,7 @@ public:
         if (!o_advance) o_advance = TimeAdvance.ptr();
         if (!o_quake || !scenes) state = FeatureState::degraded;
     }
+    void Stopped() override { g_follow_time = false; g_quake_mode = 0; }
     void SessionStart() override {
         session::Create(MakeKey(kWeather, MadeId(session::Self(), 0)));
         clock_.Reset();

@@ -41,6 +41,7 @@ bind::Fn<void(u8* sgs, u32 four, u8 type, i8 slot, u8 reason, u8 sub, u8 one, u3
 bind::Fn<bool(void* self, u8 mask, u8 type, i8 slot, u8 zero)> SaveGameExists{"transfer", "SaveGameExists"};
 bind::Fn<void(void* ui, u8 type, u8 slot, u8 reason, u32 sub)> UIQueueLoad{"transfer", "UIQueueLoad"};
 bind::Fn<void(float fade, u8 reason)> ReloadLastFade{"transfer", "ReloadLastFade"};   // the last save, which is the one in memory
+bind::Fn<void(u8 fade)> SubspaceEnd{"transfer", "SubspaceEnd"};   // does nothing when none runs
 bind::Fn<void(i32 point)> GameOver_LoadSave{"transfer", "GameOver_LoadSave"};   // the end of a mission's game over: only looks among the files
 bind::Var<void**> UIManager{"transfer", "g_UIManager"};
 bind::Var<u8*> Coordinator{"transfer", "g_DSSaveCoordinator"};
@@ -61,6 +62,8 @@ decltype(GameOver_LoadSave)::Ptr o_over;
 bool g_ours = false;                       // the save being started is the mod's snapshot. Only for the log: where a save goes never depends on it
 bool g_hooks = false;
 bool Together() { return session::Players().size() > 1; }
+int g_spoil = 0;                           // for tests: so many copies that a guest gets are damaged, or that the host makes fail
+bool Spoiled() { return g_spoil > 0 && g_spoil--; }
 
 struct Blob { BlobHead head; Bytes packed, raw; };
 std::shared_ptr<Blob> g_blob;              // host: the newest copy for guests; guest: the newest world received
@@ -121,6 +124,7 @@ enum class Take { none, asked, unpacking, have, queued, loading, done } g_take =
 const char* const kTake[] = {"none", "asked", "unpacking", "have", "queued", "loading", "done"};
 u64 g_take_ms = 0;
 unsigned g_tries = 0;
+bool g_waits = false;      // ReloadLastFade was asked, and nothing has loaded since
 u32 g_epoch = 0;
 u64 g_back_ms = 0;                         // back in the session since then, and what arrived before may be of another world: 0 = that is settled
 Pause g_ask_again{10000};                  // after a world that could not be used
@@ -213,6 +217,13 @@ void OnSave(u8* sgs, u8 type, i8 slot, u32 a, char b, void* title, u64* id, void
     s_refused = !began;
     if (began && slot != kMemory) { g_auto.began = true; }
 }
+// The game's hardest level is its third with a flag, and it is 4 in its own menu. Files of 0.4.0 and before say 3 for both: there the flag stays.
+void SetDifficulty(u8 d, bool sure) {
+    u8* options = d <= 5 && Profile && *Profile ? At<u8*>(*Profile, 0xA0) : nullptr;
+    if (!options) return;
+    options[1] = d == 4 ? u8{3} : d;
+    if (d != 3 || sure) options[0x48] = d == 4;
+}
 void OnLoad(u8* sgs, u32 four, u8 type, i8 slot, u8 reason, u8 sub, u8 one, u32 minus) {
     if (std::exchange(g_host.over, false)) {
         type = kCheckpoint;
@@ -228,6 +239,7 @@ void OnLoad(u8* sgs, u32 four, u8 type, i8 slot, u8 reason, u8 sub, u8 one, u32 
         Go(Take::none);
         return;
     }
+    g_waits = false;
     const std::shared_ptr<Blob> spot = guest || menu ? nullptr : std::exchange(g_host.spot, nullptr);
     if (spot) { type = kCheckpoint; slot = kMemory; }
     const bool memory = !menu && slot == kMemory && type != kRetry;
@@ -245,7 +257,7 @@ void OnLoad(u8* sgs, u32 four, u8 type, i8 slot, u8 reason, u8 sub, u8 one, u32 
     }
     g_pour = world;
     Pour();
-    if (world) if (const u8 d = guest ? g_blob->head.difficulty : g_host.difficulty; d <= 5 && Profile && *Profile) if (u8* options = At<u8*>(*Profile, 0xA0)) options[1] = d;
+    if (world) SetDifficulty(guest ? g_blob->head.difficulty : g_host.difficulty, guest);
     if (guest) {
         if (world) Go(Take::loading);
         else if (menu) {
@@ -469,7 +481,7 @@ u64 Reasons() {                            // why the game would not save now
     return mask;
 }
 u64 SaveEvery() { return Together() ? kSaveTogether : kSaveEvery; }
-u8 Difficulty() { const u8* options = Profile && *Profile ? At<u8*>(*Profile, 0xA0) : nullptr; return options ? options[1] : 0xFF; }
+u8 Difficulty() { const u8* options = Profile && *Profile ? At<u8*>(*Profile, 0xA0) : nullptr; return !options ? u8{0xFF} : options[1] == 3 && options[0x48] ? u8{4} : options[1]; }
 void Began(u64 now, bool own) {            // a snapshot
     if (own) g_auto.Begin(now, Sum(), SaveEvery());
     g_auto.ours = own;
@@ -660,7 +672,7 @@ void HostFrame() {
         if (!g_auto.ours && Coordinator && *Coordinator) { At<u8>(*Coordinator, 0x220) = g_last_type; At<u8>(*Coordinator, 0x221) = g_last_slot; }
         const u8* b = Buffer();
         const u32 size = At<u32>(b, 0x1FC);
-        if (g_make_world != World() || At<u8>(Sgs(), 0x193) != 1 || size < 0x1000 || size > kBuffer - kHead) {
+        if (g_make_world != World() || Spoiled() || At<u8>(Sgs(), 0x193) != 1 || size < 0x1000 || size > kBuffer - kHead) {
             LogError("transfer: snapshot failed (result %u, size %u%s)", At<u8>(Sgs(), 0x193), size, g_make_world != World() ? ", another world" : "");
             if (g_make_world == World()) g_make_again.Failed(now);
             g_make = g_waiting.empty() ? Make::idle : Make::wanted;
@@ -759,6 +771,21 @@ bool StillPlayed(u64 now) {
     Go(Take::none);
     return false;
 }
+const u8* Pages() { return UIManager && *UIManager && **UIManager ? At<u8*>(**UIManager, 0x19B8) : nullptr; }
+// The map and all of the ring terminal lie on page 2, photo mode is page 0x2A. A guest's load may shut these. A page that a script opened, as the
+// delivery terminal, it may not: the script goes on from it without a choice and the game crashes, or its lock stays in the next world.
+bool RingOpen() {
+    const u8* pages = Pages();
+    return session::GuestRole() && pages && At<u8>(pages, 0x18) && At<i32>(pages, 0x50) > 0 && (At<u8>(pages, 0x30) == 0x02 || At<u8>(pages, 0x30) == 0x2A);
+}
+// Orders and some other pages end the view behind them only when the player leaves them himself. Shut by the load it goes on, and the load waits for it.
+void EndView() {
+    static u64 s_next = 0;
+    const u8* pages = Pages();
+    if (!pages || !(At<u16>(pages, 0x64) & 0x1000) || At<u8>(pages, 0x13A) != 1 || NowMs() < s_next) return;
+    s_next = NowMs() + 500;
+    SubspaceEnd(4);
+}
 void GuestFrame() {
     const u64 now = NowMs(), since = now - g_take_ms;
     ToTheMenu(now);
@@ -811,6 +838,7 @@ void GuestFrame() {
             if (QueueLoad(kCheckpoint, static_cast<u8>(kMemory), kContinue)) { ++g_tries; Go(Take::queued); }
             break;
         case Take::queued:
+            EndView();
             if (since > 20000) {
                 LogError("transfer: the game did not start to load (try %u)", g_tries);
                 if (g_tries < 4) Go(Take::have);
@@ -832,7 +860,9 @@ bool QueueLoad(u8 type, u8 slot, u8 reason) {
     if (!UIManager || !*UIManager || !**UIManager) return false;
     if (g_world.phase == Phase::title && !title::Leave()) return false;
     Log("load asked for: type %u slot %u reason %u", type, slot, reason);
-    if (g_world.in && static_cast<i8>(slot) == kMemory) { ReloadLastFade(0.4f, reason); return true; }   // the menu's way needs its page open
+    // The menus' way shuts the pages first, and does nothing without one. The other one waits for the world's clock, which stands while the map is open.
+    // Once that one waits it is left at it: it would load a second time later.
+    if (g_world.in && static_cast<i8>(slot) == kMemory && (g_waits || !RingOpen())) { g_waits = true; ReloadLastFade(0.4f, reason); return true; }
     UIQueueLoad(**UIManager, type, slot, reason, 0);
     return true;
 }
@@ -860,9 +890,10 @@ bool Setup() {
         const std::size_t n = r.left();
         const u8* p = r.Take(n);
         auto packed = std::make_shared<Bytes>(p, p + n);
+        if (n && Spoiled()) (*packed)[n / 2] ^= 0x55;
         Log("transfer: world %u arrived, %zu KB after %llu ms", h.serial, n / 1024, NowMs() - g_take_ms);
         Go(Take::unpacking);
-        g_whole = w.from == Sum16{};
+        g_whole |= w.from == Sum16{};      // asked for all of it and got a part again: damaged as well, with the pause
         Work([w, packed](std::string& error) {
             auto b = Unpack(w.head, packed->data(), packed->size(), error, w.from, w.size);
             if (b) Remember(w.head, w.from == Sum16{} ? *packed : Press(b->raw));
@@ -940,6 +971,7 @@ bool From(const std::string& path, std::string& why) {
     Log("transfer: back to a spot");
     return true;
 }
+void Spoil(int copies) { g_spoil = copies; }
 bool StartKept(const std::string& ref) {
     int n = 0;
     bool old = false;
@@ -963,6 +995,10 @@ u64 World() {
     if (session::GuestRole()) return g_take == Take::done ? g_loaded_world : 0;
     if (!g_world_id) g_world_id = NewWorld();
     return g_world_id;
+}
+u64 Campaign() {
+    if (!session::GuestRole() || !World() || !g_blob || g_blob->raw.size() < 0x148) return 0;
+    return kept::Mix(1, g_blob->raw.data() + 0x138, 16) | 1;
 }
 void HostPlays(u64 world) { if (std::exchange(g_host_world, world) != world) g_ask_again.Now(); }      // another world may do
 static PresenceWire HostNow() {

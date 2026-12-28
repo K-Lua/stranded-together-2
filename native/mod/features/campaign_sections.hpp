@@ -41,6 +41,12 @@ inline void OrderStarts(u64 mission) {
     std::lock_guard l(mx);
     for (auto& [section, s] : steps) if (At<u64>(section, 0x20) == mission) s.OrderStarts();
 }
+inline void Table(const u8* section, bool on, u32 begins, bool runs) {
+    std::lock_guard l(mx);
+    const u64 now = NowMs(), mission = At<u64>(section, 0x20);
+    if (!steps[section].Table(now, on, begins, runs)) return;
+    for (auto& [other, s] : steps) if (other != section && At<u64>(other, 0x20) == mission) s.Moved(now);
+}
 } // namespace sh_step
 
 class Sections {
@@ -70,6 +76,34 @@ public:
         sh_step::ours = nullptr;
         return ok;
     }
+    // Before the game carries out its queue: which begins of scripts are in it.
+    static void SeeQueue() {
+        const u8* m = SectionManager ? *SectionManager : nullptr;
+        const i32 n = m ? At<i32>(m, 0x38) : 0;
+        const u8* e = n > 0 && n < 1000 ? At<u8*>(m, 0x40) : nullptr;
+        for (i32 i = 0; e && i < n; ++i, e += 0x20)
+            if (const u8* section = At<u8*>(e, 8); section && At<u8>(e, 0x18) && Synced(At<u64>(section, 0x20))) sh_step::With(section, [](StepOnce& s) { s.PutOff(NowMs()); });
+    }
+    // The begins that were refused and are still owed (StepOnce). True: one was made up for.
+    static bool MakeUp() {
+        std::vector<Step> owed;
+        { std::lock_guard l(sh_step::mx); for (const auto& [section, s] : sh_step::steps) if (s.owed()) owed.push_back({const_cast<u8*>(section), At<u64>(section, 0x20)}); }
+        for (const Step& step : owed) {
+            const StepSight sight = See(step, true);      // takes the game's locks: not under ours
+            bool waits = sight.delayed || !sight.open, due = false;
+            {
+                std::lock_guard l(sh_step::mx);
+                StepOnce& s = sh_step::steps[step.section];
+                for (const auto& [other, o] : sh_step::steps) waits |= other != step.section && At<u64>(other, 0x20) == step.mission && !Around(other, step.section) && o.OnSince(s);
+                due = s.MakeUp(NowMs(), sight.runs_here, waits);
+            }
+            if (!due) continue;
+            Log("campaign: a step of %s begins after all: its script asked once, and the order stands still", Hex(step.mission).c_str());
+            Guarded("a step of an order", [&] { SectionSetActive(*SectionManager, step.section, 1); });
+            return true;
+        }
+        return false;
+    }
     // The steps of the orders that run here, or of one: its fact, and whether this game has it under way.
     std::string List(u64 mission) {
         Index();
@@ -96,6 +130,10 @@ public:
     }
 
 private:
+    static bool Around(const u8* outer, const u8* section) {      // the one is within the other, at any depth
+        for (int depth = 0; section && depth < 16; ++depth) if ((section = At<u8*>(section, 0x30)) == outer) return section != nullptr;
+        return false;
+    }
     static u8* Info(u64 id) { return MissionSystem && *MissionSystem ? MissionInfoById(*MissionSystem, id) : nullptr; }
     // The manager's map from a section's GUID to the section: entries of 0x20, the pointer at +0x10, hash at +0x18. It belongs to the game's data and stays.
     void Index() {

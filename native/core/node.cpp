@@ -202,7 +202,7 @@ void Node::OnHello(Addr from, const u8* data, std::size_t size, u64 now_ms) {
             if (p.id == kNobody || peer.addr == from) p.id = id;
             continue;
         }
-        if (now_ms > peer.rival_last_ms + 5000) peer.rival_ms = now_ms;
+        if (now_ms > peer.rival_last_ms + 12000) peer.rival_ms = now_ms;      // whom a full session refused asks every 5 s, and one of those may get lost
         peer.rival_last_ms = now_ms;
         if (peer.link->last_rx_ms() < peer.rival_ms + 1000) wait = true;
     }

@@ -333,6 +333,46 @@
   "va": "0x142481ad0",
   "proto": "float* (PhysicsCharacterMoverRigidBody*, float out[16])",
   "confidence": "proven",
-  "note": "slot 0x1D0. Reads the body +0xD8 without looking whether it is there; slot 0x1A8 (out of the world) sets that to 0. The wheels of a vehicle call it (0x1424786d0)"
+  "note": "slot 0x1D0. Reads the body +0xD8 without looking whether it is there; slot 0x1A8 (out of the world, 0x142482690) sets that and +0x58 to 0. The mod only compares it: whose slot this is is a capsule"
+ },
+ {
+  "name": "PhysicsBodies_GetRotation",
+  "kind": "func",
+  "va": "0x1427bdc80",
+  "proto": "float*(bodies*, float out[4], const u32* id)",
+  "confidence": "proven",
+  "note": "Jolt's BodyInterface; the identity for a body that is not there. The interface of a mover's body b (mover +0xD8) is [b + 0x18] + 0x1C0, its id b + 0x90"
+ },
+ {
+  "name": "Quat_ToMatrix",
+  "kind": "func",
+  "va": "0x1400d39e0",
+  "proto": "void(float out[16], const float turn[4])",
+  "confidence": "proven",
+  "note": "writes the 3x3 part only: [0..2], [4..6], [8..10]"
+ },
+ {
+  "name": "PhysicsCharacterMover_GetTransform",
+  "kind": "func",
+  "va": "0x14247b6a0",
+  "proto": "WorldTransform* (mover*, WorldTransform* out, u64)",
+  "confidence": "proven",
+  "note": "slot 0x40. Asks slot 0x1D0 for the rotation, then slot 0x1B8 (0x142481780) for the place; a capsule's read its body +0xD8 without a look. The wheels of a vehicle call it"
+ },
+ {
+  "name": "VehicleWheel_UpdateSpin",
+  "kind": "func",
+  "va": "0x1424786d0",
+  "proto": "void (wheel*, vehicle instance*, float dt)",
+  "confidence": "proven",
+  "note": "asks the mover it touched last (weak pointer +0x78, to the mover's +0x20) where the touched point is now: +0x50 on the mover, +0x60 in the world (3 doubles)"
+ },
+ {
+  "name": "PhysicsBodies_GetPosition",
+  "kind": "func",
+  "va": "0x1427bd910",
+  "proto": "float*(bodies*, float out[4], const u32* id)",
+  "confidence": "proven",
+  "note": "as PhysicsBodies_GetRotation; relative to the origin of the physics world, [mover +0x58] +0xF0 (3 doubles); zero for a body that is not there"
  }
 ]

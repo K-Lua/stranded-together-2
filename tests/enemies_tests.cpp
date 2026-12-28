@@ -89,12 +89,28 @@ static void WhoseItIs() {
     CHECK(!Leaves(false, false, true, 60000));       // a bandit stays with whoever he sees
     CHECK(!Leaves(false, false, false, 2000));
     CHECK(Leaves(false, false, false, 4000));
-    CHECK(TurnsTo(20, 8, 9000) && !TurnsTo(20, 8, 7000));      // two fight him: to the one who is clearly nearer
-    CHECK(!TurnsTo(20, 14, 9000) && !TurnsTo(6, 2, 9000));
-    for (double a = 1; a < 60; a += 1) for (double b = 1; b < 60; b += 1) CHECK(!(TurnsTo(a, b, 9000) && TurnsTo(b, a, 9000)));
+    const auto to = [](std::vector<Aim> v, int level, u64 held = 60000) { return TurnsTo(v, 0, level, held); };
+    CHECK(to({{0, true, false, false, 15}, {1, true, false, true, 3}}, 0) == 1);     // the one he is with hides, the other stands before him
+    CHECK(to({{0, true, false, true, 15}, {1, true, false, true, 3}}, 4) == 1);      // he fights the first, the other is much nearer
+    CHECK(to({{0, true, true, true, 10}, {1, true, true, true, 9}}, 4) == kNobody);  // both alike: he stays
+    CHECK(to({{0, true, false, true, 20}, {1, true, true, false, 20}}, 4) == kNobody);   // one shot from behind does not make him forget whom he fights
+    CHECK(to({{0, true, false, false, 60}, {1, true, true, false, 20}}, 0) == 1);
+    CHECK(to({{0, true, false, false, 40}, {1, true, false, false, 20}}, 0) == kNobody); // nobody whom he could notice
+    CHECK(to({{0, true, false, false, 15}, {1, true, false, true, 3}}, 0, 1000) == kNobody);
+    CHECK(to({{0, true, false, true, 15}, {1, true, false, true, 3}}, 4, 4000) == kNobody);
+    CHECK(to({{0, true, false, true, 15}, {1, false, false, true, 1}}, 4) == kNobody);   // dead, or he does not stand there
+    CHECK(to({{0, true, false, true, 30}, {1, true, false, true, 12}, {2, true, true, true, 10}, {7, true, false, true, 2}}, 4) == 7);
+    // Wherever two stand and whatever they did: never to and fro, he has noticed the one he went to or not.
+    for (int k = 0; k < 16; ++k) for (double a = 0; a < 60; a += 1.5) for (double b = 0; b < 60; b += 1.5) for (int l : {0, 4}) for (int m : {0, 4}) {
+        const std::vector<Aim> v{{0, true, (k & 1) != 0, (k & 2) != 0, a}, {1, true, (k & 4) != 0, (k & 8) != 0, b}};
+        CHECK(!(TurnsTo(v, 0, l, 9000) == 1 && TurnsTo(v, 1, m, 9000) == 0));
+    }
 }
 
 static void Turns() {
+    CHECK(ClearlyNearer(20, 8, 9000) && !ClearlyNearer(20, 8, 7000));      // two fight him: to the one who is clearly nearer
+    CHECK(!ClearlyNearer(20, 14, 9000) && !ClearlyNearer(6, 2, 9000));
+    for (double a = 1; a < 60; a += 1) for (double b = 1; b < 60; b += 1) CHECK(!(ClearlyNearer(a, b, 9000) && ClearlyNearer(b, a, 9000)));
     const std::vector<Turn> v{{0, true, true, 10, 0}, {1, true, true, 40, 0}, {2, true, false, 30, 0}, {3, true, false, 120, 0}, {4, false, true, 5, 0}};
     CHECK(NextTurn(v, 0, 1000) == kNobody);
     CHECK(NextTurn(v, 0, kBossTurn) == 2);                     // the nearer one of two who never had it; he only stands there
@@ -107,6 +123,48 @@ static void Turns() {
     CHECK(NextTurn(w, 0, 0) == 3);                             // its player is dead: at once, to anybody
     CHECK(NextTurn({{0, true, true, 10, 0}}, 0, 90000) == kNobody);   // alone
     CHECK(NextTurn({{0, true, true, 10, 0}, {5, true, false, 80, 0}}, 0, 90000) == kNobody);
+    const std::vector<Turn> gone{{0, true, false, 90, 0}, {1, true, false, 6, 0}};     // its player has walked off
+    CHECK(NextTurn(gone, 0, kBossIdle - 1) == kNobody);
+    CHECK(NextTurn(gone, 0, kBossIdle) == 1);
+    CHECK(NextTurn({{0, true, true, 90, 0}, {1, true, false, 6, 0}}, 0, kBossIdle) == kNobody);   // he shoots at it from there
+    CHECK(NextTurn({{0, true, false, 90, 0}, {1, true, false, 80, 0}}, 0, 90000) == kNobody);   // nobody is near
+}
+
+static void MadeInPlay() {
+    std::map<u64, MadeRec> rows;
+    const Guid drone{1, 1}, dog{2, 2};
+    const auto one = [](PlayerId by, Guid setup, u64 body, float x) { return MadeWire{35, by, setup, {body, 9}, {x, 0, 0}}; };
+    rows[1] = {one(0, drone, 100, 0), {}, 1000};
+    rows[2] = {one(0, drone, 101, 10), {}, 1000};
+    CHECK(Twin(rows, one(1, drone, 200, 9), 3000) == 2);           // the guest's alarm sent one as well: it is the host's nearest
+    rows[2].claims.push_back({1, {200, 9}});
+    CHECK(rows[2].BodyIn(1) == Guid(200, 9) && rows[2].BodyIn(0) == Guid(101, 9) && !rows[2].BodyIn(5));
+    CHECK(rows[2].Is({200, 9}) && rows[2].Is({101, 9}) && !rows[2].Is({201, 9}));   // whoever asks: numbers change with a reconnect
+    CHECK(Twin(rows, one(1, drone, 201, 9), 3000) == 1);           // his second is the other one
+    rows[1].claims.push_back({1, {201, 9}});
+    CHECK(Twin(rows, one(1, drone, 202, 9), 3000) == 0);           // his third is one more
+    CHECK(Twin(rows, one(7, drone, 700, 9), 3000) == 2);           // an eighth player's game has its own pair
+    CHECK(Twin(rows, one(7, dog, 700, 9), 3000) == 0);
+    CHECK(Twin(rows, one(7, drone, 700, 200), 3000) == 0);         // at another camp
+    CHECK(Twin(rows, one(7, drone, 700, 9), 30000) == 0);          // the next alarm
+    CHECK(Twin(rows, one(0, drone, 102, 9), 3000) == 0);           // one game never means the same one twice
+}
+
+static void AskedAgain() {
+    Asked guest;
+    Heard host;
+    guest.Add(7, Bytes{1}, 1000);
+    CHECK(host.New(7));                                        // it came
+    guest.Add(8, Bytes{2}, 5000);                              // this one the dying line lost
+    const auto again = guest.Again(20000);
+    CHECK(again.size() == 2 && again[0] == Bytes{1} && again[1] == Bytes{2});
+    CHECK(!host.New(7));                                       // not a second revival
+    CHECK(host.New(8));
+    CHECK(guest.Again(62000).size() == 1);                     // old ones came, or are of no use any more
+    guest.Clear();                                             // another world
+    CHECK(guest.Again(62000).empty());
+    for (u64 i = 100; i < 700; ++i) CHECK(host.New(i));
+    CHECK(!host.New(699));
 }
 
 static void Wishes() {
@@ -215,6 +273,8 @@ int main() {
     Turns();
     Fates();
     WhoseItIs();
+    AskedAgain();
+    MadeInPlay();
     Wishes();
     std::puts("ok");
 }

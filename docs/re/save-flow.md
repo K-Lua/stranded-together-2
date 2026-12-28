@@ -211,7 +211,7 @@ Names come from the registration table 0x1414DCB20 (function follows its name; c
 
 Without input, in order of preference:
 1. **Load slot N:** `UIQueueLoad(ui, type, slot, reason, subReason)` 0x14149FBB0, where `ui = **(void***)0x14623EBF8`
-   (two loads, checked at the call 0x1414DF2E5; test both for null). It fades and the page manager then calls SelectAndLoadGame.
+   (two loads, checked at the call 0x1414DF2E5; test both for null). It fades and the page manager then calls SelectAndLoadGame. From a running world: section 6.1.
 2. **Newest save:** same call with type 0x7F, slot 0xFF, reason 2 (the game itself uses reason 1 in OnStartGameFlowImpl).
 3. **Return to title:** 0x14070A100(1, preloadLast, 0): title.md, section 3.
 4. **New game:** 0x14070A9F0(GameModule*) sets +0x4D6 bits 2 and 4; the GameModule tick then does the blank start.
@@ -219,6 +219,29 @@ Without input, in order of preference:
 
 Difficulty: `[[0x146281F68]+0xA0]+1` is the profile's current value (0..5 = VeryEasy..Extreme). The byte at +0x48 changes how 3 is shown.
 LIKELY it is a profile setting rather than save data, so the host must send it separately.
+
+### 6.1 A load out of a running world, from every screen
+
+Two ways, and each works only where the other does not (`QueueLoad`, transfer.cpp):
+
+| | `ReloadLastFade(delay, reason)` 0x14067B1D0 | `UIQueueLoad` 0x14149FBB0 |
+|---|---|---|
+| No page open | begins inside the call with delay 0 | does nothing |
+| A page open (map, ring terminal, menus) | a delay above 0 is a timer on the world's clock (entity manager +0x2038), which stands while a page pauses the game: it never begins (LIVE). With 0 the pages would stay open | shuts all pages, then loads |
+
+The pages are one manager, `*(ui + 0x19B8)`, tick 0x1414A5CB0: +0x18 open, +0x50 how many, +0x30 the pages (2 bytes each), +0x64 flags, +0x66 the page on top, +0x124 step, +0x13A what comes after the pages are shut
+(1 load, 2 reload the last, 3 title), +0x13B type, +0x13C slot, +0x13D reason. `UIQueueLoad` sets flag 0x800; after the fade all pages are shut (0x1414A67C0, flag 0x1000) and +0x124 goes 1, 2.
+In step 2 it waits until flag 2 is clear, the fade is over, and **`DSSubspaceState` is not running**.
+
+`DSSubspaceState` (vtable 0x1432A6618, second controller of `g_DSStateMachineManager`, state bit 9) is the room behind some pages: orders, cargo, backpack, vehicle and costume pages. The page that began it ends it when the player leaves it.
+Pages shut by force do not always: the map page (0x1416A1A70) leaves it to the page above it when it was opened for orders, so the load waited for good and the player had an empty paused screen (LIVE).
+`SubspaceEnd(fade)` 0x1413D3630 is the game's own request to end it and does nothing when none runs; the mod sends it while a queued load waits (`EndView`).
+
+**Pages that a script opened.** The delivery terminal is a sequence network: a node opens the page, and when it is shut takes the next node by the page's choice. The terminal's top page (4) opens with the choice 0x1E, none
+(+0x8B, 0x1415039D0), and its node (0x142047400) looks it up unchecked among 29 next nodes: shut by force, the game crashes at 0x14048BF9B (LIVE). The preparation page (0x17) is the same with 0x0A at +0x4C and 9 next nodes
+(0x142046000, READ IN CODE). With both nodes held while flag 0x1000 is set there was no crash, but step 2 waited for good (the terminal sets flag 2), and after the load the terminal's flags (0xA) were still set and Sam could not sit down at a terminal again (LIVE). So the
+mod shuts pages only when the first one is 2 (the map and all of the ring terminal) or 0x2A (photo mode); everywhere else a guest's load goes by `ReloadLastFade(0.4)`, which runs on as nothing is paused there.
+Not solved: a map opened in these 0.4 s, or a page of a script that pauses the game, holds the load until the player closes it.
 
 ## 7. World state
 
@@ -352,7 +375,7 @@ step back for all, comes from three ways only:
 | Way | What is loaded | What is lost |
 |---|---|---|
 | "Load the last save", in the menu or out of the Seam | the mod's or the game's last save, whichever is newer | with others in the session about a minute, if a save was possible |
-| A mission's game over (0x1413C4D40; at its end 0x1413C4F40) | the game: the last save if it is a file of this mission and stage (0x1413C1F40), else a checkpoint file of them (0x1413C1C60), else the newest file; never the memory slot (READ IN CODE). The mod, with others in the session: its own last save, when no file is newer (LIVE: the host is back after 2 s, his guests with him) | as above. If the next game over comes within five minutes, the game's file: a save can lie too close to the end |
+| A mission's game over (0x1413C4D40; at its end 0x1413C4F40) | the game: the last save if it is a file of this mission and stage (0x1413C1F40), else a checkpoint file of them (0x1413C1C60), else the newest file; never the memory slot (READ IN CODE). The mod, with others in the session: its own last save, when no file is newer (LIVE: the host is back after 2 s, his guests with him). When the player has died (reason 7 of 0x1413AFC80, what a mission's graph calls) the game does not come this way: 13 s later it loads "the last save", which is the mod's (type 8, slot -2; LIVE) | as above. If the next game over comes within five minutes, the game's file: a save can lie too close to the end |
 | He picks an older save | that one | his choice |
 
 The world as it is at that moment cannot be taken instead: the mission is lost in it (its state, the destroyed cargo, a count of deaths), so the load would lead straight back into the

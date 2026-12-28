@@ -400,6 +400,12 @@ Seen on 2026-12-25: 7 with a real friend (standing, walking, crouched, on a bike
 - An entry's memory is used again after 2 s; the blocks are never freed.
 - Names nobody has written for 1 s go (the feature was stopped after faults).
 - A fault in the hook takes all names out of the lists and stops the feature.
+- **How he is and what he is doing** (feature `friends`, `players_status*`): behind the name, as the game writes "Custom Marker  g1 - B": "Taylor - Private Room". One thing at a time, only when he is busy or
+  something is wrong, and in the game's own words where it has them. A menu must be open for 0.6 s before it is told; who falls unconscious or dies is told at once.
+  The styles of the label's typeface are all 15 units, and `shadow` has no coloured ones, so a second, smaller line or a coloured word is not to be had from the game.
+- The thin line under the name is his health when he has three quarters or less: red and that much shorter from its right end. When he is well but has a third of his stamina or less, it is blue and as short as that. The element's own offset (+0xD0) moves the shorter line so that its left end stays where it was (LIVE).
+- Another text goes into the label that is there (0x140787e80), or every new word would let the name fade out and in.
+- Who is not to be seen (private room, scene, loading, Seam, hot spring) has his name where he was seen last, 1.9 m above the ground; several at one door stand above each other.
 - Text: 24 letters; a full-width one (kana, Chinese, Hangul, full-width forms) counts as two. Bad UTF-8, control marks, private-use symbols (LIKELY the game's button pictures) and emoji are left out; "Player 2" when
   nothing is left.
 

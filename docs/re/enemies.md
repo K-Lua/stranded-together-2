@@ -33,7 +33,7 @@ All of these are null or empty before a world is loaded. The managers are built 
 
 ## 3. Identity
 
-`ContentID = (type << 56) | (slot << 41) | serial`. Type is the top byte (EDSContentType): 0 Player, 1 Bandit, 2 BanditCP, 5 Catcher, 6 Gazer, 28 CatcherDummy, 29 animal, 30 Higgs, 32 GhostMechCP, 33 MechSoldier, 34 Deng, 35 Dron, 36 BaggageDog, 37 MechBike, 38 MechOctopus, 39-42/54 chiral creatures, 43 Hunter, 44 CapsuleCatcher, 47 Hologram, 49 Neil, 50 SupportHunter, 51 EwMine, 53 RedSamurai, 56 RescuedNpc, 57 Magellan. The slot and serial depend on local spawn order. **Never send one over the network.**
+`ContentID = (type << 56) | (slot << 41) | serial`. Type is the top byte (EDSContentType): 0 Player, 1 Bandit, 2 BanditCP, 5 Catcher, 6 Gazer, 28 CatcherDummy, 29 animal, 30 Higgs, 32 GhostMechCP, 33 MechSoldier, 34 Deng, 35 Dron, 36 BaggageDog, 37 MechBike, 38 MechOctopus, 39-42/54 chiral creatures, 43 Hunter, 44 CapsuleCatcher, 47 Hologram, 49 Neil, 50 SupportHunter (setup 2029e709-6233-4048-9ab8-f3e0d8030d56: a DSAIIndividualComponent and the BTs' damage component, no low component; so has Hunter 43) [archive], 51 EwMine, 53 RedSamurai, 56 RescuedNpc, 57 Magellan. The slot and serial depend on local spawn order. **Never send one over the network.**
 
 Stable keys:
 
@@ -74,7 +74,7 @@ Send a message: `Entity_SendMessage(entity, msg, 0)` 0x140130c60 [P].
 **Sneaking NPC manager** (bandit and ghost mech, same base): +0x98 SRW lock, +0xa0 / +0x148 / +0x158 maps, +0x128/+0x130 CP info count/array, +0x138/+0x140 members per type. DSBanditManager +0x180/+0x188 = 300 bandit infos, stride 0x1e0.
 
 **CP info**: +0x08 ContentID (-1 = free), +0x88 entity, +0xd0 GUID, +0x100 CP component.
-**CP component** (DSSneakingNpcCPComponent 0x144475510): **+0x110 phase** (EDSSneakingGamePhase: 0 Normal, 1 PreCaution, 2 Caution, 3 Evasion, 4 Alert) [P], +0x1a8 f64[3] last known player position [L], +0xd0/+0xd8 members count/array; per member +0xf8 alert level, +0xfc value (100.0 at alert) [P writes, L meaning].
+**CP component** (DSSneakingNpcCPComponent 0x144475510): **+0x110 phase** (EDSSneakingGamePhase: 0 Normal, 1 PreCaution, 2 Caution, 3 Evasion, 4 Alert) [P], +0x1a8 f64[3] last known player position [L], +0xd0/+0xd8 members count/array: their low components [S]; there +0xf8 alert level, +0xfc value (100.0 at alert) [P writes, L meaning].
 
 **DSNpcDamageComponent** (base rtti 0x1444327a0, vt 0x143203220): +0x50 entity, +0x60 pending result queue, +0x168 life plugin, +0x290 last defeat type.
 Also +0x48 entity (same as +0x50), +0x295 "undying" (clamps gauges to 1 instead of a defeat). +0x168 may be null; the apply step does not check it. Bandits: +0xabc / +0xabd previous and new condition (0 dead, 1 faint, 2 sleep, 3 restrained, 4 none) [P].
@@ -270,8 +270,12 @@ World: the test save, area 200, players start at (-495, 135, 278).
   `campaign fact global <guid> bool 0` they are up in both games within 2 s, and 1 sends them to sleep. LIVE. (-1086, 1319, 138) de2b6c75372c4c869f975402260b01dd,
   (451, 825, 158) f84a3111c4e34573b0674f3808c927b3, (-690, 984, 137) 3851a11a1055449fbc15740607c1eedd, (-867, 2163, 166) 5b515a35c95949eb812b409bc6c75e61.
   A camp with one Deng (big, 40000 life) and four soldiers: (1546, 1102, 148) c8abd344a2d449d28d3cd5d47cc4c96b, good to start from (1330, 1130, 150). LIVE.
+  A dead mech is put away by the game: Deng sleeps 5.4 s after his death, a soldier after 12 s, and only the weapon is left to see. LIVE.
   From the game's files, never seen awake: bikes at (1370, 1171, 158) 9901b9d08f8f4b468910821b41d916cd (set to 0, no bike was up within 250 m after 6 s) and (3282, 1211, 167) d09ed990330248faa307eefab32d7e6b; dogs at (1152, -3392, 108)
   44c6f57043e44e26b5503be244f065ce and (1651, -2581, 160) 66e230eaf48c487a8e8601930a10e20d. On the way there from the bikes in steps of 40 m both players died; why was not looked for.
+- **Any kind by hand**: `tests/live/npcs.py` makes one from its SpawnSetup (`EntitySpawnInfoFromSetup` 0x14016B4B0, `EntitySpawnStart`): mech dog, drone, mech bike, Neil, and the bosses Higgs, red samurai
+  and mech octopus stand, think and take damage in the open world. LIVE (one game). The finished entity has +0x288 empty, also when info+0xC8 was written before the start. Where the game finishes one,
+  `EntitySpawnBody` 0x14016D350, info+0x28 refers to the setup it came from: the only thing two games can recognise such an enemy by. One blow takes 5000 of Neil's 32000 life at most, whatever its size. Without a mission: the drone attacks (hit after 12 s), dog, samurai and Neil only stand there, the bike drives off and is gone after 9 s, a support hunter after 20 s.
 - **Drones** are made by missions only: they have no place in the open world [P]. No camp has a place for reinforcements either (`RespawnPoints` is empty in all, and there is no DSEnemyRespawnLocator) [P]; an alarm brought nobody without a name [S].
 - **BTs of the open world**: around station 12311 (126, 1112, 246) in the rain 31 are up, the same ones in both games. Each game moves them after its own player, and they stood 1 to 25 m apart.
   The mod therefore draws a BT where its owner has it (median 0 to 0.23 m apart); its brain goes on in every game. The list of the killed ones in the gazer manager has entries of 0x14 bytes: GUID, then a float time.

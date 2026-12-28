@@ -261,8 +261,44 @@ Fragile: no mounts found. So the fallback (joint index + F from the sender) is n
 joint C_B_004_Spine is at (0, .022, -.141) on Sam and (0, -.004, -.125) on Tomorrow. Prefer the body's own name when it exists.
 **Hats on other heads**: Head is the joint C_B_008_Head with a half turn (-1 0 0)(0 0 1)(0 1 0) and no offset; the hat was made for Sam's head. It fits
 the others well enough, Tomorrow excepted: her hair came through the caps and the glasses sat below her eyes. On her everything for head and face is moved 12 mm forward and 25 mm up (`kHerHead` in
-`players_bodies.cpp`), on her own body, on hers in the other games and in the menu. Characters who wear something on the head themselves (`covers` in `kSources`) do not get Sam's hats, and with a mask of their own not his masks and glasses either. Looked at on all
+`players_bodies.cpp`), on her own body, on hers in the other games and in the menu; the cap and the knitted hat 30 mm more, or her hair comes through them, and the rat 25 mm less, or it sits
+high above her brows (`HatLift`, tried in steps beside Sam with the same hat). Characters who wear something on the head themselves (`covers` in `kSources`) do not get Sam's hats, and with a mask of their own not his masks and glasses either. Looked at on all
 characters of the list, from the front and from behind, with the araneae and the mask. LIVE
+
+## 6b. Lights
+
+Every light worn is an `AttachedLightsComponent` (rtti 0x144297B80) on the piece: the lamp of the Odradek, the glow of the pod, the lamp under a weapon. +0x30 resource,
++0x50 i32 1 = enabled, **+0x54 u8 the switch**, +0x55 u8 it has a colour of its own, +0x60 f32[4] that colour with the brightness in it. Its rep (+0x40) reads them in every update (0x1407D9CC0) and
+shows or hides the lights (0x1407DACC0). READ IN CODE
+The lamp is a state of the Odradek's body (`OdradekBodyStateManualLight`): 0x140DE56F0 makes the component (`5e76b158-...`, two spots) and the state's end takes it away, so it is there only while it shines. On the pad it has no button: hold left, right stick down left ("Odradek Light"), A. The entry seen LIVE
+Sam's own body has four of them for scenes and effects (`9e5fed4e-`, `660cf22c-`, `6749c595-`, `1da5f0f5-`): their switch always reads 1 and nothing is lit by them. They are not told.
+A passive copy comes without them. The owner tells which ones are lit (object type `kLights`: piece, resource, colour), the others make the same component on their copy with `Entity_CreateComponent` and
+switch it. A light whose joint the body does not have stays where the entity is. Never seen live, so it is off unless `lights = true` is set under `[gear]`.
+
+## 6c. The scan
+
+`SurveySystemPtr` (0x14623E9F0) is the system of the own scan: +0x28 one goes on, +0x38 f64[3] and f32[9] where it started, +0x80 its direction, **+0xA4 i32 how many there were**. The start is 0x140DE5B40. READ IN CODE
+The colours and marks on the ground are drawn by one component of the own Sam (`DSOdradekSurveyEffectComponent`) and are the scanning player's own aid. The mod tells each new scan (`kEvScan`, its place), and the
+others are to hear the pulse there: `sd_hud_sonar_ping`, `ca113782-fd13-c74c-9624-7ec1e046f9f6`, which the game plays from `DSOdradekSensorComponentResource`. In the one live try no sound could be made of it (`no_sound`), so nothing is heard yet.
+
+**The hologram around Sam** (slot 8, `ead50368-050b-1541-9e02-2997f2c93bb7`) is told like any piece, but none of the game's 100 items (`DSItemParameter`) puts it on. READ IN DATA
+
+## 6d. What glows without being a light
+
+The lines of the suit and the exoskeleton, the Odradek's blades, loads and the Dollman glow by values the game gives single parts of an entity's shaders. They are kept per entity: +0xD8
+(ArtPartsDataComponent, a pointer) → +0xA0 → i32 count +0x50, array +0x58 of 0x28 bytes: u32 part (0 = all), u32 name, u32 name again, f32[4], u8 count +0x1C. The game's setter 0x14033BD40 (parts, &name, f32*, count, &part)
+does nothing for a part the entity does not have. Values LIVE, the setter READ IN CODE
+
+| Name | What |
+|---|---|
+| 0x2B11751D | brightness, 0 to 100: suit lines 50, exoskeleton 100, Odradek 100 |
+| 0x58E13A70 | its colour, f32[3]: 0.1, 0.25, 1 blue; 0.025, 0.7, 0.5 green |
+| 0x3A3714ED | brightness of the Dollman (7 and 30), 1 on backpack and loads |
+| 0x32D5AE44 | `CorrosionRate`, rust, 0.31 on a used outfit. Not told |
+| 0x54FDDAD8, 0x215521CC, 0x0C9BBD67 | pattern of the suit, see `players_suit.cpp` |
+
+The own Sam has some 300 of them, a copy only the few its resource brings, so nothing glows on the others. The first three are told with the lights (object type `kLights`, field 1: each look once with the parts that have it) and set on
+the copies. What the own body has goes to Sam's suit, or on another character to the exoskeleton that hangs on him. Off with the lights of 6b, never seen live.
 
 ## 7. Parts of the body: exoskeleton, hood, boots, gloves
 
@@ -280,7 +316,7 @@ Colour and level: one of 12 variations, `SkeletonApv` of DSPlayerModelControlCom
 `2ee8bc0e-0dd5-a34b-bb29-71c9a2237682`, `a1983bea-c03e-a641-a69c-d7aad56bf880`, `853bbd90-e1b8-af44-91d6-8b19868a29c5`, `4718ea30-42b9-e04e-8771-f6ab70b5209e`, `a4d26851-e8e4-db43-b1ef-b10b0df5ad9f`,
 `fda2ac8c-84ba-ab47-a3ed-21b82f55017c`. Send the visible hashes and the variation UUID read from Sam. **No other body has exoskeleton parts**: on those the mod hangs a
 second copy of Sam's suit with nothing but the exoskeleton to be seen, moved with the joints of the body (`Exoskeleton` in `players_gear.cpp`, `bodies-anim.md`). They hang under the part 0x0C496803 with the rest of the suit: with that one off nothing is seen, whatever
-their own flags say. LIVE on Tomorrow and Fragile. Its lights stay off on the copy; on the own Sam the game switches them on.
+their own flags say. LIVE on Tomorrow and Fragile. What glows on it is a shader value, no light: 6d.
 
 **Hoods on Sam's body**: oxygen hood on 0x57D3A347, off 0x4F151DC6; plain hood down 0x506236FC (default), and 0x6ACECBDF, down as well, with the Nousagi hat (LIVE); hood on 0x0FE66545, 0x353A946A; otter 0x77BF415E,
 0x27596D87, 0x4B51236D, 0x1A7A61E0; camel 0x6EBDA870, 0x2B855E97, 0x3CC45148. Other bodies: ignore unknown hashes.

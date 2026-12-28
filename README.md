@@ -69,7 +69,8 @@ files yourself](#build-it-yourself), or wait for a signed version. The launcher 
 - **Join:** paste the code, press **Join the game**. Your game waits in its main menu for the host and then loads the host's world by itself. You need no save of your own, and your own
   saves are never opened or changed.
 - **Character:** Sam and Tomorrow are the recommended ones. All the others can be picked too. Cutscenes always show Sam.
-- **Suit:** Tomorrow wears what your Sam wears, in her own cut: suit, colours, cap, mask and glasses. Change it where the game lets you, with **Customize Look** at a delivery terminal. Everybody sees it.
+- **Suit:** Tomorrow wears what your Sam wears, in her own cut: suit, colours, cap, mask and glasses. Change it where the game lets you, with **Customize Look** at a delivery terminal. Everybody sees it. She makes none of
+  Sam's noises and says none of his lines, except in cutscenes.
 - **Two in one truck:** while a friend sits at the wheel and the truck stands still, walk up to it and press the button the game shows. The same button gets you off.
 - **Session page:** who is there, their ping, and what to do about problems.
 
@@ -86,7 +87,8 @@ You can join at any time. After a lost connection you get what changed while you
   **Continue the session**, with the game's own Continue below it. The Host page of the launcher lists the others.
 - The files are in `stranded_together_2\saves`, one for each line of play. Copy that folder too when you make a backup. Do not post the files: they hold names and account numbers of the
   people you played with.
-- **Guests** do not save. Their progress is in the host's world.
+- **Guests** do not save. What they build and deliver is in the host's world. What is their own (porter grade, likes, skills, training results, music, vehicle presets) is kept on their PC for each host's
+  campaign, in `stranded_together_2\progress`.
 
 ## What works
 
@@ -98,9 +100,13 @@ You can join at any time. After a lost connection you get what changed while you
 | Seeing each other: movement, gear, carried cargo, names, vehicles | works in the real game |
 | Shots, muzzle flashes, tracers, grenades and rockets, of players and bandits | works in the real game, grenades that wait for a signal since 0.4.0. Nobody is hurt by a friend's shots or grenades. Not shown yet: water, fire, gas and electricity from weapons |
 | Every player on the map, with name; everybody's markers and routes on everybody's map | works in the real game |
-| Two players in one truck | works in the real game at rest and at normal speed, new in 0.4.0. Getting off at speed and a crash of the truck were not tested |
-| Cargo that a friend throws flies as smoothly as your own | works in the real game, new in 0.4.0 |
-| Tomorrow's suit follows the look chosen in the game's menus | works in the real game, new in 0.4.0. A few suits are only close in colour |
+| Two players in one truck | works in the real game at rest and at normal speed, since 0.4.0. Getting off at speed works since 0.5.0. A truck that sinks was not tested |
+| Cargo that a friend throws flies as smoothly as your own | works in the real game, since 0.4.0 |
+| Tomorrow's suit follows the look chosen in the game's menus | works in the real game, since 0.4.0. A few suits are only close in colour |
+| A friend's steps, dirt, health and what they are doing, likes for each other | new in 0.5.0, seen in one real game with simulated friends |
+| A guest keeps their own grade, likes, skills, training results, music and presets | new in 0.5.0, seen with one real guest and a simulated host |
+| Animals in the shelter, broken things, signs, hologram and music of structures | new in 0.5.0, host and guest seen one at a time |
+| Not shared yet: materials in store, the garage, the ship's place, carts, the voice of a friend's Sam | each game has its own, see the [issues](https://github.com/TrollTaylor/stranded-together-2/issues) |
 | Cargo, orders, deliveries, facilities, story progress | works in the real game, with [known gaps](https://github.com/TrollTaylor/stranded-together-2/issues) |
 | Structures, roads, ropes and ladders, vehicles, weather, voidout craters | works in the real game, with known gaps |
 | Bandits, ghost mechs, BTs, boss areas | works in the real game, with known gaps |
@@ -109,7 +115,7 @@ You can join at any time. After a lost connection you get what changed while you
 | Four to eight players | tested with two real games and six simulated players |
 | Steam connection between two PCs | in, but our own tests ran over the local network of one PC. [Tell us how it goes](https://github.com/TrollTaylor/stranded-together-2/issues/new) |
 
-0.4.0 was released without the long test and without a last run of its final files in the real game. The parts above were each seen working while it was made; some late fixes only passed the automated tests. The long test with two real games and six simulated players was last done for 0.3.0, in two parts of 14 and 6 minutes, without a failure.
+0.5.0 was released without a test with two real games: its new parts were seen in one real game with simulated players, and some only passed the automated tests. The long test with two real games and six simulated players was last done for 0.3.0, in two parts of 14 and 6 minutes, without a failure.
 
 ## Report a problem
 

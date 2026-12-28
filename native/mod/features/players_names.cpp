@@ -15,6 +15,7 @@
 #include "../transfer.hpp"
 #include "../world.hpp"
 #include "players.hpp"
+#include "players_status.hpp"
 
 namespace st2 {
 namespace {
@@ -26,10 +27,12 @@ bind::Fn<u8*(u8* hud, u8* resource)> AddLogic{"names", "HUD_AddLogic"};
 bind::Fn<void(i32* count, i32 capacity)> GrowList{"names", "HoloName_GrowList"};
 bind::Fn<void(char** to, const char* text, i32 length)> SetString{"names", "String_AssignBuffer"};
 bind::Fn<void(char** s)> ReleaseString{"names", "String_Release"};
+bind::Fn<u8(u8* text, char* const* to, u8 always)> SetText{"names", "HUDText_SetText"};
 decltype(HudUpdate)::Ptr o_hud;
 
 // The head joint sits at the base of the skull: a bare head ends about 0.2 m above it. The lower edge of the letters stands on this point.
 constexpr float kAboveHead = 0.23f, kAboveTop = 0.02f;
+constexpr float kStanding = 1.9f, kApart = 0.3f;   // the name of one who is not there: above his last place, and above another one's name
 constexpr float kTextBelow = 80;                // the label's own layout lays the text this far below its place, in the HUD's units (1080 to the picture's height)
 constexpr i32 kSlots = 3;                       // labels one logic instance can show
 constexpr u32 kRing = 0x100;                    // test names; below it: player numbers
@@ -63,6 +66,7 @@ struct Block {                                  // names of our own, shown by on
     Entry* items[kSlots]{};
     float shown[kSlots + 1]{};                  // how far the band of each slot has grown in, 0 to 1; up to 0: the letters are not to be seen yet
     float size[kSlots + 1]{};                   // the player's text size setting as a factor, when each text was laid out
+    u8 fresh[kSlots + 1]{};                     // frames for which a text put into a label that is there already stays unseen
     // The game's scripts hide and show the parts of the HUD by their resource and take the first part that has it. With the same
     // resource as the game's instance, ours would have its count lowered several times: each has a copy, of the same content.
     alignas(16) u8 resource[0xE0]{};
@@ -85,8 +89,8 @@ void Drop(List& l, Entry* e) {
 }
 
 // ---- what is wanted (game thread) and what is there (the HUD's update)
-struct Want { u32 who; std::string text; float pos[4]; };
-struct Label { u32 who; std::string text; Entry* entry; Block* block; };   // block nullptr: in the game's own list
+struct Want { u32 who; std::string text; float pos[4]; friends::Life line; };
+struct Label { u32 who; std::string text; Entry* entry; Block* block; friends::Life line; };   // block nullptr: in the game's own list
 std::mutex g_mutex;
 std::vector<Want> g_want;
 u64 g_want_ms = 0;
@@ -173,15 +177,16 @@ void Letters(const Parts& p, float& factor) {
     SetString(&At<char*>(p.text, 0x188), g_look.style.data(), static_cast<i32>(g_look.style.size()));
     Virtual<void>(p.text, 0x58);                // lay it out anew
 }
-void Move(u8* element, float y) {
-    if (At<float>(element, 0xD4) == y) return;
-    At<float>(element, 0xD4) = y;
+void Move(u8* element, float y, std::size_t axis = 0xD4) {
+    if (At<float>(element, axis) == y) return;
+    At<float>(element, axis) = y;
     At<u8>(element, 0x160) = 1;                 // place it anew
 }
-void Paint(u8* image, float width, float height, float y, const float (&rgb)[3], float opacity, bool add) {
+void Paint(u8* image, float width, float height, float y, const float (&rgb)[3], float opacity, bool add, float x = 0) {
     const float size[2] = {width, height};
     Virtual<void, const float*>(image, 0x38, size);
     Move(image, y);
+    Move(image, x, 0xD0);
     std::memcpy(&At<float>(image, 0xA0), rgb, sizeof rgb);
     At<float>(image, 0xAC) = opacity;
     At<u8>(image, 0x15C) = add;
@@ -192,9 +197,14 @@ float ScaleOf(u8* text) {
     const bool old = At<u8>(text, 0x1D0) != 0;
     return !old && At<i32>(text, 0x2B0) != At<i32>(text, 0x3B8) ? 1 : Virtual<float>(text, 0x60);
 }
+friends::Life LineAt(const Block& b, i32 id) {
+    for (const Label& l : g_labels) if (l.block == &b && l.entry->id == id) return l.line;
+    return {};
+}
 // After the HUD's work, every frame: its animations have just written size, place and opacity of the glow, and nothing is drawn yet.
 void Place(u8* logic) {
-    constexpr float blue[3] = {0, 0.188f, 0.578f}, dark[3] = {0, 0.04f, 0.13f};   // the first is the game's
+    constexpr float blue[3] = {0, 0.188f, 0.578f}, dark[3] = {0, 0.04f, 0.13f}, red[3] = {0.578f, 0, 0.012f};   // the first is the game's, the last its red
+    Block& b = *reinterpret_cast<Block*>(At<List*>(logic, 0xC0));
     for (int i = 0; i < kSlots; ++i) {
         const Parts p = PartsOf(logic, i);
         if (!p.layer) continue;
@@ -207,13 +217,16 @@ void Place(u8* logic) {
         // The first time a new text is drawn, the upper half of its letters is missing. So for its first frames it is drawn too faint to be
         // seen (without any opacity it would not be drawn at all), and band and line grow in over the ten frames after that.
         const u8 state = At<u8>(logic, 0x13C + static_cast<std::size_t>(i) * 0x90);
-        float& shown = reinterpret_cast<Block*>(At<List*>(logic, 0xC0))->shown[i];
+        float& shown = b.shown[i];
         shown = state == 0 ? -0.3f : std::min(1.f, shown + 0.1f);
         const float in = std::max(shown, 0.f);
         Paint(p.band, wide, line * kBandHeight * g_look.band_height, line * kBandMiddle, g_look.blue ? blue : dark, g_look.band * in, g_look.blue);
-        Paint(p.line, wide, 6, line * 0.36f, blue, g_look.line * in, true);
+        // How he is: the same line, shorter from its right end, and red when that is his health.
+        const friends::Life life = LineAt(b, At<i32>(logic, 0x138 + static_cast<std::size_t>(i) * 0x90));
+        Paint(p.line, wide * life.full, 6, line * 0.36f, life.red ? red : blue, g_look.line * in, true, wide * (life.full - 1) / 2);
         Move(p.text, -line * kMiddle);
-        At<float>(p.text, 0xAC) = in > 0 ? g_look.text : 0.03f;
+        const bool fresh = b.fresh[i] && b.fresh[i]--;
+        At<float>(p.text, 0xAC) = in > 0 && !fresh ? g_look.text : 0.03f;
         if (state == 2) At<float>(p.branch, 0xAC) = 1;   // the fade-in ends at 0.9
         Move(p.layer, -kTextBelow - line * kBelowMiddle - g_look.up);
     }
@@ -264,6 +277,18 @@ bool Instances(u8* hud) {
     }
     return true;
 }
+// Another text for a label that is there: put into it as it stands, for a new one would fade out and in with every word about him.
+void Rename(u8* hud, Label& l, const std::string& text) {
+    l.text = text;
+    {
+        Exclusive lock(l.block->list.lock);
+        SetString(&l.entry->text, text.data(), static_cast<i32>(text.size()));
+    }
+    for (u8* logic : LogicsOf(hud).ours) for (int i = 0; i < kSlots; ++i) {
+        if (At<List*>(logic, 0xC0) != &l.block->list || At<i32>(logic, 0x138 + static_cast<std::size_t>(i) * 0x90) != l.entry->id) continue;
+        if (const Parts p = PartsOf(logic, i); p.text) { SetText(p.text, &l.entry->text, 1); l.block->fresh[i] = 3; }
+    }
+}
 void Sync(u8* hud) {
     std::lock_guard l(g_mutex);
     if (g_player && At<u8*>(hud, 8) != g_player) return;
@@ -271,19 +296,22 @@ void Sync(u8* hud) {
     if (g_want.empty() && g_blocks.empty() && g_labels.empty()) return;
     const bool ready = Instances(hud);
     const auto wanted = [](u32 who) { return std::find_if(g_want.begin(), g_want.end(), [&](const Want& w) { return w.who == who; }); };
-    std::erase_if(g_labels, [&](const Label& x) {
+    std::erase_if(g_labels, [&](Label& x) {
         const auto w = wanted(x.who);
-        if (w != g_want.end() && w->text == x.text && g_private == (x.block != nullptr)) return false;
+        if (w != g_want.end() && g_private == (x.block != nullptr) && (x.block || w->text == x.text)) {
+            if (w->text != x.text) Rename(hud, x, w->text);
+            return false;
+        }
         Retire(x);
         return true;
     });
     if (!ready) return;
     for (const Want& w : g_want) {
         const auto x = std::find_if(g_labels.begin(), g_labels.end(), [&](const Label& o) { return o.who == w.who; });
-        if (x != g_labels.end()) { std::memcpy(x->entry->pos, w.pos, sizeof w.pos); continue; }
+        if (x != g_labels.end()) { std::memcpy(x->entry->pos, w.pos, sizeof w.pos); x->line = w.line; continue; }
         Block* block = nullptr;
         if (g_private) for (auto& b : g_blocks) if (b->list.count < kSlots) { block = b.get(); break; }
-        Label n{w.who, w.text, NewEntry(w.text), block};
+        Label n{w.who, w.text, NewEntry(w.text), block, w.line};
         std::memcpy(n.entry->pos, w.pos, sizeof w.pos);
         Add(*ListOf(n), n.entry);
         g_labels.push_back(std::move(n));
@@ -327,7 +355,11 @@ public:
         const bool standing = there == FeatureState::ok || there == FeatureState::degraded;   // or its list is an old one
         std::vector<Want> want;
         if (g_world.in && shown_) {
-            if (standing) for (const auto& b : players::Bodies()) want.push_back(Make(b.id, NameOf(b.id), b.head[0], b.head[1], b.head[2] + std::max(kAboveHead, players::Top(b.id) + kAboveTop)));
+            if (standing) for (const auto& b : players::Bodies()) {
+                want.push_back(Make(b.id, NameOf(b.id), b.head[0], b.head[1], b.head[2] + std::max(kAboveHead, players::Top(b.id) + kAboveTop)));
+                if (const friends::Friend* f = friends::Find(b.id)) Tell(want.back(), *f);
+            }
+            Gone(want);
             for (u32 i = 0; i < ring_; ++i) {
                 const double a = 2 * std::numbers::pi * i / ring_;
                 want.push_back(Make(kRing + i, ring_text_.empty() ? "Test " + std::to_string(i + 1) : ring_text_, g_world.pos[0] + ring_metres_ * std::cos(a),
@@ -369,6 +401,21 @@ public:
     }
 
 private:
+    static void Tell(Want& w, const friends::Friend& f) {
+        w.text = friends::With(w.text, friends::Said(f.sign));
+        w.line = f.line;
+    }
+    // Who is not to be seen, because he is in his room, in a scene or loading: his name says so where he was seen last. Several went in by the same door.
+    static void Gone(std::vector<Want>& want) {
+        for (const friends::Friend& f : friends::All()) {
+            if (f.sign == friends::Sign::none || !f.area || f.area != g_world.area) continue;
+            if (std::any_of(want.begin(), want.end(), [&](const Want& w) { return w.who == f.id; })) continue;
+            Want w = Make(f.id, NameOf(f.id), f.pos[0], f.pos[1], f.pos[2] + kStanding);
+            Tell(w, f);
+            for (const Want& o : want) if (std::hypot(o.pos[0] - w.pos[0], o.pos[1] - w.pos[1]) < 1 && std::abs(o.pos[2] - w.pos[2]) < kApart) w.pos[2] = w.pos[3] = o.pos[2] + kApart;
+            want.push_back(std::move(w));
+        }
+    }
     // For comparing looks in the running game.
     static bool SetLook(const std::vector<std::string>& a) {
         const auto number = [&](std::size_t i, float low, float high) { return std::clamp(static_cast<float>(std::atof(a[i].c_str())), low, high); };
@@ -395,7 +442,7 @@ private:
         return Json().Raw("band", Fmt("[%.2f,%.2f,%.2f]", k.band_width, k.band_height, k.band)).Bool("blue", k.blue).Num("line", k.line).Raw("text", Fmt("[%.2f,%.2f]", k.letters, k.text)).Str("style", std::string(k.style)).Num("up", k.up, 1).Fields();
     }
     static Want Make(u32 who, std::string text, double x, double y, double z) {
-        return {who, std::move(text), {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z), static_cast<float>(z)}};
+        return {who, std::move(text), {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z), static_cast<float>(z)}, {}};
     }
     // Everything between a wanted name and the screen, the game's own instance included.
     std::string State() {
@@ -421,7 +468,7 @@ private:
                 if (const Parts part = PartsOf(p, i); part.text) {
                     const u8* shared = At<u8*>(At<u8*>(part.text, 0x120), 0xB8);   // the game's own style: never another one than highlight_s 15
                     slot.Str("style", At<char*>(part.text, 0x188)).Int("letters", At<i32>(part.text, 0x3B8)).Raw("text", Fmt("[%.0f,%.0f,%.2f]", At<float>(part.text, 0x1E0), At<float>(part.text, 0x1E4), At<float>(part.text, 0xAC)));
-                    slot.Raw("band", Fmt("[%.0f,%.0f,%.2f]", At<float>(part.band, 0x130), At<float>(part.band, 0x134), At<float>(part.band, 0xAC))).Num("up", -At<float>(part.layer, 0xD4), 1);
+                    slot.Raw("band", Fmt("[%.0f,%.0f,%.2f]", At<float>(part.band, 0x130), At<float>(part.band, 0x134), At<float>(part.band, 0xAC))).Num("up", -At<float>(part.layer, 0xD4), 1).Raw("line", Fmt("[%.0f,%.0f,%.2f]", At<float>(part.line, 0x130), At<float>(part.line, 0xD0), At<float>(part.line, 0xA0)));
                     slot.Str("shared_style", Fmt("%s %d", At<char*>(shared, 0x28), At<i32>(shared, 0x58)));
                 }
                 slots += (slots.empty() ? "" : ",") + slot.Object();

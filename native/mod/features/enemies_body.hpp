@@ -12,16 +12,17 @@
 namespace st2::npc {
 
 // The joints of one enemy, between the game's thread and the one that animates it. Game thread, but for what the hook does.
+// The game's thread never waits here: an animating thread that lost its processor while it held a lock would hold up the frame for as long
+// as it gets none, once for every enemy of a camp. What is taken just then is done in the next frame.
 class Puppet {
 public:
-    static std::shared_ptr<Puppet> Of(u8* entity);   // nullptr: it has no model
-    ~Puppet();
+    static std::shared_ptr<Puppet> Of(u8* entity);   // nullptr: it has no model, or not now. The last one to let go of it frees the enemy
     Puppet(const Puppet&) = delete;
-    void Watch();                                    // keep the joints of its next animation
+    bool Watch();                                    // keep the joints of its next animation. False: not now
     bool Seen(BodyPose& out, double& ms);            // once each: what was kept, and when
     void Show(BodyPose p);                           // stands like this instead, from its next animation on
     void Free();                                     // moves by itself again
-    static void Clock(double session_ms);            // every frame
+    static void Clock(double session_ms);            // every frame, also takes out those that were let go
     static i64 Spent();                              // nanoseconds since the last call, on the threads that animate
     static void Setup();
 private:
@@ -30,10 +31,11 @@ private:
     void Work(u8* pose, u16 joints);
     u8* const entity_;
     u8* const model_;
+    std::atomic<bool> gone_{false}, shows_{false};
     SRWLOCK lock_ = SRWLOCK_INIT;                    // all below
     std::vector<Joint> seen_;
     double seen_ms_ = 0;
-    bool want_ = false, human_ = false, shows_ = false;
+    bool want_ = false, human_ = false;
     std::vector<Joint> rest_;
     BodyPose show_;
     float weight_ = 0;                               // how much of it is seen: it goes over into it and back smoothly

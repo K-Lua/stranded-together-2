@@ -38,6 +38,7 @@ bool Get(ObjKey k, Update& out) {
     return true;
 }
 void Accept(const std::string&) {}
+void AcceptBySteam(const std::string&) {}
 }  // namespace session
 namespace title { bool NewGame() { return false; } }
 namespace transfer {

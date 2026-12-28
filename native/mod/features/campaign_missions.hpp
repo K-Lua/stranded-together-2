@@ -43,11 +43,10 @@ struct MissionAsk { u32 no = 0; Act a; };
 #pragma pack(pop)
 
 inline bool Active(u16 run) { return run == 20 || run == 90 || run == 100; }   // in progress, cargo missing, cargo handed over
-// Orders the game makes up on the spot (lost cargo, aid requests, online) have numbers of this machine only, and races and VR training
-// are one player's own.
+// Races and VR training are one player's own, and what comes from the online service cannot come in a session. Lost cargo: campaign_lost.hpp.
 inline bool Synced(u64 id) {
     const unsigned t = id >> 32 & 0x3F;
-    return (id & 0x1FFFFFFF) && !(id >> 55) && (t == 1 || t == 2 || t == 3 || t == 4 || t == 8 || t == 9 || t == 17 || t == 18 || t == 19);
+    return (id & 0x1FFFFFFF) && !(id >> 55) && (t == 1 || t == 2 || t == 3 || t == 4 || t == 8 || t == 9 || t == 17 || t == 18 || t == 19 || (g_untried.lost_orders && IsLost(id)));
 }
 
 // ---- shared with the hooks, which may run on any thread
@@ -59,7 +58,7 @@ inline std::vector<Ticket> pass, expected;    // requests of ours: the queue let
 inline std::vector<Act> held;                 // guest: taken out of the queue
 inline std::vector<Done> done;                // what really happened
 inline std::map<u64, Guid> sections;          // the mission section a start named
-inline std::atomic<bool> hold{false}, watch{false}, dying{false}, live{false};   // watch: other players depend on this one's orders
+inline std::atomic<bool> hold{false}, watch{false}, dying{false}, live{false}, dark{false};   // watch: other players depend on this one's orders. dark: a guest's picture is, in a scene perhaps
 inline std::atomic<u32> swallowed{0}, unshelved{0};
 inline std::map<u64, u64> shelf;              // orders others began while this player stood at a terminal, and when
 inline std::atomic<u64> terminal_ms{0};       // when he was last there
@@ -102,6 +101,7 @@ inline void OnProcess(u8* ctrl) {
                 a.arg2 = At<i32>(e, 0x10);
                 PlayerId by;
                 if ((a.op != kStart && a.op != kCancel && a.op != kFail && a.op != kSuccess) || !Synced(a.id) || Take(pass, a.id, a.op, by)) continue;
+                if (a.op == kStart && IsLost(a.id)) continue;       // the host does not have it yet: campaign_lost.hpp
                 if (a.op == kFail && down) ++swallowed;       // one player's death is not the end of the order for the others
                 // Handed in at a terminal (bit 0): the terminal waits only a moment for the order to end, and else leaves the cargo with him. So it ends
                 // here at once, and the host is told to follow (After). Over a line of 240 ms the answer came too late.
@@ -120,7 +120,7 @@ inline void OnProcess(u8* ctrl) {
     o_process(ctrl);
 }
 inline bool Happened(u8* info, u8 op, const u8* req, bool* counts = nullptr) {      // did this game only follow the table?
-    if (!live || !info || !Synced(At<u64>(info, 0x28))) return false;
+    if (!(live || (dark && op == kSuccess)) || !info || !Synced(At<u64>(info, 0x28))) return false;      // a journey to another area may take orders down, but never ends one well
     Done d{};
     d.a.id = At<u64>(info, 0x28);
     d.a.op = op;
@@ -174,6 +174,7 @@ inline bool OnRequestStart(u8* ctrl, u8* info, const u32* args, const Guid* sect
 } // namespace mh
 
 class Missions {
+    friend class Lost;
 public:
     bool Setup() {
         return hook::Install(ProcessRequests, mh::OnProcess, &mh::o_process) && hook::Install(MissionStart, mh::OnStart, &mh::o_start) &&
@@ -191,6 +192,7 @@ public:
     void NewWorld(bool loaded) {   // loaded: another state of the world, not just another area
         if (loaded) {      // what was asked, here or by others, belongs to the world that is gone, perhaps to another host's
             pend_.clear();
+            kept_.clear();
             locals_.clear();
             asks_.clear();
             std::lock_guard l(mh::mx);
@@ -198,12 +200,13 @@ public:
             mh::expected.clear();
             mh::sections.clear();
             mh::shelf.clear();
+            mh::done.clear();
         }
         for (auto& [id, r] : rows_) r.tries = 0, r.next = 0, r.odd_since = 0;
     }
 
     static void Stopped() {      // nobody sends on what the hooks hold: from here on his orders are his own game's again
-        mh::hold = mh::watch = mh::live = mh::dying = false;
+        mh::hold = mh::watch = mh::live = mh::dying = mh::dark = false;
         std::lock_guard l(mh::mx);
         mh::held.clear();
         mh::done.clear();
@@ -213,38 +216,55 @@ public:
 
     void Before() {
         for (const auto& u : session::Updates(kMission)) Learn(u);
-        mh::live = g_f.acting;
+        // A guest whose line is down still stands in the session's world: what he hands in, begins or gives up there is told when it is back.
+        const bool apart = g_untried.offline_orders && !g_f.acting && session::GuestRole() && transfer::World(), alone = apart && g_world.in;
+        mh::dark = apart && !alone;
+        mh::live = g_f.acting || alone;
         mh::hold = g_f.acting && g_f.guest;
-        mh::watch = g_f.acting && (g_f.guest || g_f.others);
+        mh::watch = alone || (g_f.acting && (g_f.guest || g_f.others));
         mh::dying = g_f.dying;
         Count("mission_death_fails") = mh::swallowed;
         Count("cargo_left_on_shelf") = mh::unshelved;
         if (g_world.bit(0)) mh::terminal_ms = g_f.now;
         else if (!LeftOnShelf(g_f.now, mh::terminal_ms)) { std::lock_guard l(mh::mx); mh::shelf.clear(); }
-        if (!g_f.acting) { std::lock_guard l(mh::mx); mh::held.clear(); mh::done.clear(); return; }
+        if (!g_f.acting) {
+            std::lock_guard l(mh::mx);
+            mh::held.clear();
+            if (!apart) mh::done.clear();
+            told_ = false;
+            return;
+        }
+        if (!told_) { told_ = true; TellDone(); }      // before the table, which does not know of it, takes it back
         if (g_f.host) Decide();
         else if (g_f.guest) Follow();
     }
     void After() {
         if (!g_f.acting) return;
         std::vector<Act> held;
-        std::vector<mh::Done> done;
-        { std::lock_guard l(mh::mx); held.swap(mh::held); done.swap(mh::done); }
+        { std::lock_guard l(mh::mx); held.swap(mh::held); }
         for (const Act& a : held) Ask(a, "held");
-        for (mh::Done& d : done) {
+        TellDone();
+        Scan();
+    }
+    void TellDone() {
+        std::vector<mh::Done> done;
+        { std::lock_guard l(mh::mx); done.swap(mh::done); }
+        for (std::size_t n = 0; n < done.size(); ++n) {
+            mh::Done& d = done[n];
             Count("missions_happened")++;
             action_at_ = g_f.now;
             if (d.a.by == kNobody) d.a.by = g_f.self;
             Log("campaign: mission %s %s%s", Hex(d.a.id).c_str(), OpName(d.a.op), d.ours ? " (asked for by a player or the table)" : "");
             Row& r = rows_[d.a.id];
             if (g_f.guest && d.a.op == kFail && !d.ours && g_f.dying) { ++mh::swallowed; continue; }     // the table brings the order back
+            // Given up and begun again while the line was down: for the others it never stopped.
+            if (g_f.guest && !d.ours && (d.a.op == kFail || d.a.op == kCancel) && std::any_of(done.begin() + static_cast<std::ptrdiff_t>(n) + 1, done.end(), [&](const mh::Done& e) { return e.a.id == d.a.id && e.a.op == kStart; })) continue;
             if (g_f.host) { ++r.act.seq; r.act.a = d.a; r.act_new = true; if (u8* i = Info(d.a.id)) Publish(i); }
-            else if (!d.ours && (!r.has || Active(r.s.run) != (d.a.op == kStart))) {      // it got past the queue: the host shall follow
+            else if (!d.ours && !(d.a.op == kStart && IsLost(d.a.id)) && (!r.has || Active(r.s.run) != (d.a.op == kStart))) {      // it got past the queue: the host shall follow
                 if (d.a.op == kSuccess) d.a.arg |= 1;      // and need not give its points once more
                 Ask(d.a, "happened here");
             }
         }
-        Scan();
     }
     void OnAsk(PlayerId from, const MissionAsk& q) {
         for (Question& o : asks_) if (o.from == from && o.q.a.id == q.a.id && o.q.a.op == q.a.op) { o.q = q; return; }    // asked again
@@ -265,7 +285,7 @@ public:
         for (const auto& [id, r] : rows_) {
             if (!r.has) continue;
             MissionWire w = r.s;
-            if (!table) { if (u8* i = Info(id)) w = Read(i); else w = {}; }
+            if (!table) { if (u8* i = Info(id)) w = Read(i); else w = {id}; }
             h ^= Mix(id, Digest(w));
         }
         return h;
@@ -278,7 +298,7 @@ public:
             ++shared;
             if (Active(r.s.run)) { ++active; if (on.size() < 12) on.push_back(Hex(id)); }
             const u8* i = Info(id);
-            if (!i || !Same(Read(i), r.s)) ++differ;
+            if (!Same(i ? Read(i) : MissionWire{id}, r.s)) ++differ;
         }
         return Json().Int("shared", static_cast<i64>(shared)).Int("active", static_cast<i64>(active)).Int("differ", static_cast<i64>(differ))
             .Int("asked", static_cast<i64>(pend_.size())).Int("to_decide", static_cast<i64>(asks_.size())).Raw("running", JsonList(on, Quote)).Object();
@@ -294,6 +314,7 @@ public:
                               : what == "differ" ? differ : Hex(w.id).find(what) != std::string::npos);
             if (show && ++n <= 60) v.push_back(One(w, r == rows_.end() ? nullptr : &r->second, differ));
         });
+        if (what == "differ") for (const auto& [id, r] : rows_) if (r.has && !Info(id) && !Same(MissionWire{id}, r.s) && ++n <= 60) v.push_back(One(MissionWire{id}, &r, true));      // this game has no such order
         return Json().Int("count", static_cast<i64>(n)).Raw("missions", JsonList(v, [](const std::string& s) { return s; })).Fields();
     }
     std::string Show(u64 id) const {
@@ -347,8 +368,8 @@ private:
     static bool Same(const MissionWire& a, const MissionWire& b) {
         return Digest(a) == Digest(b);
     }
-    // While it runs the rest follows from how it ends.
-    static u64 Digest(const MissionWire& w) { return Active(w.run) ? 1 : 2ull | static_cast<u64>(w.open) << 8 | static_cast<u64>(w.order) << 16 | static_cast<u64>(w.successes) << 24; }
+    // While it runs the rest follows from how it ends. Once lost cargo is handed in, its order is forgotten, sooner or later.
+    static u64 Digest(const MissionWire& w) { return Active(w.run) ? 1 : IsLost(w.id) ? 2 : 2ull | static_cast<u64>(w.open) << 8 | static_cast<u64>(w.order) << 16 | static_cast<u64>(w.successes) << 24; }
     static bool Untouched(const MissionWire& w) { return !w.open && !w.order && (w.run == 0 || w.run == 10) && !w.successes; }
     template <class F> static void ForEach(F f) {
         u8* impl = Impl();
@@ -357,6 +378,9 @@ private:
         u8** v = At<u8**>(impl, 0x40);
         for (i32 i = 0; v && i < n && i < 20000; ++i) if (v[i] && Synced(At<u64>(v[i], 0x28))) f(v[i]);
     }
+    bool Runs(u64 id) const { const auto r = rows_.find(id); return r != rows_.end() && r->second.has && Active(r->second.s.run); }      // for all
+    bool Known(u64 id) const { const auto r = rows_.find(id); return r != rows_.end() && r->second.has; }
+    void Keep(u64 id, u64 until) { kept_[id] = until; }      // the host is asked to make this order: it is no orphan
     static std::string One(const MissionWire& w, const Row* r, bool differ) {
         Json j;
         j.Str("id", Hex(w.id)).Int("type", w.id >> 32 & 0x3F).Int("open", w.open).Int("order", w.order).Int("run", w.run).Int("starts", w.starts).Int("successes", w.successes);
@@ -379,6 +403,9 @@ private:
     // ---- host
     void Publish(u8* info) {
         const MissionWire w = Read(info);
+        Publish(w);
+    }
+    void Publish(const MissionWire& w) {
         Row& r = rows_[w.id];
         if (!r.has && !r.act_new && Untouched(w)) return;
         if (r.has && !r.act_new && r.s == w) return;
@@ -588,6 +615,8 @@ private:
         const i32 n = At<i32>(impl, 0x38);
         u8** v = At<u8**>(impl, 0x40);
         if (!v || n <= 0 || n > 20000) return;
+        // The game forgets orders for lost cargo altogether, and a load takes those along that are newer than the save: they run for nobody any more.
+        if (g_f.host) for (const auto& [id, r] : rows_) if (r.has && IsLost(id) && Active(r.s.run) && !Info(id)) { Publish(MissionWire{id}); Count("lost_orders_gone")++; }
         for (i32 k = 0; k < std::min(n, 200); ++k) {
             if (cursor_ >= n) cursor_ = 0;
             u8* i = v[cursor_++];
@@ -606,7 +635,8 @@ private:
                 Ask(a, "opened here");
             }
             o.open = w.open;
-            if (has || !Active(w.run) || pend_.contains(w.id) || rows_.empty()) o.orphan_since = 0;
+            const auto kept = kept_.find(w.id);
+            if (has || !Active(w.run) || pend_.contains(w.id) || rows_.empty() || (kept != kept_.end() && kept->second > g_f.now)) o.orphan_since = 0;
             else if (!o.orphan_since) o.orphan_since = g_f.now;
             else if (g_f.now - o.orphan_since > 15000 && g_world.phase == Phase::world && !MissionBusy(Ctrl(), 0)) {   // the host never had it running
                 o.orphan_since = 0;
@@ -620,11 +650,12 @@ private:
     std::unordered_map<u64, Row> rows_;
     std::unordered_map<u64, Local> locals_;
     std::map<u64, Pend> pend_;
+    std::map<u64, u64> kept_;
     std::deque<Question> asks_;
     u32 ask_no_ = 0;
     u64 next_sweep_ = 0, action_at_ = 0;
     i32 cursor_ = 0;
-    bool dirty_ = false;
+    bool dirty_ = false, told_ = false;      // told: what happened while the line was down
 };
 
 } // namespace st2::campaign
