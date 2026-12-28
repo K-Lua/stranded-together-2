@@ -14,7 +14,10 @@
 #include "../json.hpp"
 #include "../transfer.hpp"
 #include "../world.hpp"
+#include "cargo_flight_rules.hpp"
 #include "cargo_rules.hpp"
+#include "players.hpp"
+#include "world_common.hpp"
 
 namespace st2 {
 namespace {
@@ -45,6 +48,11 @@ bind::Fn<u8*(void* unused, u32 name)> FindKind{"cargo", "FindBaggageListItem"};
 bind::Fn<u8*(u8* mgr, u8* kind)> PickModel{"cargo", "BaggageManager_PickEntityResource"};
 bind::Fn<u8*(void* unused, u8* bag)> PickVariation{"cargo", "BaggageManager_PickVariation"};
 bind::Fn<void(void* list, const void* params)> PushPending{"cargo", "PushPendingBaggage"};
+bind::Fn<void(u8* bag, void* info)> ApplyDamage{"cargo", "ApplyBaggageDamage"};
+bind::Fn<void(u8* mover, const float* v)> SetVelocity{"cargo", "PhysicsMover_SetVelocity"};
+bind::Fn<void(u8* body, const void* transform, const float* velocity, const float* spin)> SetBody{"cargo", "PhysicsBody_SetTransform"};
+bind::Fn<void(u8* entity, const void* transform)> SetEntity{"cargo", "EntitySetWorldTransform"};
+bind::Fn<void(u8* entity)> PropagateEntity{"cargo", "EntityPropagateTransform"};
 
 constexpr const char* kWhereNames[] = {"ground", "player", "carrier", "gone", "parked", "absent"};
 constexpr u8 kTrashSlot = 56, kParkSlot = 60;
@@ -67,6 +75,9 @@ struct Entry {
     bool fresh = false;      // host, after a load: what the game has now is the truth
     u32 seq = 0, ans_rev = 0;
     bool answered = false, accepted = false;
+    State was;               // guest: what the table had when he asked
+    bool unheard = false;    // guest: the line went down before the answer
+    bool by_hand = false;    // guest: changed beside him while nobody could be told
     u32 place_rev = 0;       // host: the revision of the last change of place, whose it was, and where to
     PlayerId place_by = kHost;
     double place_pos[3]{};
@@ -74,7 +85,12 @@ struct Entry {
     u64 next_ms = 0, created_ms = 0, gone_ms = 0, removed_ms = 0, touch_ms = 0, soft_ms = 0, limbo_ms = 0, sent_ms = 0, fight_ms = 0;
     u64 placed_ms = 0;       // host: when a guest last said where it lies
 };
-struct Stray { u32 name = 0, pass = 0; u64 mission = 0; double pos[3]{}; bool mine = false, limbo = false, npc = false; u8 slot = 0; u16 area = 0; };
+struct Stray { u32 name = 0, pass = 0; u64 mission = 0; double pos[3]{}; bool mine = false, limbo = false, npc = false; u8 slot = 0; u16 area = 0; State first; };   // first: where it was in this world at first
+// A piece on its way, moved by this game's physics: told to the others until it lies.
+struct Flight { ObjKey key = 0; Tale way; Rest rest; u64 began = 0, over_ms = 0; };
+// The same from somebody else's game: led along here.
+struct Led { ObjKey key = 0; PlayerId from = kHost; Way way; Glide glide; bool here = false, grounded = false; u64 heard_ms = 0, over_ms = 0; Behind behind; };
+struct TrailPoint { double ms = 0; u8 where = kAbsent; bool body = false; double pos[3]{}; float rot[9]{}; };
 struct CarrierRef { u8* at; u8 type; u64 id; double pos[3]; u16 area; };
 
 // ---- shared with hooks, which run on whatever thread the game likes
@@ -86,12 +102,14 @@ struct SavedPlace { Transform t; u16 area; };
 std::unordered_map<u64, SavedPlace> g_parked;      // local id -> where a save shall say it lies
 std::unordered_set<u64> g_copies;                  // host, local ids: guests' equipment lying about; no save shall hold it
 std::vector<u64> g_delivered;                      // local ids, from the hook to After
+std::unordered_set<u64> g_led;                     // local ids of pieces that somebody else's game moves
 
 u64 (*o_load)(u8*, void*);
 u64 (*o_build_saved)(u8*, u8*);
 u64 (*o_deliver)(u8*);
 u64 (*o_lost)(void*);
 void (*o_make_pending)(u8*, float);
+void (*o_damage)(u8*, void*);
 
 u64 OnLoad(u8* unset, void* stream) {     // the game calls it without its first argument
     const u64 r = o_load(unset, stream);
@@ -137,6 +155,11 @@ u64 OnDeliver(u8* ctx) {
     const u64* ids = At<u64*>(ctx, 0x28);
     if (n > 0 && n <= 1024 && ids) { std::lock_guard l(g_mutex); g_delivered.insert(g_delivered.end(), ids, ids + n); }
     return r;
+}
+// Whose game moves a piece says what the impact did to it: here it would break a second time.
+void OnDamage(u8* bag, void* info) {
+    { std::lock_guard l(g_mutex); if (!g_led.empty() && g_led.contains(At<u64>(bag, 0x18))) return; }
+    o_damage(bag, info);
 }
 u64 OnLostGenerator(void* gen) {
     if (g_quiet) { ++g_lost_skipped; return 0; }   // a guest gets the host's lost cargo, not his own
@@ -233,12 +256,16 @@ public:
 
     void Types() override {
         TypeInfo t;
-        t.fields = 2;
+        t.fields = 3;                              // state, kind, ammunition
         t.interval_ms = 100;
         session::Define(kCargo, "cargo", t);
         t.fields = 1;
         t.interval_ms = 250;
         session::Define(kCargoHead, "cargo head", t);
+        t.interval_ms = 33;
+        t.priority = 0.5f;                         // on a line that is full the players and the table come first
+        t.players_create = t.dies_with_owner = true;
+        session::Define(kCargoFlight, "cargo flight", t);
     }
     void Setup() override {
         // Without the load hook nothing here knows which ids are common, without the save hook a save loses cargo: no half feature.
@@ -250,6 +277,7 @@ public:
         if (!hook::Install(DeliverBaggage, &OnDeliver, &o_deliver)) Note("deliveries are not told apart from lost pieces");
         if (g_set.on("cargo.stop_lost_generator", true)) hook::Install(LostGeneratorUpdate, &OnLostGenerator, &o_lost);
         if (!hook::Install(MakePending, &OnMakePending, &o_make_pending)) Note("a mission's piece without a loaded model can end the game");
+        if (!hook::Install(ApplyDamage, &OnDamage, &o_damage)) Note("a friend's throw can damage a piece here once more");
         Random(reinterpret_cast<u8*>(&made_), sizeof made_);
         session::OnEvent(kEvCargo, false, [this](PlayerId from, Reader& r) { OnEvent(from, r); });
     }
@@ -257,6 +285,8 @@ public:
     void SessionStart() override {
         now_ = NowMs();
         pending_.clear();
+        Land();
+        lags_.clear();
         complete_ = false;
         ready_ms_ = 0;
         if (session::Host()) {
@@ -273,7 +303,7 @@ public:
             Entry& e = it->second;
             const bool was_asked = !e.listed && !e.removed_ms;
             if (was_asked && IsMade(it->first) && MadeBy(it->first) != session::Self()) { Unbind(e); it = table_.erase(it); continue; }
-            if (e.seq && !was_asked) { e.seq = 0; Want(it->first, e); }
+            if (e.seq && !was_asked) { e.seq = 0; e.unheard = true; }
             ++it;
         }
         ready_ = false;
@@ -282,7 +312,7 @@ public:
         for (auto& [net, e] : table_) if (e.seq) Propose(net, e, State(e.have), kOpNew);
     }
 
-    void Before(float) override {
+    void Before(float dt) override {
         now_ = NowMs();
         const bool guest = session::GuestRole();
         g_quiet = guest && transfer::InSession();
@@ -292,6 +322,7 @@ public:
         else for (const session::Update& u : session::Updates(kPresence)) if (u.removed || u.added) Drop(MadeBy(u.key));
         if (loads_ != g_loads) { loads_ = g_loads; Loaded(); }
         if (serial_ != g_world.serial) { serial_ = g_world.serial; WorldChanged(); }
+        for (const session::Update& u : session::Updates(kCargoFlight)) OnFlight(u);
         for (auto it = pending_.begin(); it != pending_.end();) {
             const u64 net = *it++;                                             // Settle erases it
             const auto e = table_.find(net);
@@ -301,7 +332,7 @@ public:
         }
         u8* m = Usable();
         if (!m || !Calm() || (guest && !ready_)) return;
-        carriers_.clear();
+        NewFrame();
         int left = 24;
         creates_ = 4;
         work_.assign(todo_.begin(), todo_.end());
@@ -317,11 +348,15 @@ public:
             --left;
         }
         rotate_ += 24;
+        LeadAll(m, dt);
     }
 
     void After(float) override {
         now_ = NowMs();
-        if (!session::Up()) return;
+        if (!session::Up()) {
+            if (u8* m = session::GuestRole() && ready_ ? Usable(true) : nullptr; m && !MenuOpen()) { NewFrame(); Walk(m); }
+            return;
+        }
         if (now_ >= sweep_ms_) { sweep_ms_ = now_ + 1000; Sweep(); }
         {
             std::lock_guard l(g_mutex);
@@ -330,12 +365,14 @@ public:
         }
         u8* m = Usable();
         if (!m || MenuOpen() || (session::Guest() && g_world.phase == Phase::cutscene)) { still_ = false; return; }
-        carriers_.clear();                         // the game may have dropped some since Before
+        Trail(m);
+        NewFrame();                                // the game may have dropped some carriers since Before
         if (g_world.entity) {
             still_ = Dist(g_world.pos, last_pos_) < 0.01;
             std::copy_n(g_world.pos, 3, last_pos_);
         }
         Walk(m);
+        Fly(m);
     }
 
     std::string Command(const std::vector<std::string>& a) override;
@@ -346,6 +383,7 @@ public:
             held_.clear();
             for (auto& [net, e] : table_) {
                 if (e.want.where != kPlayer) continue;
+                if (const auto f = leds_.find(net); f != leds_.end() && f->second.here) continue;   // it left his hand, the table is a moment behind
                 cargo::Held h;
                 h.net = net; h.local = e.local; h.name = e.kind.name; h.slot = e.want.slot; h.order = e.want.order; h.rev = e.want.rev; h.look = {e.kind.look[0], e.kind.look[1]};
                 const Transform t2 = ToTransform(e.want);
@@ -408,8 +446,8 @@ private:
         u8* m = *ManagerPtr;
         return m && At<void*>(m, 0x10) && At<u8>(m, 0x3664B) ? m : nullptr;
     }
-    u8* Usable() {
-        if (!Acting() || (session::Guest() && !loads_) || loads_ != g_loads || game::LoadBusy()) return nullptr;   // not with the names of the last world
+    u8* Usable(bool line_down = false) {
+        if (!(line_down ? g_world.in && transfer::InSession() : Acting()) || (session::Guest() && !loads_) || loads_ != g_loads || game::LoadBusy()) return nullptr;   // not with the names of the last world
         u8* m = Manager();
         if (!m || IsAreaChanging(m) || IsBaggageUpdatePaused()) return nullptr;
         if (At<i32>(m, 0x30) > 0x4000) { Note("more records than ids have room for"); return nullptr; }   // bit 55 marks made ids
@@ -454,6 +492,7 @@ private:
         limbo = false;
         s.area = At<u16>(b, 0x80);
         for (int i = 0; i < 3; ++i) s.cond[i] = At<float>(b, 0x84 + i * 4u);
+        if (const u8* ammo = At<u8*>(b, 0xD0)) std::copy_n(ammo, sizeof s.ammo, s.ammo);
         const Transform& t = At<Transform>(b, 0x40);
         u8* slot = At<u8*>(b, 0x98);
         u8* c = slot ? At<u8*>(slot, 8) : nullptr;
@@ -497,11 +536,21 @@ private:
         s.carrier = names_.NameOf(At<u64>(c, 0x18), s.ctype);
         if (!Global(s.ctype)) s.area = CarrierArea(c);
         CarrierPos(c, s.pos);
+        if (Wheels(s.ctype)) for (const auto& [p, v] : Driven()) if (v == At<u8*>(c, 0x58)) s.driver = p;
         return s;
     }
     // Slots a piece only passes through, and carriers that are a menu.
     static bool Transient(const State& s) { return s.where == kCarrier && (s.slot >= 56 || s.ctype == kGroundMenu || s.ctype == kBackup || s.ctype == 1); }
 
+    void NewFrame() { carriers_.clear(); driven_known_ = false; }
+    const std::vector<std::pair<PlayerId, u8*>>& Driven() {
+        if (!driven_known_) {
+            driven_known_ = true;
+            driven_.clear();
+            for (PlayerId p : session::Players()) if (u8* v = VehicleOf(p)) driven_.push_back({p, v});
+        }
+        return driven_;
+    }
     std::vector<CarrierRef>& Carriers(u8* m) {
         if (!carriers_.empty()) return carriers_;
         SRWLOCK* lock = &At<SRWLOCK>(m, 0x36748);
@@ -522,23 +571,25 @@ private:
         return nullptr;
     }
     // The same carrier in this game: by its name, else the nearest of its kind where it stood (what was built or driven here has other
-    // numbers). Found once beyond doubt, it stays the one, wherever it drives.
+    // numbers). While somebody drives it, it is what he drives. Found once beyond doubt, it stays the one, wherever it goes.
     u8* SlotFor(u8* m, const State& s) {
-        const u64 here = names_.HereOf(s.carrier, s.ctype);
-        u8* best = nullptr;
-        u64 best_id = 0;
-        double best_d = Wheels(s.ctype) ? 8 : 3, next_d = 1e9;
+        const u8* ride = nullptr;
+        for (const auto& [p, v] : Driven()) if (p == s.driver) ride = v;
+        std::vector<Seen> seen;
+        std::vector<u8*> slots;
         for (const CarrierRef& c : Carriers(m)) {
             if (c.type != s.ctype) continue;
             u8* slot = CarrierFindSlot(c.at, s.slot);
             if (!slot) continue;
-            if (Global(s.ctype) || (here && c.id == here)) return slot;
-            const double d = Apart(c.area, c.pos, s.area, s.pos);
-            if (d < best_d) { next_d = best ? best_d : next_d; best = slot; best_id = c.id; best_d = d; }
-            else next_d = std::min(next_d, d);
+            if (Global(s.ctype)) return slot;
+            seen.push_back({c.id, ride && At<u8*>(c.at, 0x58) == ride, Apart(c.area, c.pos, s.area, s.pos)});
+            slots.push_back(slot);
         }
-        if (best && s.carrier && best_d < 3 && next_d > best_d + 1.5) names_.Learn(s.carrier, best_id);
-        return best;
+        bool sure;
+        const int i = Which(seen, names_.HereOf(s.carrier, s.ctype), s, sure);
+        if (i < 0) return nullptr;
+        if (sure && s.carrier) names_.Learn(s.carrier, seen[i].id);
+        return slots[i];
     }
     // Where the piece is by now. What stands in a state is old when its carrier has moved on.
     void PlaceNow(u8* m, const State& s, double* out) {
@@ -559,18 +610,19 @@ private:
         if (session::Host() || (common_ms_ && now_ - common_ms_ > 5000)) return;
         for (const CarrierRef& c : Carriers(m)) { names_.Common(c.id); if (!common_ms_) common_ms_ = now_; }
     }
-    static void SetCondition(u8* b, const State& s, const float* max) {
+    static void SetCondition(u8* b, const State& s, const float* max, bool in_use = false) {   // in_use: he may have fired since
         SRWLOCK* lock = &At<SRWLOCK>(b, 0x128);
         AcquireSRWLockExclusive(lock);
         for (int i = 0; i < 3; ++i) {
             float& f = At<float>(b, 0x84 + i * 4u);
             if (std::abs(f - s.cond[i]) > max[i] * 0.002f + 1e-4f) f = s.cond[i];
         }
+        if (u8* ammo = At<u8*>(b, 0xD0); ammo && !in_use && s.armed()) std::copy_n(s.ammo, sizeof s.ammo, ammo);
         ReleaseSRWLockExclusive(lock);
     }
     bool ConditionDiffers(const Entry& e, const State& a, const State& b) const {
         for (int i = 0; i < 3; ++i) if (std::abs(a.cond[i] - b.cond[i]) > e.max[i] * 0.01f + 1e-3f) return true;
-        return false;
+        return std::memcmp(a.ammo, b.ammo, sizeof a.ammo) != 0;
     }
 
     // `cargo tell 1`: every change of place in the log.
@@ -580,6 +632,22 @@ private:
         Log("cargo: %s %llx (kind %x, local %llx) by %u: %s %u/%u/%llx/%u -> %s %u/%u/%llx/%u at %.1f %.1f %.1f, here %s", what, static_cast<unsigned long long>(net), e.kind.name,
             static_cast<unsigned long long>(e.local), by, kWhereNames[w.where], w.holder, w.ctype, static_cast<unsigned long long>(w.carrier), w.slot, kWhereNames[to.where], to.holder, to.ctype,
             static_cast<unsigned long long>(to.carrier), to.slot, to.pos[0], to.pos[1], to.pos[2], kWhereNames[e.have.where]);
+    }
+
+    // `cargo trail <id> [s]`: where the piece's body is in this game, frame by frame, to compare the games with.
+    void Trail(u8* m) {
+        if (now_ > trail_until_) return;
+        const auto it = table_.find(trail_net_);
+        u8* b = it != table_.end() && it->second.local ? Named(m, it->second.local, it->second.kind.name) : nullptr;
+        TrailPoint p;
+        p.ms = session::Ms();
+        if (b) {
+            bool limbo;
+            p.where = Look(m, b, limbo).where;
+            if (const u8* w = At<u8*>(b, 0xF8)) { p.body = true; std::copy_n(&At<double>(w - 0x20, 0xE8), 3, p.pos); std::copy_n(&At<float>(w - 0x20, 0x100), 9, p.rot); }
+            else std::copy_n(&At<double>(b, 0x40), 3, p.pos);
+        }
+        trail_.push_back(p);
     }
 
     // ---- names
@@ -663,6 +731,15 @@ private:
         At<u32>(p, 0x10) = e.kind.name;
         At<Transform>(p, 0x18) = ToTransform(s);
         At<i16>(p, 0x58) = static_cast<i16>(s.area);
+        if (s.where == kPlayer && s.holder != session::Self()) {   // never seen here: made where it is parked
+            u8* slot = ParkingSlot(m);
+            if (!slot) return Later(e, 1000);
+            const SavedPlace at = Beside(s, static_cast<int>(parked_ % 24));
+            At<Transform>(p, 0x18) = at.t;
+            At<i16>(p, 0x58) = static_cast<i16>(at.area);
+            At<u8*>(p, 0x60) = At<u8*>(slot, 8);
+            At<u8>(p, 0x68) = kParkSlot;
+        }
         u64 id = ~0ull;
         RequestCreateBaggage(m, &id, p);
         if (id == ~0ull || !id) { ++counters["create_refused"]; return Later(e, 2000); }
@@ -693,6 +770,12 @@ private:
             Mine(net, e, is);
             return true;
         }
+        if (const auto f = leds_.find(net); f != leds_.end()) {
+            f->second.grounded |= w.where == kGround;
+            if (w.where == kGround || (w.where == kPlayer && w.holder == f->second.from && !f->second.grounded)) return Launch(m, net, e, b, f->second);
+            if (!mine && f->second.here && !f->second.way.Over(Shown(f->second))) return Later(e, 30);   // first to the end of its way: into the truck, into his hands
+            Unlead(f->first);
+        }
         if (w.where == kGone) {
             if (!b) { e.have = w; return true; }
             // The mission's own code may still ask for what was just delivered.
@@ -701,7 +784,8 @@ private:
             e.have = w;
             return true;
         }
-        if (w.where == kPlayer && !mine) return !b || Park(m, e, b) || Later(e, 1000);
+        // The host needs a record of what a guest's game made, or no save holds it while he carries it.
+        if (w.where == kPlayer && !mine) return b ? Park(m, e, b) || Later(e, 1000) : session::Host() && !(w.flags & kGearCopy) ? CreateAt(m, net, e, w) : true;
         if (w.where == kCarrier) {
             u8* slot = SlotFor(m, w);
             if (!slot) {
@@ -747,7 +831,7 @@ private:
             if (is.where != kGround || Dist(is.pos, w.pos) > 0.15) { const Transform t = ToTransform(w); SetBaggageTransform(b, &t, 1, 0); ++counters["moved"]; }
             if (At<u16>(b, 0x80) != w.area) SetBaggageArea(b, static_cast<i16>(w.area));
         }
-        SetCondition(b, w, e.max);
+        SetCondition(b, w, e.max, mine && is.where == kPlayer);
         if (session::Host()) { std::lock_guard l(g_mutex); g_parked.erase(e.local); }
         e.have = Look(m, b, limbo);
         names_.Keep(w, e.have);
@@ -757,6 +841,242 @@ private:
             Mine(net, e, lies);
         }
         return true;
+    }
+
+    // ---- pieces on their way: the game that moves one tells the way, the others' own physics are led along it
+    static u8* BodyOf(u8* b) { u8* w = At<u8*>(b, 0xF8); return w ? w - 0x20 : nullptr; }
+    static u8* MoverOf(u8* b) {
+        u8* w = BodyOf(b);
+        u8* mover = w ? At<u8*>(w, 0xC0) : nullptr;
+        return mover && At<u8*>(At<u8*>(mover, 0), 0xC8) == SetVelocity.at ? mover : nullptr;
+    }
+    // Its neighbours in the mover's table: too much alike to be found by their code.
+    static void Read(u8* mover, float* velocity, float* spin) {
+        using Get = float* (*)(u8*, float*);
+        At<Get>(At<u8*>(mover, 0), 0xD0)(mover, velocity);
+        At<Get>(At<u8*>(mover, 0), 0xE0)(mover, spin);
+    }
+    static bool Stand(u8* b, double ms, Moment& m) {          // without its speeds: in a hand the piece has another mover
+        const u8* e = BodyOf(b);
+        if (!e) return false;
+        const Transform& t = At<Transform>(e, 0xE8);
+        m.ms = ms;
+        std::copy_n(t.pos, 3, m.pos);
+        std::copy_n(t.rot, 9, m.rot);
+        return true;
+    }
+    static bool Sense(u8* b, double ms, Moment& m) {
+        u8* mover = MoverOf(b);
+        if (!mover || !Stand(b, ms, m)) return false;
+        alignas(16) float v[4]{}, s[4]{};
+        Read(mover, v, s);
+        std::copy_n(v, 3, m.vel);
+        std::copy_n(s, 3, m.spin);
+        return true;
+    }
+    static bool Moving(u8* b) { Moment m; return Sense(b, 0, m) && std::hypot(m.vel[0], m.vel[1], m.vel[2]) > 0.15f; }
+    // How far behind its mover a piece is shown: at first as far as his body, or it would not leave the hand when the arm lets go.
+    double Shown(Led& f) {
+        const double ms = session::Ms(), news = lags_[f.from].ms();
+        for (const players::Drawn& d : players::Bodies()) if (d.id == f.from) return ms - f.behind.Step(ms, d.late, news);
+        return ms - f.behind.Step(ms, news, news);
+    }
+    void Begin(u64 net, u8* b, Tale way) {
+        const auto old = flights_.find(net);
+        if ((old != flights_.end() && !old->second.over_ms) || flights_.size() >= 40 || !BodyOf(b)) return;
+        if (old != flights_.end()) { session::Remove(old->second.key); flights_.erase(old); }
+        Unlead(net);
+        Flight& f = flights_[net];
+        f.key = MakeKey(kCargoFlight, MadeId(session::Self(), ++flown_));
+        f.way = std::move(way);
+        f.began = now_;
+        session::Create(f.key);
+        ++counters["flights_out"];
+    }
+    void Fly(u8* m) {
+        const double ms = session::Ms();
+        // What this player has, frame by frame: the last swing of the arm belongs to the throw, and the others have to know at once.
+        for (auto it = hands_.begin(); it != hands_.end();) {
+            const u64 net = it->first;
+            const auto t = table_.find(net);
+            u8* b = t != table_.end() && t->second.local ? Named(m, t->second.local, t->second.kind.name) : nullptr;
+            if (!b) { it = hands_.erase(it); continue; }
+            u8* slot = At<u8*>(b, 0x98);
+            Tale& way = it->second;
+            if (slot && MyCarrier(m, At<u8*>(slot, 8))) {
+                Moment at;
+                if ((way.empty() || ms - way.last().ms > 28) && Stand(b, ms, at)) {
+                    for (int i = 0; i < 3; ++i) { at.vel[i] = way.empty() ? 0 : static_cast<float>((at.pos[i] - way.last().pos[i]) * 1000 / (ms - way.last().ms)); at.spin[i] = 0; }
+                    way.Add(at);
+                }
+                ++it;
+                continue;
+            }
+            bool limbo;
+            const State now = Look(m, b, limbo);
+            const bool thrown = now.where == kGround && !limbo && t->second.applied;
+            if (thrown) Begin(net, b, std::move(way));
+            it = hands_.erase(it);
+            if (!thrown || !flights_.contains(net)) Diff(m, net, t->second, b, now, limbo);
+        }
+        std::vector<u64> landed;
+        const double pause = flights_.empty() ? 0 : Pause(flights_.size() + leds_.size(), std::max<std::size_t>(session::Players().size(), 2) - 1);
+        for (auto it = flights_.begin(); it != flights_.end();) {
+            Flight& f = it->second;
+            if (f.over_ms) {                       // the others still play its last moments
+                if (now_ - f.over_ms > 1500) { session::Remove(f.key); it = flights_.erase(it); } else ++it;
+                continue;
+            }
+            const auto t = table_.find(it->first);
+            u8* b = t != table_.end() && t->second.local ? Named(m, t->second.local, t->second.kind.name) : nullptr;
+            Moment at;
+            bool flies = b && !At<u8*>(b, 0x98);
+            if (flies && !Sense(b, ms, at) && (flies = Stand(b, ms, at)) && !f.way.empty())       // the first moments out of the hand: no mover of its own yet
+                for (int i = 0; i < 3; ++i) at.vel[i] = static_cast<float>((at.pos[i] - f.way.last().pos[i]) * 1000 / std::max(1.0, ms - f.way.last().ms));
+            const bool over = !flies || f.rest.Step(ms, at) || now_ - f.began > 90000;
+            const float speed = std::hypot(at.vel[0], at.vel[1], at.vel[2]);
+            const double every = now_ - f.began > 3000 && speed < 1.5f ? 100 : 28;     // a whole load that drifts down a river
+            if (!over && !f.way.empty() && ms - f.way.last().ms < every) { ++it; continue; }
+            if (flies) {
+                if (over) for (int i = 0; i < 3; ++i) at.vel[i] = at.spin[i] = 0;
+                f.way.Add(at);
+            }
+            if (!over && !f.way.Due(ms, pause)) { ++it; continue; }
+            const FlightWire w = f.way.Tell(it->first, b ? At<u16>(b, 0x80) : g_world.area, ms, over);
+            if (w.count) session::Set(f.key, 0, &w, w.size());
+            if (over) { f.over_ms = now_; landed.push_back(it->first); }
+            ++it;
+        }
+        for (const u64 net : landed) {
+            const auto t = table_.find(net);
+            u8* b = t != table_.end() && t->second.local ? Named(m, t->second.local, t->second.kind.name) : nullptr;
+            bool limbo;
+            if (b) { const State now = Look(m, b, limbo); Diff(m, net, t->second, b, now, limbo); }
+        }
+        // Caught or picked up here while it was still on its way: that is this player's doing, and nothing else moves it from now on.
+        for (auto it = leds_.begin(); it != leds_.end();) {
+            const u64 net = it->first;
+            const auto t = it->second.here ? table_.find(net) : table_.end();
+            ++it;
+            u8* b = t != table_.end() && t->second.local ? Named(m, t->second.local, t->second.kind.name) : nullptr;
+            if (!b || !At<u8*>(b, 0x98)) continue;
+            Unlead(net);
+            bool limbo;
+            const State now = Look(m, b, limbo);
+            Diff(m, net, t->second, b, now, limbo);
+        }
+    }
+    void OnFlight(const session::Update& u) {
+        if (MadeBy(u.key) == session::Self()) return;
+        if (u.removed) { for (auto& [net, f] : leds_) if (f.key == u.key) f.way.ended = true; return; }
+        FlightWire w;
+        if (u.data.empty() || !FromBytes(u.data[0], w)) return;
+        const double late = session::Ms() - w.ms;
+        if (w.ended && late > 1500) return;        // over before this player came
+        const auto old = leds_.find(w.net);
+        if (old != leds_.end() && old->second.key != u.key) Unlead(w.net);
+        if (const auto own = flights_.find(w.net); own != flights_.end()) {
+            if (!own->second.over_ms) return;      // this game moves it itself; the table decides whose word counts in the end
+            session::Remove(own->second.key);
+            flights_.erase(own);
+        }
+        Led& f = leds_[w.net];
+        const bool first = f.way.empty();
+        lags_[u.owner].Heard(late, first ? 66 : w.ms - f.way.last().ms);
+        f.key = u.key;
+        f.from = u.owner;
+        f.heard_ms = now_;
+        f.way.Add(w);
+        if (const auto t = table_.find(w.net); first && t != table_.end() && !t->second.seq) Want(w.net, t->second);
+    }
+    // Out of the place where it was parked and onto its way, at the hand of the one who threw it.
+    bool Launch(u8* m, u64 net, Entry& e, u8* b, Led& f) {
+        Moment at;
+        f.way.At(Shown(f), at);
+        State s = e.want;
+        s.where = kGround;
+        s.area = f.way.area;
+        std::copy_n(at.pos, 3, s.pos);
+        for (int i = 0; i < 9; ++i) s.rot[i] = Unit(at.rot[i]);
+        if (!b) return CreateAt(m, net, e, s);
+        if (!f.here) {
+            u8* slot = At<u8*>(b, 0x98);
+            if (slot) SlotRemoveBaggage(slot, b, 1, 0);
+            if (slot || Dist(&At<double>(b, 0x40), at.pos) > 1.5) { const Transform t = ToTransform(s); SetBaggageTransform(b, &t, 1, 0); }
+            if (At<u16>(b, 0x80) != s.area) SetBaggageArea(b, static_cast<i16>(s.area));
+            SetCondition(b, e.want, e.max);
+            f.here = true;
+            held_ms_ = 0;
+            std::lock_guard l(g_mutex);
+            g_led.insert(e.local);
+            if (session::Host()) g_parked.erase(e.local);
+            ++counters["flights_in"];
+        }
+        bool limbo;
+        e.have = Look(m, b, limbo);
+        return true;
+    }
+    // To its place on the way, in every frame and with its speeds. Speeds alone did not do: it hung on the thrower's double, whose hands it
+    // leaves, and the game takes the body's place over into the entity only some frames after it came out of the slot.
+    static void Put(u8* e, const Moment& to, float dt) {
+        Transform t;
+        std::copy_n(to.pos, 3, t.pos);
+        std::copy_n(to.rot, 9, t.rot);
+        SetEntity(e, &t);
+        PropagateEntity(e);
+        u8* parts = At<u8*>(e, 0xC8);
+        u8* part = parts ? At<u8*>(parts, 0x60) : nullptr;
+        for (i32 i = 0, n = parts ? At<i32>(parts, 0x58) : 0; part && i < n; ++i, part += 0x140) {
+            u8* body = At<u8>(part, 0x138) & 4 ? At<u8*>(part, 0xC0) : nullptr;
+            if (!body || (At<i32>(body, 0x8C) && At<u8>(body, 0x90) != 1)) continue;       // as the game's own mover chooses
+            constexpr float same[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            BodyBefore(to, At<u8>(part, 0x138) & 0x10 ? same : &At<float>(part, 0), dt, t.pos, t.rot);
+            alignas(16) float v[4]{}, s[4]{};
+            std::copy_n(to.vel, 3, v);
+            std::copy_n(to.spin, 3, s);
+            SetBody(body, &t, v, s);
+            return;
+        }
+    }
+    void LeadAll(u8* m, float dt) {
+        std::vector<u64> done;
+        for (auto& [net, f] : leds_) {
+            const auto t = table_.find(net);
+            u8* b = f.here && t != table_.end() && t->second.local ? Named(m, t->second.local, t->second.kind.name) : nullptr;
+            if (!b) { if (f.here || now_ - f.heard_ms > 5000) done.push_back(net); continue; }
+            if (At<u8*>(b, 0x98)) continue;
+            const double ms = Shown(f);
+            if (!f.over_ms && (f.way.Over(ms) || now_ - f.heard_ms > 3000)) f.over_ms = now_;
+            Moment to;
+            if (!f.way.At(ms, to)) f.glide.Alone();
+            else if (u8* e = BodyOf(b)) {
+                f.glide.Step(&At<double>(e, 0xE8), dt, to);
+                Put(e, to, dt);
+            }
+            if (f.over_ms && (f.glide.done() || now_ - f.over_ms > 1000 || t->second.want.where != kGround)) done.push_back(net);
+        }
+        for (const u64 net : done) {
+            const auto t = table_.find(net);
+            const bool here = leds_[net].here;
+            Unlead(net);
+            if (!here || t == table_.end()) continue;
+            t->second.placed_ms = now_ > 7000 ? now_ - 7000 : 0;    // the host's own physics have a say again in 3 s
+            if (!t->second.seq) Want(net, t->second);
+        }
+    }
+    void Unlead(u64 net) {
+        if (!leds_.erase(net)) return;
+        held_ms_ = 0;
+        std::lock_guard l(g_mutex);
+        if (const auto t = table_.find(net); t != table_.end()) g_led.erase(t->second.local);
+    }
+    void Land() {                                  // another world, another session
+        for (auto& [net, f] : flights_) session::Remove(f.key);
+        flights_.clear();
+        leds_.clear();
+        hands_.clear();
+        std::lock_guard l(g_mutex);
+        g_led.clear();
     }
 
     // ---- game to table
@@ -786,14 +1106,17 @@ private:
                 if (t == table_.end()) { net_of_.erase(known); continue; }
                 if (t->second.kind.name != NameOf(b)) { Unbind(t->second); continue; }   // the id was given to something else: next time
                 t->second.pass = pass_;
+                if (!session::Up()) { Watch(m, t->second, now); continue; }
+                if (now.where == kPlayer) hands_.try_emplace(t->first);
                 if (host || ready_) Diff(m, t->first, t->second, b, now, limbo);
                 continue;
             }
+            if (!session::Up()) continue;
             if (host && !limbo && now.where <= kCarrier) Add(id, b, now);
             else if (!host && ready_ && now.where == kPlayer && !limbo) { if (!not_wanted_.contains(id) || now_ - not_wanted_[id] > 1500) Ask(id, b, now, 0); }
             else {
                 Stray& s = strays_[id];
-                s = {NameOf(b), pass_, At<u64>(b, 0x28), {}, now.where == kPlayer, limbo || now.where == kParked, now.where == kCarrier && Npc(now.ctype), now.slot, now.area};
+                s = {NameOf(b), pass_, At<u64>(b, 0x28), {}, now.where == kPlayer, limbo || now.where == kParked, now.where == kCarrier && Npc(now.ctype), now.slot, now.area, s.name == NameOf(b) ? s.first : now};
                 std::copy_n(&At<double>(b, 0x40), 3, s.pos);
             }
         }
@@ -801,7 +1124,14 @@ private:
         if (cursor_ < n) return;
         cursor_ = 0;
         live_ = n;
-        PassDone(m);
+        if (session::Up()) PassDone(m);
+    }
+    // The line is down. What changes beside this player is his doing, and told when the line stands again (Diff). He may be far away by then.
+    void Watch(u8* m, Entry& e, const State& now) {
+        if (e.by_hand || !e.applied || !PlaceDiffers(e.have, now, 0.5)) return;
+        double at[3];
+        PlaceNow(m, now.where == kPlayer || e.have.where == kGround ? e.have : now, at);
+        e.by_hand = cargo::ByHand(e.have, now, Dist(at, g_world.pos) < 20);
     }
     static void Paint(Entry& e, u8* b) { const Guid look = ColourOf(b); e.kind.look[0] = look.a; e.kind.look[1] = look.b; }
     void Describe(Entry& e, u8* b) {
@@ -876,6 +1206,11 @@ private:
             return;
         }
         if (!e.applied || (e.seq && e.have.where == kPlayer && e.have.holder != session::Self())) return;   // on its way to somebody
+        if (now.where == kGround && leds_.contains(net)) return;
+        if (const auto f = flights_.find(net); f != flights_.end() && !f->second.over_ms && now.where == kGround) {
+            if (e.have.where == kGround) { e.touch_ms = now_; return; }    // told when it lies
+            if (now_ - f->second.began < 150) return;                      // its way goes first: at the others it leaves the hand with the arm, not with the table
+        }
         if (now.where == kParked && e.have.where != kParked) return;       // the game uses that slot too
         if (now.where != kPlayer && delivered_.contains(e.local)) { now.where = kGone; now.reason = kDelivered; }   // wherever the terminal puts it
         else if (limbo) {
@@ -884,12 +1219,14 @@ private:
         } else e.limbo_ms = 0;
         const bool cond = ConditionDiffers(e, e.have, now);
         if (!PlaceDiffers(e.have, now, 0.1)) {
-            if (now_ - e.soft_ms < 2000 || e.have.where == kParked) return;
-            const bool shifted = now.where == kPlayer ? now.order != e.have.order || (still_ && Dist(now.pos, e.have.pos) > 0.15)
-                                                      : now.where == kCarrier && now_ - e.soft_ms > 5000 && Apart(now.area, now.pos, e.have.area, e.have.pos) > (Npc(now.ctype) ? 100 : 3);   // porters walk all day
-            if (!cond && !shifted) return;
-            e.soft_ms = now_;
+            e.by_hand = false;
+            if (e.have.where == kParked) return;
             const bool told_here = now.where == kCarrier && names_.Mine(now.carrier, now.ctype);   // the others find his truck by its place
+            const bool turned = now.where == kCarrier && now.driver != e.have.driver && (session::Host() || told_here);
+            const bool shifted = turned || (now.where == kPlayer ? now.order != e.have.order || (still_ && Dist(now.pos, e.have.pos) > 0.15)
+                                                      : now.where == kCarrier && now_ - e.soft_ms > 5000 && Apart(now.area, now.pos, e.have.area, e.have.pos) > (Npc(now.ctype) ? 100 : 3));   // porters walk all day
+            if ((!cond && !shifted) || (!turned && now_ - e.soft_ms < 2000)) return;
+            e.soft_ms = now_;
             if (session::Host() || now.where == kPlayer || told_here || now_ - e.touch_ms < 10000) { if (!still_ && now.where == kPlayer) std::copy_n(e.have.pos, 3, now.pos); Mine(net, e, now); }
             else if (cond) SetCondition(b, e.want, e.max);
             return;
@@ -902,6 +1239,8 @@ private:
         if (session::Host()) {
             // It still rolls in the game of the guest who put it down, and he tells where: two games' physics would fight over it.
             if (now.where == kGround && e.have.where == kGround && now.area == e.have.area && now_ - e.placed_ms < 10000) return;
+            if (now.where == kGround && e.have.where == kGround && Moving(b)) Begin(net, b, {});       // pushed, or it slides
+            if (const auto f = flights_.find(net); f != flights_.end() && !f->second.over_ms && e.have.where == kGround) return;
             Commit(net, e, now, kHost, true);
             return;
         }
@@ -910,10 +1249,11 @@ private:
         PlaceNow(m, stood, at);
         const bool near_me = Apart(stood.area, at, g_world.area, g_world.pos) < 20;
         const bool enemy = NpcLoad(now) || (now.where == kGone && NpcLoad(e.have));
-        bool mine = now.where == kPlayer || e.have.where == kPlayer || now.reason == kDelivered;
+        bool mine = now.where == kPlayer || e.have.where == kPlayer || now.reason == kDelivered || e.by_hand;
         if (!mine && now.where == kGround && e.have.where == kGround) {
             if (now_ - e.touch_ms > 10000) { if (Dist(now.pos, e.want.pos) > 1 || now.area != e.want.area) Repair(net, e); return; }
-            if (now_ - e.sent_ms < 200) return;
+            if (Moving(b)) Begin(net, b, {});
+            if (const auto f = flights_.find(net); (f != flights_.end() && !f->second.over_ms) || now_ - e.sent_ms < 200) return;
             mine = true;
         }
         if (mine || (near_me && !enemy)) {
@@ -1010,7 +1350,21 @@ private:
             bool limbo;
             if (b && !Excluded(b)) { const State now = Look(m, b, limbo); Ask(id, b, now, kGearCopy); ++counters["gear_copies"]; }
         }
-        for (auto& [net, e] : table_) if (!e.seq) Want(net, e);
+        // What he did meanwhile is his, as long as the table has not moved the piece: then the next look finds the difference and tells it.
+        for (auto& [net, e] : table_) {
+            if (e.unheard && e.listed && e.local && cargo::StillStands(e.want, e.was)) { e.have = e.want; e.applied = e.by_hand = true; }
+            e.unheard = false;
+            const auto s = strays_.find(net);      // picked up before this game was ready to tell
+            u8* b = !e.local && e.listed && s != strays_.end() && s->second.mine ? Named(m, net, e.kind.name) : nullptr;
+            bool limbo;
+            if (b && cargo::JustTaken(e.want, s->second.first, Look(m, b, limbo))) {
+                Bind(net, e, net, b);
+                e.have = e.want;
+                e.applied = e.by_hand = true;
+                ++counters["taken_early"];
+            }
+            if (!e.seq && !(e.applied && Agrees(e))) Want(net, e);
+        }
         Note(Fmt("%zu pieces shared", table_.size()));
     }
 
@@ -1019,7 +1373,8 @@ private:
         const ObjKey k = MakeKey(kCargo, net);
         session::Create(k, kHost);
         session::Put(k, 1, e.kind);
-        session::Put(k, 0, e.want);
+        if (e.want.armed()) session::Set(k, 2, e.want.ammo, sizeof e.want.ammo);
+        session::Set(k, 0, &e.want, cargo::kPlainState);
     }
     void Commit(u64 net, Entry& e, State st, PlayerId by, bool local) {
         const bool first = !e.listed, place = first || PlaceDiffers(e.want, st, 0.1);
@@ -1112,6 +1467,7 @@ private:
 
     // ---- the guest's questions
     void Propose(u64 net, Entry& e, const State& now, u8 kind) {
+        const Kind had = e.kind;
         if (e.local) if (u8* m = Manager()) if (u8* b = Find(m, e.local); b && NameOf(b) == e.kind.name) { e.kind.mission = At<u64>(b, 0x28); e.kind.second = At<u64>(b, 0x30); Paint(e, b); }
         Say("ask", net, e, now, session::Self());
         Op op;
@@ -1121,12 +1477,15 @@ private:
         op.base = e.want.rev;
         op.st = now;
         op.kind = e.kind;
+        if (e.listed) e.kind = had;                // the table's until the host says so: a refusal brings no news that would put it right
         const u8* p = reinterpret_cast<const u8*>(&op);
         session::Send(kHost, kEvCargo, Bytes(p, p + sizeof op));
         e.seq = op.seq;
         e.answered = e.accepted = false;
         e.ans_rev = 0;
         e.sent_ms = now_;
+        e.was = e.want;
+        e.by_hand = false;
         e.have = now;
         pending_.insert(net);
         ++sent_;
@@ -1160,11 +1519,12 @@ private:
             return;
         }
         // A new object can come in two parts; the half that is here means nothing yet.
-        if (u.data.size() != 2 || u.data[0].size() != sizeof(State) || u.data[1].size() != sizeof(Kind)) return;
+        if (u.data.size() != 3 || u.data[0].size() != cargo::kPlainState || u.data[1].size() != sizeof(Kind)) return;
         Entry& e = table_[net];
         State st;
         Kind k;
-        std::memcpy(&st, u.data[0].data(), sizeof st);
+        std::memcpy(&st, u.data[0].data(), cargo::kPlainState);
+        if (u.data[2].size() == sizeof st.ammo) std::copy_n(u.data[2].data(), sizeof st.ammo, st.ammo);
         std::memcpy(&k, u.data[1].data(), sizeof k);
         if (e.kind.name && e.kind.name != k.name) Unbind(e);
         if (st.where == kGone && e.want.where != kGone) e.gone_ms = now_;
@@ -1172,7 +1532,7 @@ private:
         e.kind = k;
         e.listed = true;
         e.removed_ms = 0;
-        if (e.seq) return;                         // the answer is on its way
+        if (e.seq || !ready_) return;              // the answer is on its way, or BecomeReady looks at it
         if (e.applied && Agrees(e)) return;
         Want(net, e);
     }
@@ -1323,6 +1683,7 @@ private:
     }
     void Loaded() {
         const u64 serial = g_saved_serial;
+        Land();
         Log("cargo: load %u, ids below %llu are common", loads_, static_cast<unsigned long long>(serial));
         Clear();
         ResetNames();
@@ -1369,6 +1730,7 @@ private:
         if (e.want.where == kCarrier) j.Int("ctype", e.want.ctype).Int("slot", e.want.slot).Str("carrier", Hex(e.want.carrier));
         j.Int("area", e.want.area).Raw("pos", Fmt("[%.2f,%.2f,%.2f]", e.want.pos[0], e.want.pos[1], e.want.pos[2]));
         j.Raw("cond", Fmt("[%.1f,%.1f,%.1f]", e.want.cond[0], e.want.cond[1], e.want.cond[2])).Str("mission", Hex(e.kind.mission));
+        if (e.want.armed()) { std::string s; for (const u8 a : e.want.ammo) s += Fmt("%02x", a); j.Str("ammo", s); }
         j.Str("local", Hex(e.local)).Str("here", kWhereNames[e.have.where]).Bool("applied", e.applied).Bool("pending", e.seq != 0);
         return j.Object();
     }
@@ -1386,12 +1748,19 @@ private:
     std::unordered_map<u64, u64> counted_;         // host: a delivered piece's number in this world -> its mission key
     CarrierNames names_;
     std::unordered_set<u64> todo_, pending_;
+    std::unordered_map<u64, Tale> hands_;    // what this player has, with its last moments
+    std::unordered_map<u64, Flight> flights_;
+    std::unordered_map<u64, Led> leds_;
+    std::map<PlayerId, Lag> lags_;
+    u32 flown_ = 0;
     std::map<PlayerId, PresenceWire> last_at_;
     std::map<PlayerId, std::vector<cargo::Held>> held_;
     u64 held_ms_ = 0;
     std::vector<u64> work_;
     std::vector<u8*> slice_;
     std::vector<CarrierRef> carriers_;
+    std::vector<std::pair<PlayerId, u8*>> driven_;  // who drives what, in this frame
+    bool driven_known_ = false;
     Head told_;
     u64 now_ = 0, sweep_ms_ = 0, ready_ms_ = 0, common_ms_ = 0;
     u32 loads_ = 0, serial_ = 0, pass_ = 0, seq_ = 0, made_ = 0;
@@ -1400,6 +1769,8 @@ private:
     std::size_t rotate_ = 0;
     bool complete_ = false, ready_ = false, host_ready_ = false, fresh_pass_ = false, still_ = false, tell_ = false;
     double last_pos_[3]{};
+    std::vector<TrailPoint> trail_;
+    u64 trail_net_ = 0, trail_until_ = 0;
     i64 applied_ = 0, commits_ = 0, sent_ = 0, parked_ = 0, fights_ = 0;
 } g_cargo;
 
@@ -1432,12 +1803,7 @@ std::string Cargo::HashJson() {
         const State& w = e.want;
         if (w.where == kGone || !e.listed) continue;
         ++n;
-        struct { u64 net, carrier, mission; i64 pos[3]; u32 name, rev; u16 area; u8 where, holder, slot, ctype; } k{};
-        static_assert(sizeof k == 64);
-        k.net = net; k.carrier = w.carrier; k.mission = e.kind.mission; k.name = e.kind.name; k.rev = w.rev;
-        k.area = w.area; k.where = w.where; k.holder = w.holder; k.slot = w.slot; k.ctype = w.ctype;
-        for (int i = 0; i < 3; ++i) k.pos[i] = std::llround(w.pos[i] * 100);
-        table += Hash(&k, sizeof k);               // a sum: the order of the walk does not matter
+        table += RowHash(net, e.kind, w);          // a sum: the order of the walk does not matter
         if (!e.applied || e.seq) { ++open; if (waiting.size() < 12) waiting.push_back(net); continue; }
         if (!m) continue;
         u8* b = e.local ? Named(m, e.local, e.kind.name) : nullptr;
@@ -1482,7 +1848,7 @@ std::string Cargo::Limits_(u8* m) {
 }
 
 std::string Cargo::Command(const std::vector<std::string>& a) {
-    static const char* const help = "state | hash | tell <0|1> | near [m] | held [player] | order <mission id> | show <id> | local [m] | carriers [m] | limits | take <id> [slot] | drop <id> [m] | load <id> <carrier id> <slot> | give <id> <player> | "
+    static const char* const help = "state | hash | tell <0|1> | trail [<id> [s]] | near [m] | held [player] | order <mission id> | show <id> | local [m] | carriers [m] | limits | take <id> [slot] | drop <id> [m] | load <id> <carrier id> <slot> | give <id> <player> | "
                                     "damage <id> <0..1> | break <id> | delete <id> | deliver <id> | make <name> [slot] | place <name>";
     const std::string c = a.empty() ? "state" : a[0];
     now_ = NowMs();
@@ -1491,6 +1857,12 @@ std::string Cargo::Command(const std::vector<std::string>& a) {
     if (c == "state") return State_();
     if (c == "hash") return HashJson();
     if (c == "tell") { tell_ = num(1, 1) != 0; return Ok(); }
+    if (c == "trail") {
+        if (a.size() > 1) { trail_.clear(); trail_net_ = hex(1); trail_until_ = now_ + static_cast<u64>(std::clamp(num(2, 5), 0.0, 60.0) * 1000); return Ok(); }
+        return Ok("\"trail\":" + JsonList(trail_, [](const TrailPoint& p) {
+            return Fmt("[%.1f,\"%s\",%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f]", p.ms, kWhereNames[p.where], p.body, p.pos[0], p.pos[1], p.pos[2], p.rot[0], p.rot[1], p.rot[2]);
+        }));
+    }
     if (c == "held") {
         std::vector<const std::pair<const u64, Entry>*> v;
         for (auto& p : table_) if (p.second.want.where == kPlayer && (a.size() < 2 || p.second.want.holder == static_cast<PlayerId>(num(1, 0)))) v.push_back(&p);

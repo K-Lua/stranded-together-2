@@ -152,10 +152,15 @@ int Note(EXCEPTION_POINTERS* p, std::string& out) {
 bool Raw(void (*f)(const void*), const void* p, std::string& out) {
     __try { f(p); return true; } __except (Note(GetExceptionInformation(), out)) { return false; }
 }
+int Holds(const CRITICAL_SECTION* c) { return c && c->OwningThread == reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(GetCurrentThreadId())) ? c->RecursionCount : 0; }
 }  // namespace
+std::atomic<CRITICAL_SECTION* (*)()> g_held_by_the_game{nullptr};
 bool Guarded(const char* what, const std::function<void()>& f) {
     std::string fault;
+    const auto held = g_held_by_the_game.load();
+    const int before = held ? Holds(held()) : 0;
     if (Raw([](const void* p) { (*static_cast<const std::function<void()>*>(p))(); }, &f, fault)) return true;
+    if (CRITICAL_SECTION* c = held ? held() : nullptr) while (Holds(c) > before) LeaveCriticalSection(c);
     LogError("%s: fault %s", what, fault.c_str());
     return false;
 }

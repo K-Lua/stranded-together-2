@@ -1,7 +1,7 @@
 # Enemies and combat
 
 DS2.exe build 23923251, base 0x140000000. Tags: **[S]** seen live, in a host and a guest at one bandit camp; **[P]** proven by reading the code only, **[L]** likely, **[G]** guess.
-Seen live with bandits, one catcher (boss area), the BTs of the open world and ghost mechs. Addresses live in `tools/re/bindings/enemies.json`.
+Seen live with bandits, one catcher (boss area), the BTs of the open world, animals and ghost mechs (soldiers and a Deng). Addresses live in `tools/re/bindings/enemies.json`.
 
 ## 1. Short version
 
@@ -111,16 +111,28 @@ The faint gauge counts up again while the enemy lies there (0.4 to 2.4 a second,
   enemy to sleep, and the low component's next update (0x141bcc650 -> vt+0x260) resumes it, because no scene holds it. 24 enemies went to
   sleep and woke about 100 times a second, each time with new parts.
 - `IsAIActive` (vt+0x168) is false for the knocked out, the dead and those a scene holds: never switch those on.
-- Suspend stops decisions. A walk or ride already begun goes on [S]; the transform written every frame overrides it.
-- Without a low component (BTs, Higgs, MechOctopus, RedSamurai, animals) the message works only if the entity carries a DSAIIndividual **[L]**.
+- Suspend stops decisions. A walk or ride already begun goes on [S]: the mover is still on, see "Drive a mirror".
+- Without a low component the message works only if the entity carries a DSAIIndividual. A catcher and animals do [S]; Higgs, MechOctopus and RedSamurai by the code [L].
 
 ### Drive a mirror
-- `Entity_SetWorldTransform(entity, WorldTransform*, u8 relative, u8 flag)` 0x140132740 [P that it sets the transform and notifies; L on the flags; the game calls it with 1, 0]. Main thread. Written every frame
-  for a copy it is smooth: 0.0 to 0.3 m from the owner's for the calm, up to 2 m for the moving [S].
+- `Entity_SetWorldTransform(entity, WorldTransform*, u8 relative, u8 flag)` 0x140132740 [P that it sets the transform and notifies; L on the flags; the game calls it with 1, 0]. Main thread.
+- **The mover has a place of its own** [S, P]. Who goes on foot is moved by a `DSNpcGroundMover` (entity+0xC0, vtable 0x14337d010, base `DSNpcMoverBase`): both its steps (vt+0x230 0x141ca3320, vt+0x238 0x141ca3ab0)
+  ask vt+0x68, which is the byte **+0x68**, and do nothing while it is 0. On, it writes its own place over ours in every frame in which we do not write, and a copy whose owner's stands still
+  walks up to 3 m away and back between two frames. So the mod clears the byte for as long as it moves the copy, moves the collision body itself (`NpcMover_QueueCollision` 0x141cf8d00, else done from MsgPostSkinnedModelUpdate
+  only while the byte is set), and sets the byte again in the first frame it does not, followed by EntityPlace: the handler of MsgEntityTeleported (0x141cb62a0) takes the entity's place for the mover's.
+- Not through the mover's own switch, vt+0x70 (0x141ca8d30): off, it also takes the collision body away and switches the brain on (it calls AIIndividual_ClearOff), and it changes how often the model is updated.
+- Other movers (drones 0x1444623b0, bikes 0x144483040, those who ride) are left on; a copy that is put back three times gets EntityPlace every frame instead.
 - Who sits in a vehicle seems to be thrown out by this [L: the driven copies stood outside while the owner's sat]. Leave him and move the vehicle (`PhysicsBody_SetTransform`, docs/re/world.md): 0.06 to 0.2 m off at 8 m/s,
   0.3 s behind [S]. A copy that never got in is placed beside the owner's seat and goes along standing.
 - A driver waits until all of his crew sit. With the crew in the hands of two games he was still waiting after 25 s; in one hand they left [S]: passengers belong to who has the driver.
-- Pose/animation: not covered here. Use the same pose stream as the player body work.
+
+### Pose
+- An enemy's `SkinnedModel` (entity+0xC8) is animated by the same function as a player's body (0x14027D670, bodies-anim.md 6). The mod reads the joints there in the game that thinks for the enemy, and writes them there in the others,
+  after the copy's own animation and before the model matrices, so that gear, IK targets and the outline follow [S].
+- Humans (80 joints, layout 0x449C2F83: bandits, armed survivalists, ghost mechs [L]): the 24 joints that make a pose, 32 bit each, the hips' place and the two hand attachments: about 120 bytes. Any other skeleton: a mask of the
+  joints that differ from the rest pose, and those (a catcher has 133 joints, a kangaroo 48). enemies_pose.hpp.
+- **Weapons** are child entities on an `AttachToHelperMover`; the helper (mover+0xD0) says whether it is in the hand or on the back, and animation events change it. A copy plays no such events, so the owner sends the helper and the
+  local matrix (+0x60) and `Weapon_AttachTo` 0x141de4d20 hangs it there [S].
 
 ### Damage
 Order [P]: `World_QueueDamage(_, entity, DamageInfo*)` 0x1401792e0 (takes the world critical section, any thread) -> flushed once per frame by 0x140178ab0 -> `Entity_DoDamage(entity)` 0x1401336d0 -> MsgDamage -> `NpcOnMsgDamage(comp, MsgDamage*)` 0x1418b2370.
@@ -197,9 +209,14 @@ Order [P]: `World_QueueDamage(_, entity, DamageInfo*)` 0x1401792e0 (takes the wo
 
 Without this a bandit owned by player A ignores player B standing next to it. Options, in order of preference:
 
-1. **Ownership follows the fight** (first version). The enemy is owned by the player nearest to it or already fighting it. No AI hooks. Weak point: one camp fighting two players at once; with ownership per enemy that still works, each player fights the ones nearest to him.
+1. **Ownership follows the fight** (what the mod does). The enemy is owned by the player nearest to it or already fighting it, and goes to another who fights it as soon as he is clearly nearer. No AI hooks. One camp fighting two players at once works, each
+   player fights the ones nearest to him, and who stands in the way of a shot at somebody else is hit (shots.md).
 2. **Decoy stimulus** [L]. On the owner create a visual stimulus at the remote player's place with an owner id of a Hologram content (type 47), accepted by DSKnowledgeDecoyVisual (vt 0x143374f68). Enemies look and walk there; probably no shooting.
 3. **Second player id** [L]. Register the remote body with AssignContentId (0x140171b30, table type 0) so it has a type 0 id with a nonzero slot, write that id to its stimulus, and detour GetContentInfo 0x141cbbae0 to return a per-player shadow info for it. The knowledge entry keeps the id (+0xb8) and place (+0x28), so chase and aim follow. Risk: 510 direct callers, and every site that hard-codes id 0 still means the local player.
+
+4. **As a companion of the player** [P, not built]. `DSKnowledgePlayerBuddyVisualDefinition` (vt 0x143378430, accept 0x141c0b750) takes stimuli of the types 0x23 (drone) and 0x24 (dog) that belong to the player, and 0x2C (capsule catcher) always: the
+   game's own enemies do attack such helpers. A body would need a ContentID of that type, a content info record, a stimulus that follows it, and its damage sent to the player it stands for. This is the way with the least that is player 0 in it; it was
+   left out because every reader of the info record would have to be checked first.
 
 DS1 lessons that still hold: a stimulus must be removed before its body is freed; a stimulus alone was ignored until its record carried the player's id; code that turns or fires resolved "player 0" separately.
 
@@ -252,6 +269,10 @@ World: the test save, area 200, players start at (-495, 135, 278).
 - **Ghost mech camps**: a camp's locator names a BooleanFact "suspend", which is 1 in the test save: the mechs are there and sleep whatever one does. Set to 0 on the host with
   `campaign fact global <guid> bool 0` they are up in both games within 2 s, and 1 sends them to sleep. LIVE. (-1086, 1319, 138) de2b6c75372c4c869f975402260b01dd,
   (451, 825, 158) f84a3111c4e34573b0674f3808c927b3, (-690, 984, 137) 3851a11a1055449fbc15740607c1eedd, (-867, 2163, 166) 5b515a35c95949eb812b409bc6c75e61.
+  A camp with one Deng (big, 40000 life) and four soldiers: (1546, 1102, 148) c8abd344a2d449d28d3cd5d47cc4c96b, good to start from (1330, 1130, 150). LIVE.
+  From the game's files, never seen awake: bikes at (1370, 1171, 158) 9901b9d08f8f4b468910821b41d916cd (set to 0, no bike was up within 250 m after 6 s) and (3282, 1211, 167) d09ed990330248faa307eefab32d7e6b; dogs at (1152, -3392, 108)
+  44c6f57043e44e26b5503be244f065ce and (1651, -2581, 160) 66e230eaf48c487a8e8601930a10e20d. On the way there from the bikes in steps of 40 m both players died; why was not looked for.
+- **Drones** are made by missions only: they have no place in the open world [P]. No camp has a place for reinforcements either (`RespawnPoints` is empty in all, and there is no DSEnemyRespawnLocator) [P]; an alarm brought nobody without a name [S].
 - **BTs of the open world**: around station 12311 (126, 1112, 246) in the rain 31 are up, the same ones in both games. Each game moves them after its own player, and they stood 1 to 25 m apart.
   The mod therefore draws a BT where its owner has it (median 0 to 0.23 m apart); its brain goes on in every game. The list of the killed ones in the gazer manager has entries of 0x14 bytes: GUID, then a float time.
 - **Boss areas** (catcher territories, listed by 'enemies territories' within a few hundred metres only): 8071ed107de76 at (-776, 1035, 128), good to start from (-690, 960, 143);
@@ -263,8 +284,7 @@ World: the test save, area 200, players start at (-495, 135, 278).
 
 ## 10. Open questions as live probes
 
-1. **Hit coverage.** Log type byte, class and amount in NpcOnMsgDamage for catcher and animal (bandits, ghost mechs and gazers die of either player's hits).
-2. **BT freeze.** Post MsgDSAISuspend to a gazer and a catcher. Handler 0x1418ca240 runs and it stops: same lever as bandits.
+2. **BT freeze.** Post MsgDSAISuspend to a gazer (a catcher has a DSAIIndividual, seen live).
 3. **Remote target.** On the owner create a decoy stimulus 10 m beside a calm bandit; log DSAIIndividual_OnGetAimTarget. Target id = our id: option 2 or 3 is feasible. Never: stay with option 1.
 4. **Second player id.** AssignContentId type 0 for a dummy body, stimulus with that id, count calls of GetContentInfo with nonzero slot and their threads. Decides whether option 3 is affordable.
 5. **Seats.** Find what puts an NPC into a seat, so that a copy can sit down by itself.

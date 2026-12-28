@@ -148,6 +148,50 @@ inline std::string Title(const std::string& name, unsigned group, unsigned numbe
     return name + " - " + static_cast<char>('A' + group) + (number ? std::to_string(number) : "");
 }
 
+// ---- the scanner
+constexpr u16 kMarkerIcon = 0x110;
+constexpr u8 kOwnMarker = 3;                    // the kind of a marker the player set himself
+// What the compass and its plate are shown as a marker, copied from one of the game's. Nothing ever counts its users down to zero.
+inline void StandIn(u8* m, const u8* real, u64 id, const float* pos) {
+    std::memcpy(m, real, kMarkerSize);
+    const auto put = [&](std::size_t at, const auto& v) { std::memcpy(m + at, &v, sizeof v); };
+    u32 uses;
+    std::memcpy(&uses, m + 0x08, sizeof uses);
+    put(0x08, (uses & ~0x3FFFFFu) | 0x100000u);
+    const float at[4] = {pos[0], pos[1], pos[2], pos[2]}, none[4]{};
+    const unsigned picture = PictureOf(id);
+    put(0x10, at);
+    put(0x20, id);
+    m[0x28] = kOwnMarker;
+    put(0x2A, kNowhere);                        // the present area
+    put(0x2C, u32{kOnMap | kInHud});
+    m[0x30] |= 1;
+    m[0x41] = m[0x42] = 0;
+    put(0x50, none);
+    m[0x60] = static_cast<u8>(picture / 11);
+    m[0x61] = 1;                                // as in Answer
+    m[0x62] = static_cast<u8>(picture % 11);
+}
+// The icon in the middle of the screen is the one the scanner removes, edits or continues a route from. When that is a friend's, the player's own one next
+// to it is meant, or nothing. The game's 256 icons of the HUD, and its own measure for "in the middle".
+constexpr std::size_t kSlots = 256, kSlotSize = 0x230;
+constexpr float kMiddle = 2025;                 // pixels, squared
+inline const u8* OwnInMiddle(const u8* slots) {
+    const u8* best = nullptr;
+    float least = kMiddle;
+    for (const u8* s = slots; s < slots + kSlots * kSlotSize; s += kSlotSize) {
+        u64 id;
+        u16 icon;
+        float off[3];
+        std::memcpy(&id, s, sizeof id);
+        std::memcpy(&icon, s + 8, sizeof icon);
+        std::memcpy(off, s + 0x30, sizeof off);
+        const float away = off[0] * off[0] + off[1] * off[1] + off[2] * off[2];
+        if (icon == kMarkerIcon && id && !IsPin(id) && s[0x28] && s[0x29] && away < least) { best = s; least = away; }
+    }
+    return best;
+}
+
 // ---- where a player is, or was last
 struct Spot {
     double pos[3]{};

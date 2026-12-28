@@ -5,8 +5,9 @@
 //   st2_phantoms <st2.ini of a guest of the run> <how many>
 // Commands on stdin, one JSON line each back, <n> is the phantom, ids in hex:
 //   status | stand <0|1> (all stay where they are: their bodies are solid) | leave <n> | crash <n> | join <n> | take <n> <piece> | drop <n> <piece>
-//   start <n> <order> | cancel <n> <order> | pay <n> <building> <its category> <crystals> | seat <n> <vehicle> (drives in a circle) | left <n> <vehicle>
-//   watch <n> <status> (of the scene that is on now: 10 waits, 20 watches, 21 watches and wants to skip, 30 is through, 40 cannot see it)
+//   start <n> <order> | cancel <n> <order> | pay <n> <building> <its category> <crystals> | seat <n> <vehicle> (drives in a circle) | left <n> <vehicle> | beside <n> <vehicle> | unbeside <n> <vehicle> | model <n> <character>
+//   fire <n> <0|1> (from now on he fires what his double fires, from where he himself stands)
+//   watch <n> <status> (of the scene that is on now: 10 waits, 20 watches, 21 watches and wants to skip, 22 watches and its game stands still, 30 is through, 40 cannot see it)
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +19,7 @@
 #include <random>
 #include <thread>
 
+#include "mod/features/cargo_flight_rules.hpp"
 #include "mod/features/cargo_rules.hpp"
 #include "mod/features/map_rules.hpp"
 #include "mod/types.hpp"
@@ -31,16 +33,16 @@ static u64 NowMs() { return static_cast<u64>(std::chrono::duration_cast<std::chr
 
 // As the features define them: how many fields, and whether players make such objects. The host refuses to work with a guest who differs.
 struct Shape { u8 type; unsigned fields; bool made; };
-constexpr Shape kShapes[] = {{kPresence, 1, true}, {kBody, 1, true}, {kLook, 1, true}, {kGear, 64, true}, {kSession, 1, false}, {kPins, 5, true},
-    {kCargo, 2, false}, {cargo::kCargoHead, 1, false}, {kMission, 2, false}, {kFact, 2, false}, {kQpid, 1, false}, {kHousehold, 1, false}, {kScene, 1, true},
-    {kEnemy, 4, false}, {kCamp, 1, false}, {kBoss, 1, false}, {33, 8, true}, {kStructure, 3, false}, {kVehicle, 3, false}, {kWeather, 5, true}, {kRoad, 1, false}};
+constexpr Shape kShapes[] = {{kPresence, 1, true}, {kBody, 1, true}, {kLook, kLookFields, true}, {kGear, 64, true}, {kSession, 1, false}, {kPins, 5, true},
+    {kCargo, 3, false}, {cargo::kCargoHead, 1, false}, {cargo::kCargoFlight, 1, true}, {kMission, 2, false}, {kFact, 2, false}, {kQpid, 1, false}, {kHousehold, 1, false}, {kCorpus, 1, false}, {kScene, 1, true},
+    {kEnemy, 4, false}, {kCamp, 1, false}, {kBoss, 1, false}, {33, 8, true}, {kStructure, 3, false}, {kVehicle, 3, false}, {kRider, 1, false}, {kWeather, 5, true}, {kRoad, 1, false}};
 
 // Questions to the host, laid out as in campaign.hpp and campaign_missions.hpp, world_structures.cpp and world_vehicles.cpp.
 #pragma pack(push, 1)
 struct MissionAsk { u8 kind = 0; u64 world = 0; u32 no = 0; u64 id = 0; u8 op = 0, by = kNobody; u32 arg = 0; i32 arg2 = -1; u8 section[16]{}; };
 struct PayAsk { u64 world = 0; u32 run = 0, seq = 0; u8 what = 2; u32 id = 0; u8 category = 0; i32 amount[6]{}; };
 struct SeatAsk { u8 what = 0; u64 key = 0; };
-struct PoseWire { double ms = 0, pos[3]{}; float vel[3]{}; i16 r0[3]{}, r1[3]{}; u16 area = 0; u8 driver = kNobody, moving = 0; };
+struct PoseWire { double ms = 0, pos[3]{}; float vel[3]{}; i16 r0[3]{}, r1[3]{}; u16 area = 0; u8 driver = kNobody, moving = 0, controls[6]{}; };
 #pragma pack(pop)
 
 constexpr u8 kDoubled[] = {kPresence, kBody, kLook, kGear};
@@ -71,13 +73,16 @@ public:
         if (!node_) return;
         node_->Tick(now);
         node_->replica().TakeChanges();
+        if (const std::string game = node_->host_game(); !game.empty() && game != config_.game) { config_.game = game; return Join(); }   // he has none: he says what the host's is
         for (const Event& e : node_->TakeEvents()) {
+            if (fires_ && e.from == double_ && (e.id == kEvShot || e.id == kEvGlow || e.id == kEvShells)) Fire(e);
             cargo::Answer a;
             if (e.id != kEvCargo || e.data.size() != sizeof a) continue;
             std::memcpy(&a, e.data.data(), sizeof a);
             refused_ += !a.ok;
         }
-        if (node_->state() == Node::State::up && now >= next_) { next_ = now + 33; Double(); Drive(); Mark(now); }
+        if (node_->state() == Node::State::up && now >= next_) { next_ = now + 33; Double(); Drive(); Mark(now); Fly(); }
+        if (watch_ && node_->state() == Node::State::up && now >= next_beat_) { next_beat_ = now + 2000; ++beat_; Watch(watch_, wish_); }
     }
     bool Order(u64 id, u8 op) {
         MissionAsk a;
@@ -97,10 +102,12 @@ public:
         a.amount[1] = crystals;
         return Tell(kEvStructure, a);
     }
-    bool Watch(u8 status, u8 skip) {      // laid out as WatchWire and SceneWire in campaign_scenes.hpp: the scene's number comes first in both
+    bool Watch(u8 status, u8 skip, bool still = false) {      // laid out as WatchWire and SceneWire in campaign_scenes.hpp: the scene's number comes first in both
         const Object* o = node_ ? node_->replica().Find(MakeKey(kScene, 0)) : nullptr;
         if (!o || o->at(0).size() < 4) return false;
-        u8 w[6] = {0, 0, 0, 0, status, skip};
+        watch_ = still ? u8{0} : status;
+        wish_ = skip;
+        u8 w[7] = {0, 0, 0, 0, status, skip, beat_};
         std::memcpy(w, o->at(0).data(), 4);
         const ObjKey mine = MakeKey(kScene, MadeId(node_->self(), 0));
         return node_->replica().Create(mine) && node_->replica().Set(mine, 0, w, sizeof w);
@@ -110,11 +117,12 @@ public:
         start_ = {};
         return Tell(kEvVehicle, SeatAsk{static_cast<u8>(on ? 2 : 3), key});
     }
-    bool Cargo(u64 id, bool take) {
+    bool Beside(u64 key, bool on) { return Tell(kEvVehicle, SeatAsk{static_cast<u8>(on ? 6 : 7), key}); }
+    bool Cargo(u64 id, bool take, const double* where = nullptr) {
         const Object* o = node_ ? node_->replica().Find(MakeKey(kCargo, id)) : nullptr;
         cargo::Op op;
-        if (!o || o->at(0).size() != sizeof op.st || o->at(1).size() != sizeof op.kind) return false;
-        std::memcpy(&op.st, o->at(0).data(), sizeof op.st);
+        if (!o || o->at(0).size() != cargo::kPlainState || o->at(1).size() != sizeof op.kind) return false;
+        std::memcpy(&op.st, o->at(0).data(), cargo::kPlainState);
         std::memcpy(&op.kind, o->at(1).data(), sizeof op.kind);
         op.op = cargo::kOpSet;
         op.seq = ++asked_;
@@ -126,10 +134,29 @@ public:
         op.st.ctype = 0;
         op.st.carrier = 0;
         op.st.order = 0;
-        for (int i = 0; i < 3; ++i) op.st.pos[i] = take ? 0 : at_.pos[i] + (i == 2 ? 0.3 : 0);
+        for (int i = 0; i < 3; ++i) op.st.pos[i] = take ? 0 : where ? where[i] : at_.pos[i] + (i == 2 ? 0.3 : 0);
         if (!take) { op.st.area = at_.area; std::fill_n(op.st.rot, 9, i16{0}); }
         return Tell(kEvCargo, op);
     }
+    // What he holds flies off as a real player's throw does, over ground as flat as where he stands.
+    bool Throw(u64 id) {
+        const Object* o = node_ ? node_->replica().Find(MakeKey(kCargo, id)) : nullptr;
+        if (!o || o->at(0).size() != cargo::kPlainState || flies_) return false;
+        cargo::State s;
+        std::memcpy(&s, o->at(0).data(), cargo::kPlainState);
+        if (s.where != cargo::kPlayer || s.holder != node_->self()) return false;
+        flies_ = id;
+        way_ = {};
+        rest_ = {};
+        fly_ = {};
+        fly_.ms = node_->SessionMs(NowMs());
+        for (int i = 0; i < 3; ++i) fly_.pos[i] = at_.pos[i] + (i == 2 ? 1.2 : 0);
+        fly_.vel[0] = 6 * std::cos(0.9f * static_cast<float>(n_));
+        fly_.vel[1] = 6 * std::sin(0.9f * static_cast<float>(n_));
+        fly_.vel[2] = 3;
+        return node_->replica().Create(MakeKey(cargo::kCargoFlight, MadeId(node_->self(), ++thrown_no_))) != nullptr;
+    }
+    void Fires(bool on) { fires_ = on; }
     void Status() const {
         std::printf("{\"n\":%d", n_);
         if (node_) {
@@ -157,12 +184,45 @@ private:
         const u8* p = reinterpret_cast<const u8*>(&v);
         return node_ && node_->Send(kHost, event, Bytes(p, p + sizeof v));
     }
+    // Everything a weapon does begins with the time and with whose it is (0: the player's who sends it); a shot goes on with the shooter's place.
+    void Fire(const Event& e) {
+        Bytes data = e.data;
+        u64 enemy = 0;
+        if (data.size() < (e.id == kEvShot ? 40u : 16u)) return;
+        std::memcpy(&enemy, &data[8], sizeof enemy);
+        if (enemy) return;
+        const double ms = node_->SessionMs(NowMs());
+        std::memcpy(data.data(), &ms, sizeof ms);
+        if (e.id == kEvShot) std::memcpy(&data[16], at_.pos, sizeof at_.pos);
+        for (const PlayerId p : node_->Players()) if (p != node_->self()) node_->Send(p, e.id, data);
+    }
     u64 World() const {
         u64 w = 0;
         if (const Object* o = node_ ? node_->replica().Find(MakeKey(kSession, 0)) : nullptr; o && o->at(0).size() == sizeof w) std::memcpy(&w, o->at(0).data(), sizeof w);
         return w;
     }
-    // Once the host has given him the seat: round and round, from where it stood.
+    void Fly() {
+        if (!flies_) return;
+        const ObjKey key = MakeKey(cargo::kCargoFlight, MadeId(node_->self(), thrown_no_));
+        if (over_) { if (NowMs() > over_ + 1500) { node_->replica().Remove(key); flies_ = over_ = 0; } return; }
+        for (const double now = node_->SessionMs(NowMs()); fly_.ms < now; fly_.ms += 1) {
+            fly_.vel[2] -= 0.00981f;
+            for (int i = 0; i < 3; ++i) fly_.pos[i] += fly_.vel[i] / 1000;
+            if (const double ground = at_.pos[2] + 0.15; fly_.pos[2] < ground) {
+                fly_.pos[2] = ground;
+                fly_.vel[2] = fly_.vel[2] < -0.5f ? fly_.vel[2] * -0.3f : 0;
+                for (int i = 0; i < 2; ++i) fly_.vel[i] *= 0.99f;
+            }
+        }
+        if (!way_.empty() && fly_.ms - way_.last().ms < 28) return;
+        way_.Add(fly_);
+        const bool over = rest_.Step(fly_.ms, fly_);
+        if (!over && !way_.Due(fly_.ms, cargo::Pause(1, node_->Players().size() - 1))) return;
+        const cargo::FlightWire w = way_.Tell(flies_, at_.area, fly_.ms, over);
+        node_->replica().Set(key, 0, &w, w.size());
+        if (over) { over_ = NowMs(); Cargo(flies_, false, fly_.pos); }
+    }
+    // Once the host has given him the seat: round and round, from where it stood. While all are to stand he waits at the wheel.
     void Drive() {
         const ObjKey key = MakeKey(kVehicle, ride_);
         const Object* o = ride_ ? node_->replica().Find(key) : nullptr;
@@ -170,13 +230,18 @@ private:
         PoseWire p;
         std::memcpy(&p, o->at(1).data(), sizeof p);
         const double now = node_->SessionMs(NowMs());
-        if (!start_.ms) { start_ = p; start_.ms = now; }
-        const double r = 4, speed = 5, a = (now - start_.ms) / 1000 * speed / r;
+        if (!start_.ms) { start_ = p; start_.ms = now; round_ = 0; }
+        const double r = 8, speed = g_stand ? 0 : 5, a = round_ += (now - std::exchange(start_.ms, now)) / 1000 * speed / r;
         p.ms = now;
         p.pos[0] = start_.pos[0] + r * std::sin(a);
         p.pos[1] = start_.pos[1] + r * (1 - std::cos(a));
         p.vel[0] = static_cast<float>(speed * std::cos(a));
         p.vel[1] = static_cast<float>(speed * std::sin(a));
+        if (a > 0) {                               // its nose where it goes
+            const i16 c = static_cast<i16>(32767 * std::cos(a)), s = static_cast<i16>(32767 * std::sin(a));
+            p.r0[0] = s; p.r0[1] = static_cast<i16>(-c); p.r0[2] = 0;
+            p.r1[0] = c; p.r1[1] = s; p.r1[2] = 0;
+        }
         p.driver = node_->self();
         p.moving = 1;
         node_->replica().Set(key, 1, &p, sizeof p);
@@ -195,6 +260,10 @@ private:
         for (u8 i = 0; i < map::kLastNumber; ++i) route.points.push_back(point(i, -100 - 50 * i, 40 * n_ + (i % 2 ? 20 : 0)));
         for (unsigned g = 0; g < 2; ++g) { const Bytes b = map::Pack(g ? route : single); node_->replica().Set(mine, g, b.data(), b.size()); }
     }
+public:
+    // Picks another character, while all stay where they are.
+    void Model(const std::string& name) { node_->replica().Set(MakeKey(kLook, MadeId(node_->self(), 0)), 0, Bytes(name.begin(), name.end())); }
+private:
     // The double of the first real player: what that one is, some steps beside him.
     void Double() {
         if (g_stand) return;
@@ -207,7 +276,7 @@ private:
             std::memcpy(&w, o.at(0).data(), sizeof w);
             if (w.flags & 1) { who = p; at_ = w; }
         });
-        if (who == kNobody) return;
+        if ((double_ = who) == kNobody) return;
         const double a = 0.9 * n_, dx = 2.5 * std::cos(a), dy = 2.5 * std::sin(a);
         at_.pos[0] += dx;
         at_.pos[1] += dy;
@@ -238,11 +307,19 @@ private:
     std::unique_ptr<UdpTransport> udp_;
     std::unique_ptr<Node> node_;
     PresenceWire at_;
-    u64 next_ = 0, next_mark_ = 0;
+    u64 next_ = 0, next_mark_ = 0, next_beat_ = 0;
+    u8 watch_ = 0, wish_ = 0, beat_ = 0;      // the scene he is in, and that his game goes on
+    PlayerId double_ = kNobody;
+    bool fires_ = false;
     u32 asked_ = 0, refused_ = 0, paid_ = 0;
     u32 run_ = static_cast<u32>(NowMs()) * 31 + static_cast<u32>(n_);
-    u64 ride_ = 0;
+    u64 ride_ = 0, flies_ = 0, over_ = 0;
+    u32 thrown_no_ = 0;
+    cargo::Moment fly_;
+    cargo::Rest rest_;
+    cargo::Tale way_;
     PoseWire start_;
+    double round_ = 0;                             // how far round he is
 };
 
 int main(int argc, char** argv) {
@@ -290,10 +367,14 @@ int main(int argc, char** argv) {
                 if (what == "leave" || what == "crash") p.Leave(what == "leave");
                 else if (what == "join") p.Join();
                 else if (what == "take" || what == "drop") ok = p.Cargo(key, what == "take");
+                else if (what == "throw") ok = p.Throw(key);
+                else if (what == "fire") p.Fires(key != 0);
                 else if (what == "start" || what == "cancel") ok = p.Order(key, what == "start" ? 1 : 3);
                 else if (what == "pay") ok = p.Pay(static_cast<u32>(key), static_cast<u8>(category), crystals);
-                else if (what == "watch") ok = p.Watch(static_cast<u8>(key >> 4), key & 1);
+                else if (what == "watch") ok = p.Watch(static_cast<u8>(key >> 4), key & 1, key & 2);
                 else if (what == "seat" || what == "left") ok = p.Seat(key, what == "seat");
+                else if (what == "beside" || what == "unbeside") ok = p.Beside(key, what == "beside");
+                else if (what == "model") p.Model(id);
                 else ok = false;
             }
             std::printf("{\"ok\":%s}\n", ok ? "true" : "false");

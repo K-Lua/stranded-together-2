@@ -10,14 +10,15 @@ Cargo, lockers and storages are in `cargo.md`; facts are in `missions.md`.
 |---|---|---|---|---|
 | Structure exists | host | u32 instance id + category + position (0.5 m) | `RequestCreate` 0x141263280, `RequestRemove` vt+0x20 | build a descriptor, `RequestCreate`; `RequestRemove` |
 | Structure level, materials, durability | host | the same | read object fields at 2 Hz | materials + flag +0x3cb; `SetDurability` |
-| Roads, monorail, mines | host | rebuilder's instance id, road hash | the same census | the same; `Road_SetCompleted` |
+| Mines, auto-pavers, rebuilders | host | the structure's instance id | the same census | the same |
+| Road section, rail | host: finished, condition | area + road hash; rebuilder's id | read all every 2 s | write the section; `Monorail_AddCondition` |
 | Stage vehicle | host spawns, driver simulates | locator GUID (entity +0x720) | info list | teleport / controller |
 | Other vehicle | the same | host's net id | info list | `Vehicle_QueueSpawn` |
 | Weather | host | layer, region index | clock + region table | write table, freeze the roll |
 | Time of day | host | none needed | hour and day | write hour, or `Time_Set` |
 | Earthquake | host | resource GUID | detour `Earthquake_Start` | `Earthquake_Start` |
-| Flood, fire, sandstorm | host | fact GUIDs + weather | fact sync | fact sync (L) |
-| Crystals and pickups | taker, host confirms | u32 item id (not proven equal) | `Collectible_MarkTaken` | `Collectible_RemoveById` |
+| Flood, fire, sandstorm | host | fact GUIDs + weather | fact sync | fact sync |
+| Crystals and other pickups | each player has his own | u32 item id, the same everywhere | - | - (section 9) |
 
 Nothing in these tables has a "second player" slot. Every table is keyed by object, so 8 players cost nothing extra as long as our
 own protocol never says "the other player". The only per-player thing is the vehicle seat.
@@ -166,20 +167,24 @@ session table), not globally. `platform.md` covers a full offline switch, which 
 
 - **Auto-paver** = structure of category 13, **monorail rebuilder** = 25, **mine** = 17/18, **transponder** = 20. Their materials and level are
   section 3.4 without changes; ids are fixed by the level.
-- Road sections: `DSRoadManager`, `Road_FindSection(mgr, hash, area or 0)` 0x141ed5970 -> +0xc/+0x10 progress, +0x14 building, +0x15
-  completed, +0x16 dirty, +0x18 flags. The rebuilder knows its hash (+0x428 -> +0x58 -> +0x60). After a level-up applied by us the road
-  should follow by itself; if a census finds rebuilder and road disagreeing for 10 s, call `Road_SetCompleted(mgr, hash)` 0x141ed1d60.
-- Monorail track wear: `Monorail_AddCondition(_, constructionId, delta)` 0x141e6def0 on a 0..100 value; read with 0x141e6d890 (0..1, or -1
-  for an unknown id). Host-owned float per rebuilder id.
-- The moving trains (0x14623f9c8, lines +0x18/+0x20, stride 0x3b8) were not decompiled; whether the position is a function of the clock is
-  open. Riding players are positioned by the player topic either way.
+- Road sections: `DSRoadManager` 0x14623f9f8: +0x28 SRWLOCK, +0xc0 count, +0xc8 pointer, stride 0x1c, sorted, all areas: +4 u32 area, +8 u32 hash, **+0xc float condition 0..100**, +0x10 float progress 0..1
+  while it is built, +0x14 building, +0x15 completed, +0x16 to be looked at, +0x18 flags (0x40 = is being completed). Saved raw. Manager: +0xe0 look at the marked ones, +0xe1 at all, +0xe2 a condition changed.
+  `Road_FindSection(mgr, hash, area)` 0x141ed5970 takes no lock; with area 0 it takes the area the player is in. An auto-paver knows its hash (+0x428 -> +0x58 -> +0x60).
+- Every game wears its own sections with its own rain (0x141ec9d10). The update (0x141ed54f0, once a second) does something only for sections of the area its player is in. At condition 0 with +0x14 clear it takes
+  the section away and puts its auto-paver back to level 1 without materials (0x14126b590 -> 0x1413073e0).
+- `Road_SetCompleted` 0x141ed1d60: +0x18 |= 0x40, +0x14 = 1, +0x10 = 1, +0x16 = 1, manager +0xe0 and +0xe2 = 1. `Road_ForceDestroy` 0x141ee5df0 (a script's): +0xc = 0, +0x14 = 0, +0x16 = 1, manager +0xe0 and
+  +0xe1 = 1. Both take the lock and know only the area the player is in; the mod writes the same fields, and also only there.
+- Repair of a road: `0x141ed1ed0(_, hash, delta)`, 1.0 = 100, from the auto-paver's repair (vt+0xa0, 0x141307ab0).
+- Monorail: `DSMonorailManager` 0x14623f9c8, lines +0x18/+0x20 (stride 0x3b8), parts of a line +0x320/+0x328 (stride 0x40): +8 float condition 0..100, +0x38 u32 number of the rebuilder. A part is never "not
+  done". `Monorail_AddCondition(_, number, delta)` 0x141e6def0, 1.0 = 100.
+- **What the mod does:** the host's roads and rails are the truth. A row (finished, condition) exists for what differs from the save. What a guest's player finishes or mends he tells the host; the host adds what
+  was mended to his own condition. The guest's own rain does not count: 1 and more beside the row, or beside the save where there is no row, is put right (`GuestTrack`, world_rules.hpp, tested by tests/world_tests.cpp).
+  LIVE, two games (tests/live/roads.py): worn, mended by a guest, repaired at the auto-paver, gone in both, paid for by a guest and there again in both; a rail worn and mended.
+- **The monorail's cars** are entities of the game: list +0x50/+0x58 (stride 0xc0: +8 handle, +0xb0 double metres along the line), driven by 0x141e69bb0 with the time of the frame. It stands still while its
+  player is in a menu or a scene, so the place of a car is not a function of the clock.
 - Mine output goes to a baggage carrier (type 23 MinedMaterialShelf): cargo topic. `ConstructionDoMining` 0x1412dac40 must run on the host only.
 - Footpaths (`DSNetRoadSyncManager` 0x143213550, logs in the road manager) form from walking. Each machine walks its own and the
   ghosts could be fed in later. Cosmetic; leave out of the first version.
-
-Road sections: manager +0x28 SRWLOCK, +0xc0 count, +0xc8 pointer, stride 0x1c: +4 u32 area, +8 u32 hash, +0xc/+0x10 progress, +0x14 building,
-+0x15 completed. `Road_SetCompleted` 0x141ed1d60 takes the lock itself and only knows the area the player is in. Monorail: lines +0x18/+0x20,
-stride 0x3b8, sections of a line +0x320/+0x328, stride 0x40: +8 float condition 0..100, +0x38 u32 id.
 
 ## 5. Vehicles
 
@@ -209,6 +214,7 @@ info +8 ContentID, +0x10 transform, +0x80 area, +0xa0 entity; mgr +0x7ad8 = vehi
 | +0x4f4 | bit 29: the manager removes it with its next update |
 | +0x910 / +0x914 | life / max |
 | +0x91c | repair state 0..1 |
+| +0x9b4 | float, seconds left without power after an electric hit; counts down in each game, the mod sends the owner's |
 | +0x960 | battery object: +8 (0x968) charge, +0xc (0x96c) max |
 | +0x1068 / +0x1070 | server id / user handle. The set-up (0x141f5b3bd) gives every vehicle of origin 1 **this machine's** user, whatever the spawn record says [P] |
 
@@ -256,7 +262,7 @@ calls there, `Body_SetTransform(vehicle +0x348, WorldTransform*, vec4* velocity,
   a hit of a vehicle does in the game alone, and it goes through him from then on: he was hit, moved 0.4 m and lay for two seconds.
 - **A copy whose driver got off on a slope** rolls away before this game parks it: seen 11 m, although the table was right. So a copy that stands is held at its
   place by the same call with no speed, without the wake bit, while it is 0.1 to 6 m off. On the same slope it then stayed within 0.22 m (four rides).
-- Nothing in the game thinks somebody sits in the copy, so engine sound and exhaust are missing. The controller below is the way to those (not tried).
+- For engine sound and exhaust the copy gets a controller of ours as well: ride.md, section 4.
 
 `Vehicle_SetDriver(vehicle, u64* rider, on, controller*, keep)` 0x141f6bde0 attaches a **controller object**, the engine's interface for
 "who drives" (vtables: player 0x14325e2a0, NPC 0x1433ad028). Six slots: dtor, `Update(ctrl, dt)`, reset, is-reversing, brake, notify.
@@ -274,17 +280,10 @@ The vehicle reads only this block of it:
 | +0x30 | the vehicle |
 | +0x38 | raw throttle / target speed (L) |
 
-So on every other machine we attach our own controller whose `Update` copies the last received block. Suspension, wheels, dust, battery
-drain and sound then come from the game, as with NPC drivers. Send the block with position, rotation, velocity and angular velocity at
-20-30 Hz. Correct softly: push the velocity for errors under 1.5 m, `Vehicle_Teleport(vehicle, transform, 0)` 0x141f5fa10 above 3 m or
-15 degrees for half a second. DS1 showed that keyframing a copy looks wrong and breaks cargo physics.
+**The mod must not call `SetDriver` for a friend.** It reads the rider's entity without a check while it holds the vehicle's lock: without a valid rider that is a fault, and the lock stays taken
+for ever, which hangs the game (ride.md, section 4). A handle whose top byte is 0 is taken for **the player** and also written to mgr +0x7ad8. It refuses when a driver is attached or the state is 5/6.
 
-The rider handle must be the ghost's own entity handle. A handle whose top byte is 0 is taken for **the player** and also written to mgr
-+0x7ad8, which would tie the local camera and HUD to a friend's bike.
-
-`SetDriver` refuses when a driver is attached or the state is 5/6: check the result and retry with a 1 s pause, do not loop per frame.
-
-- Seat lock (live): detour `Player_CanRideVehicle(search, vehicle)` 0x140edd4b0 and answer 0 when another player sits there. The game asks it for the nearest vehicle
+- Seat lock (live): detour `Player_CanRideVehicle(search, vehicle)` 0x140edd4b0 and answer 0 when another player sits there, unless it is a truck whose second seat is free (ride.md). The game asks it for the nearest vehicle
   (0x140edcfe0: search +0x58 = its info, +0x218 bit 8 = near enough, bit 2 = can ride). `Vehicle_MsgGetUsability` and `Vehicle_MsgGetLockedUsability` are **not** asked for this:
   a player with only those locked got on and had to be put off again.
   Before that question it must be the nearest vehicle, in reach and in front. The original then casts a 0.3 m sphere up from the vehicle's middle, and anything there means no [P].
@@ -297,18 +296,28 @@ The rider handle must be the ghost's own entity handle. A handle whose top byte 
   Then the player's own fall takes over (LIVE): `PlayerFall_LosesFooting` 0x140fd47f0 of DSPlayerFallActionPlugin feels for the ground under him, takes the vehicle he is inside for a steep slope, and
   he lies on the ground for 4.3 s (action 21) up to 1.2 m away. The mod answers 0 there while a copy at that speed is around him (`Within`) or touched him less than 0.3 s ago; the contact alone
   is not enough, it can stop while he is still inside. Six hits at 6 to 7 m/s and a truck uphill: he stands on, where he was.
-- The truck has no open bed. Its roof is 2.5 to 2.9 m above its origin; a player up there is left behind when a friend drives off, and lands on his feet on the flat.
+- The truck has no open bed. Its roof is 2.5 to 2.9 m above its origin; the game leaves a player up there behind when a friend's copy drives off. The mod carries him: what the copy moved and turned in a frame is done to him, too (`Aboard`, `Along`, vehicle_rules.hpp).
 - **The sign over a vehicle** (LIVE): `Vehicle_FillMarker(vehicle, marker, camera)` 0x141f5e680 fills it in each frame and copies the user +0x1070 to marker +0x44; the HUD
   (0x1417e76b0) shows star, title, name and likes only when that is not 0. So a friend's copy carried the viewer's own account name. In a session the mod lets the function see 0 for vehicles of
   origin 1 and for those another player drives; icon and battery stay. The field itself is not changed.
-- Passengers: no second player seat has turned up in `VehicleEntity`, but this was not searched to the end (G); `PassengerSeat` (cargo carrier type 35) carries special cargo and NPCs.
-  A riding friend is a ghost attached to the vehicle's transform, relative to the vehicle, never in world coordinates. Out of scope for now.
+- Passengers: ride.md. `PassengerSeat` (cargo carrier type 35) carries special cargo and NPCs, no player.
 - Damage: only the simulating machine applies `Vehicle_ApplyDamage` 0x141f24770. Others drop the damage of their copy, except their own
   player's weapon hits, which are sent to the owner.
 - Parts and colour of a vehicle that stands in the world: virtual +0xc0 `(vehicle, u32 parts, u8 keep)` and +0xb8 `(vehicle, u32* colour)`, both need the loaded model to show it. The garage menu
-  (DSParkingMenuCommandSetVehicleCustomize 0x140c19f90) writes only its own record of the vehicle; whether it then changes the entity or makes a new one was not seen. The mod sends them once, when it is made.
+  (DSParkingMenuCommandSetVehicleCustomize 0x140c19f90) writes only its own record of the vehicle; whether it then changes the entity or makes a new one was not seen. The mod looks once a second and tells the others of a change (LIVE, both directions).
 - Battery, life, repair: 1 Hz and on change, from the owner. Structures charging it (0x141f7f1e0) act on the owner's machine.
 - Load on the vehicle: a carrier in the baggage table (cargo topic), keyed by our vehicle net id.
+
+### 5.5 Wheels and what they touch
+
+`KjpPhysicsVehicleInstance` (table 0x1434185a8) is updated at 0x14247a1c0 on the threads of the physics. +0x78 / +0x80 count and list of the wheels, 0x100 each (READ IN CODE):
+
+- wheel +0x78 = weak pointer to the mover (its +0x20) of what it touched last, +0xed = has contact, +0x40 / +0x50 / +0x60 the point on the wheel, on that mover and in the world.
+- One step: 0x1424786d0 asks the mover of **the last step** where it is, for the speed of the wheel over it (slot 0x40, then 0x1D0). Only after that 0x1424776e0 casts the wheel again and
+  writes the new contact. A parked vehicle that sleeps returns at once (0x14247a0e0) and keeps its contact until somebody gives gas.
+- `PhysicsCharacterMoverRigidBody`, the capsule of a body, answers slot 0x1D0 (0x142481ad0) with [+0xD8]+0x18 and does not look whether +0xD8 is there. Taking its component off writes 0
+  there (0x142482690) before the object is destroyed, which is what clears the weak pointer. A step in between crashes the game at DS2.exe+0x2481b0e (LIVE, once): a friend stood at a wheel and got on.
+- So the mod never takes a capsule off a living body (`player-entity.md`, "When a body is solid") and, as a net, answers slot 0x1D0 itself when +0xD8 is 0.
 
 ## 6. Weather
 
@@ -346,10 +355,12 @@ Resting in a private room must not move the shared clock unless the host decides
 - **Earthquake:** `Earthquake_Start(GimmickMgr + 0x3590, GGUUID*, bool)` 0x141e25da0. In each area one player decides (the lowest number there, so the host
   wherever he is); the others skip local starts, ask him, and replay his with the GUID. State: +0x35c8 duration, +0x35cc elapsed, +0x3628 current resource. Far quakes: 0x141eb02e0. Avoid the script function for replay
   inside our own detour, it calls the same start.
-- **Flood:** driven by facts (water segment facts, `WaterDeformationID` with start and end hours) and time of day. With facts and time shared
-  it should follow (L). It reaches structures as `MsgDSConstructionFlooding` 0x1413760a0.
-- **Fire:** `FireSpreadSimulationSystem` 0x1433f5420, a cell simulation started and stopped by facts, scenario and weather. Share the facts, not
-  the cells: the front may differ a little between games (G). Structure damage from it comes from the host (section 3.4).
+- **Flood:** manager 0x14623fa18: +0x18 count, +0x20 waters, stride 0x28: +0 in use, +1 phase (0 dry, 1 rises, 2 full, 3 falls), +4 number, +8 seconds it takes, +0x14 / +0x18 seconds risen / fallen, +0x20
+  resource. Its update 0x141f1cbf0 asks each water's condition over facts (`DSWaterDeformationFactCycleControl`, 0x141f1c8a0) and nothing else, so with the same facts the water is the same. Who joins while it is
+  full sees it rise first. It reaches structures as `MsgDSConstructionFlooding` 0x1413760a0.
+- **Fire:** `FireSpreadSimulationSystem` 0x1433f5420, a simulation on the graphics card in a window around the camera. It is started and stopped by scenarios with fixed places: by facts
+  (`FireSpreadSimulationCycleFactControl` 0x142267970, `FactControl` 0x142267910) and by the weather of a region (`DSFireSpreadSimulationWeatherWatcher` 0x141d25ea0), both shared. The cells are not and cannot be
+  sent: the front may differ a little between games (G). Structure damage from it comes from the host (section 3.4).
 - **Avalanche:** a physics gimmick (`IsAvalanche` flag on shared gimmick data) (L). Share the trigger; boulders are local. A player hit by one
   is hit on its own machine only.
 - **Sandstorm, meteor:** weather + facts, script `StartMeteo` (L).
@@ -360,11 +371,13 @@ Resting in a private room must not move the shared clock unless the host decides
 `DSCollectibleManager` 0x14623f960: pool of 0x800 items at +0xca0, stride 0xa8 (+2 type, +3 state, +0x18 position, **+0x58 u32 id**), SRWLOCK
 +0x776f0, taken ids at +0x77818/+0x77820 and a ring of 64 dropped ones at +0x7770c.
 
-- Observe: detour `Collectible_MarkTaken(mgr, item)` 0x141d1a420, reached from the pickup 0x141d08b50 (called with the lock held: copy and leave).
-- Apply: `Collectible_RemoveById(_, id)` 0x141d11230 takes the lock and queues the removal of the pool item with that id.
-- Two takers at once: crystals are cheap and personal, so both may keep them. Anything unique is cargo and goes through the cargo arbitration.
-- Dropped crystals (types 21-23, `Collectible_Create` 0x141d11100) get ids at run time: these need the host's id or position matching.
-- Whether the crystal fields are generated from a shared seed is not known (open). Until it is, the mod leaves pickups to each game.
+- LIVE, two games of one session: 824 items out in each, the same 824 ids.
+- The id is the CRC-32 of the placed item's GUID, or of its position (0x141d0f970), so what is placed has the same id in every game. What is dropped gets its id from where it fell.
+- What a type is (0x141d0a260): types 0 to 3, 18 to 27, 52, 53 and 58 to 61 are chiral crystals, the others five kinds of small creatures and things that grow. All go into the player's own pouch at once; none is unique. What is unique is cargo.
+- **Each player has his own, on purpose.** The game grows a crystal again once its player has gone far away (0x141d1a913 -> 0x141d1a320), so it is a source for one player at his own pace. Shared, the first one to pass
+  would take them from the others, and each game would bring them back at another time. Nothing is doubled by it: a crystal of this player's never becomes material of another one's, unless he pays it into a structure,
+  and that is counted once, by the host.
+- If that is ever wanted otherwise: observe `Collectible_MarkTaken(mgr, item)` 0x141d1a420 (called with the lock held: copy and leave), apply `Collectible_RemoveById(_, id)` 0x141d11230.
 
 Lockers, shelves and storages are baggage carriers: `cargo.md`.
 
@@ -427,8 +440,8 @@ Still open, with how to test it: `docs/live-world.md`.
 
 What each feature does while players are in different areas (read in the code):
 
-- Structures: objects of all areas are in the list, so payments and wear for the other area reach the host's objects. Road sections of all areas are listed too, but `Road_SetCompleted` works only
-  in the area one is in: a guest tells the host of a road that got finished in his game, and every game, the host's too, finishes a road of the table when its player is there.
+- Structures: objects of all areas are in the list, so payments and wear for the other area reach the host's objects. Road sections of all areas are listed too: a guest tells the host of a road that got finished in
+  his game, and every game, the host's too, finishes a road of the table when its player is there. Until then the host's save does not have it.
 - Vehicles: both maps have the same coordinates, so every "is somebody near it" compares the area as well (`Apart`, world_rules.hpp; the same in cargo, enemies and scenes). A vehicle of the table is made only by a game that is in its area.
 - Weather: each layer is rolled by a player who is in it. Enemies: owned by who has them in his game. Craters: area of the record.
 
@@ -450,6 +463,7 @@ player stands in it and opens in both in the same moment, 2.6 s after the last o
   the other lock) and is not the one it used last. Only then does it damage the cargo around the crater (0x1411dd840, 0x1411dda50). `Crater_Add` itself never looks whether there is one at that place.
 - It goes away after 27, 1 or 4 game days (kind 0, 1, 2), once it is out of view. `Crater_Remove(GUID*)` 0x1418dfda0 (missions) takes it away at once.
 - Saved: chunk 0x55a051c4, writer 0x141eb5130, loader 0x141ebdf80. Delay and "open" are not in it, so each crater of a save is open after the load.
+  Who joins while the table still holds one closed has it open, and his load has taken away what stood in it (P, not repaired).
 - A territory with a crater of its GUID is not started by a player coming near (0x141a0c9f0, 0x141ebc940). The start by GUID does not look.
 
 What the mod does (world_craters.cpp): the host has a table by GUID (place, radius, angle, birth, area, kind). The game with the voidout tells him, every game adds what it lacks, with the same angle and

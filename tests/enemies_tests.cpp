@@ -1,5 +1,6 @@
 // Who tells whom that an enemy is down, further down or up again, and which wish for a camp is a new one.
 #include "check.hpp"
+#include "mod/features/enemies_pose.hpp"
 #include "mod/features/enemies_rules.hpp"
 
 using namespace st2;
@@ -88,6 +89,24 @@ static void WhoseItIs() {
     CHECK(!Leaves(false, false, true, 60000));       // a bandit stays with whoever he sees
     CHECK(!Leaves(false, false, false, 2000));
     CHECK(Leaves(false, false, false, 4000));
+    CHECK(TurnsTo(20, 8, 9000) && !TurnsTo(20, 8, 7000));      // two fight him: to the one who is clearly nearer
+    CHECK(!TurnsTo(20, 14, 9000) && !TurnsTo(6, 2, 9000));
+    for (double a = 1; a < 60; a += 1) for (double b = 1; b < 60; b += 1) CHECK(!(TurnsTo(a, b, 9000) && TurnsTo(b, a, 9000)));
+}
+
+static void Turns() {
+    const std::vector<Turn> v{{0, true, true, 10, 0}, {1, true, true, 40, 0}, {2, true, false, 30, 0}, {3, true, false, 120, 0}, {4, false, true, 5, 0}};
+    CHECK(NextTurn(v, 0, 1000) == kNobody);
+    CHECK(NextTurn(v, 0, kBossTurn) == 2);                     // the nearer one of two who never had it; he only stands there
+    std::vector<Turn> w = v;
+    w[2].last_ms = 5000;
+    CHECK(NextTurn(w, 0, kBossTurn) == 1);
+    w[1].last_ms = 9000;
+    CHECK(NextTurn(w, 0, kBossTurn) == 2);                     // round they go; 3 is too far away and 4 is dead
+    w[0].can = false;
+    CHECK(NextTurn(w, 0, 0) == 3);                             // its player is dead: at once, to anybody
+    CHECK(NextTurn({{0, true, true, 10, 0}}, 0, 90000) == kNobody);   // alone
+    CHECK(NextTurn({{0, true, true, 10, 0}, {5, true, false, 80, 0}}, 0, 90000) == kNobody);
 }
 
 static void Wishes() {
@@ -107,7 +126,93 @@ static void Wishes() {
     CHECK(orders.New(0, 400000, 390000));                      // another order, and the host is the first to ask
     CHECK(!orders.New(1, 410000, 390000));
 }
+static float Turned(const Quat& a, const Quat& b) {           // degrees between them
+    return 2 * std::acos(std::min(1.f, std::fabs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w))) * 57.29578f;
+}
+static Quat Any(int i) { return pose::Norm({std::sin(i * 1.7f), std::cos(i * 2.3f), std::sin(i * 0.9f + 1), std::cos(i * 0.31f)}); }
+static BodyPose Round(const BodyPose& p, std::size_t& bytes) {
+    Bytes b;
+    Writer w(b);
+    WriteBody(w, p);
+    bytes = b.size();
+    Reader r(b);
+    BodyPose q;
+    CHECK(ReadBody(r, q));
+    CHECK(q.human == p.human && q.joints == p.joints && q.rot.size() == p.rot.size() && q.pos.size() == p.pos.size());
+    for (std::size_t i = 0; i < p.rot.size(); ++i) { CHECK(q.rot[i].joint == p.rot[i].joint); CHECK(Turned(q.rot[i].is, p.rot[i].is) < 0.35f); }
+    for (std::size_t i = 0; i < p.pos.size(); ++i) { CHECK(q.pos[i].joint == p.pos[i].joint); CHECK(std::fabs(q.pos[i].is.x - p.pos[i].is.x) < 0.001f && std::fabs(q.pos[i].is.z - p.pos[i].is.z) < 0.001f); }
+    for (std::size_t n = 0; n < b.size(); ++n) { Reader cut(b.data(), n); BodyPose part; CHECK(!ReadBody(cut, part)); }   // a part of it is nothing
+    return q;
+}
+static void Bodies() {
+    for (int i = 0; i < 2000; ++i) CHECK(Turned(Unpack32(Pack32(Any(i))), Any(i)) < 0.35f);
+    CHECK(Turned(Unpack32(Pack32({})), {}) < 0.01f);
+
+    std::vector<Joint> rest(pose::kJoints), now;
+    for (std::size_t i = 0; i < rest.size(); ++i) rest[i].pos = {0, 0, 0.1f};
+    now = rest;
+    for (int i = 1; i < pose::kJoints; ++i) now[static_cast<std::size_t>(i)].rot = Any(i);
+    now[1].pos = {0.1f, -0.2f, 0.93f};
+    for (const int k : pose::kHands) now[static_cast<std::size_t>(k)].rot = {};
+    now[27].pos = {0.05f, 0, 0.2f};
+    BodyPose p = TakeBody(now.data(), rest.data(), pose::kJoints, true);
+    CHECK_EQ(p.rot.size(), kHumanTurns.size() + 1);            // and the point of the right hand that something hangs on
+    std::size_t bytes = 0;
+    const BodyPose q = Round(p, bytes);
+    CHECK(bytes <= 116);
+    std::vector<Joint> copy = rest;
+    for (auto& j : copy) j.rot = Any(500);                     // what his own game's animation has him do
+    PutBody(q, copy.data(), rest.data(), 1);
+    for (const u16 j : kHumanTurns) CHECK(Turned(copy[j].rot, now[j].rot) < 0.35f);
+    CHECK(Turned(copy[12].rot, Any(500)) < 0.1f);              // a finger
+    CHECK(std::fabs(copy[1].pos.z - 0.93f) < 0.001f && std::fabs(copy[27].pos.z - 0.2f) < 0.001f);
+    CHECK(!Moved(p, q));
+    now[7].rot = pose::Norm(pose::Mul(now[7].rot, {0.03f, 0, 0, 1}));   // 3.4 degrees
+    CHECK(Moved(p, TakeBody(now.data(), rest.data(), pose::kJoints, true)));
+
+    // Anything else: what is not told is at rest.
+    std::vector<Joint> bones(300), dog;
+    for (std::size_t i = 0; i < bones.size(); ++i) bones[i].rot = Any(static_cast<int>(i));
+    dog = bones;
+    dog[4].rot = Any(77); dog[299].rot = Any(78); dog[20].pos = {3, 0, -12.5f};
+    const BodyPose d = Round(TakeBody(dog.data(), bones.data(), 300, false), bytes);
+    CHECK_EQ(d.rot.size(), 2);
+    CHECK_EQ(d.pos.size(), 1);
+    std::vector<Joint> it(300);
+    PutBody(d, it.data(), bones.data(), 1);
+    for (std::size_t i = 0; i < it.size(); ++i) CHECK(Turned(it[i].rot, dog[i].rot) < 0.35f);
+    CHECK(std::fabs(it[20].pos.z + 12.5f) < 0.001f);
+    for (auto& j : dog) { j.rot = Any(900); j.pos = {1, 1, 1}; }
+    Round(TakeBody(dog.data(), bones.data(), 300, false), bytes);
+    CHECK(bytes + 4 <= kMostBody);                             // with its time in one field
+
+    BodyPose a = d, b = d;
+    b.rot[0].is = pose::Norm(pose::Mul(a.rot[0].is, {0.2f, 0, 0, 1}));
+    b.pos[0].is = {4, 0, 0};
+    const BodyPose m = MixBody(a, b, 0.5f);
+    CHECK(std::fabs(m.pos[0].is.x - 3.5f) < 0.01f);
+    CHECK(std::fabs(Turned(m.rot[0].is, a.rot[0].is) - Turned(m.rot[0].is, b.rot[0].is)) < 0.3f);
+    a.joints = 80;
+    CHECK(MixBody(a, b, 0.1f).pos[0].is.x == 4);               // of another body: nothing to mix
+}
+static void Trails() {
+    Trail<int> t;
+    const int *a = nullptr, *b = nullptr;
+    CHECK(t.empty());
+    for (int i = 0; i < 6; ++i) t.Push(1000 + i * 100, i);     // four are kept
+    CHECK(t.Around(1350, a, b) > 0.49 && *a == 3 && *b == 4);
+    CHECK(t.Around(900, a, b) == 0 && *a == 2);                // before them all: the oldest
+    CHECK(t.Around(9000, a, b) == 1 && *b == 5);
+    t.Push(5000, 6);                                           // it stood for 3.5 s
+    CHECK(t.Around(3000, a, b) == 0 && *a == 5);
+    CHECK(t.Around(4950, a, b) == 0.5 && *a == 5 && *b == 6);
+    t.Push(200, 7);
+    CHECK(t.Around(300, a, b) == 1 && *a == 7 && *b == 7);
+}
 int main() {
+    Bodies();
+    Trails();
+    Turns();
     Fates();
     WhoseItIs();
     Wishes();

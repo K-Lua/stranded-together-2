@@ -229,6 +229,44 @@ static void Lookup() {
     CHECK(ask(4, pin) == 1 && ask(3, 12) == 1 && ask(3, PlayerIcon(3)) == 1 && ask(3, pin | 1ull << 63) == 1 && ask(0, 0) == 1);
 }
 
+static void Scanner() {
+    Clear();
+    u8* real = Put(5, 2, 4, 3, 7, 8, 200);
+    const u64 table = 0x1234, uses = 0xFFC00003;
+    std::memcpy(real, &table, 8);
+    std::memcpy(real + 8, &uses, 8);
+    real[0x30] = 0x82; real[0x41] = real[0x42] = 1;
+    alignas(16) u8 m[kMarkerSize];
+    const float at[3] = {100, 200, 30};
+    StandIn(m, real, PinId(3, 1, 2, 9), at);
+    u64 v; u32 u; float z; u16 area;
+    std::memcpy(&v, m, 8); CHECK(v == table);
+    std::memcpy(&u, m + 8, 4); CHECK(u == 0xFFD00000);
+    std::memcpy(&v, m + 0x20, 8); CHECK(v == PinId(3, 1, 2, 9));
+    std::memcpy(&z, m + 0x1C, 4); CHECK(z == 30);
+    std::memcpy(&area, m + 0x2A, 2); CHECK(area == kNowhere);
+    CHECK(m[0x28] == 3 && m[0x30] == 0x83 && !m[0x41] && !m[0x42] && m[0x60] == 1 && m[0x61] == 1 && m[0x62] == 2);
+
+    std::vector<u8> slots(kSlots * kSlotSize);
+    const auto slot = [&](std::size_t i, u64 id, u16 icon, float x, float y, u8 used = 1, u8 shown = 1) {
+        u8* s = slots.data() + i * kSlotSize;
+        const float off[3] = {x, y, 0};
+        std::memcpy(s, &id, 8); std::memcpy(s + 8, &icon, 2); std::memcpy(s + 0x30, off, 12);
+        s[0x28] = used; s[0x29] = shown;
+        return s;
+    };
+    CHECK(!OwnInMiddle(slots.data()));
+    slot(3, PinId(1, 0, 0, 0), kMarkerIcon, 1, 1);         // a friend's
+    slot(4, 7, 0x21, 2, 2);                                // not a marker
+    slot(5, 8, kMarkerIcon, 3, 3, 0);
+    slot(6, 9, kMarkerIcon, 3, 3, 1, 0);
+    slot(7, 10, kMarkerIcon, 45, 0);
+    CHECK(!OwnInMiddle(slots.data()));
+    slot(200, 11, kMarkerIcon, 40, 0);
+    const u8* closest = slot(255, 12, kMarkerIcon, 0, -30);
+    CHECK(OwnInMiddle(slots.data()) == closest);
+}
+
 static Table Full(float at, u8 points) {
     Table t;
     for (std::size_t g = 0; g < kGroups; ++g) {
@@ -287,5 +325,6 @@ int main() {
     Choosing();
     Guests();
     Lookup();
+    Scanner();
     std::puts("map: ok");
 }

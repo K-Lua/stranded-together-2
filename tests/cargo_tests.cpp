@@ -1,6 +1,9 @@
 // The cargo's decisions: what a carrier is called, what counts as moved, whose equipment ends when.
+#include <random>
+
 #include "check.hpp"
-#include "mod/features/cargo_rules.hpp"
+#include "mod/features/cargo_flight_rules.hpp"
+#include "simnet.hpp"
 
 using namespace st2;
 using namespace st2::cargo;
@@ -84,4 +87,299 @@ static void Equipment() {
     s.flags = 0;
     CHECK(!CopyEnded(s, false, true));           // cargo is no equipment
 }
-int main() { Names(); Rolls(); Taken(); Equipment(); std::printf("ok\n"); }
+// A throw at 9 m/s, 4 up, turning; flat ground at 0 swallows most of the speed.
+struct Ball {
+    Moment m;
+    Ball() { m.pos[0] = -500; m.pos[2] = 278.5; m.vel[0] = 9; m.vel[2] = 4; m.spin[1] = 6; }
+    void Step(double ms, double g = 9.81) {
+        const double s = ms / 1000;
+        m.ms += ms;
+        m.vel[2] -= static_cast<float>(g * s);
+        for (int i = 0; i < 3; ++i) m.pos[i] += m.vel[i] * s;
+        const float a = static_cast<float>(m.spin[1] * s), c = std::cos(a), n = std::sin(a);
+        for (int r = 0; r < 9; r += 3) { const float x = m.rot[r], z = m.rot[r + 2]; m.rot[r] = c * x + n * z; m.rot[r + 2] = c * z - n * x; }
+        if (m.pos[2] < 277 && m.vel[2] < 0) { m.pos[2] = 277; m.vel[2] *= -0.3f; m.vel[0] *= 0.5f; m.spin[1] *= 0.5f; if (std::abs(m.vel[2]) < 0.3f) m = Still(m); }
+    }
+    static Moment Still(Moment m) { for (int i = 0; i < 3; ++i) m.vel[i] = m.spin[i] = 0; return m; }
+};
+static void Down() {
+    State lay = Lies(10), mine;
+    mine.where = kPlayer;
+    CHECK(StillStands(Lies(10), lay) && !StillStands(Lies(12), lay));
+    State gone = lay;
+    gone.where = kGone;
+    CHECK(!StillStands(gone, gone));
+    CHECK(ByHand(lay, mine, false) && ByHand(mine, Lies(10), false));       // whatever he has or had in his hands
+    CHECK(ByHand(lay, Lies(12), true) && !ByHand(lay, Lies(12), false) && !ByHand(lay, Lies(10.2), true));
+    CHECK(!ByHand(gone, lay, true));
+    CHECK(!ByHand(On(2, 1), On(2, 2), true) && ByHand(On(6, 1), On(6, 2), true));   // porters reload by themselves
+}
+static void Trucks() {
+    State s = On(6, 99);
+    bool sure;
+    const std::vector<Seen> two{{1, false, 7}, {2, false, 1}};
+    CHECK(Which(two, 0, s, sure) == 1 && sure);
+    CHECK(Which(two, 1, s, sure) == 0);                                     // known already, wherever it is by now
+    CHECK(Which({{1, false, 2}, {2, false, 1}}, 0, s, sure) == 1 && !sure);
+    CHECK(Which({{1, false, 9}}, 0, s, sure) == -1);
+    s.driver = 3;                                                           // half a kilometre on since the state was written
+    CHECK(Which({{1, false, 1}, {2, true, 500}}, 0, s, sure) == 1 && sure);
+    CHECK(Which({{1, false, 1}, {2, false, 90}}, 0, s, sure) == 0 && !sure);   // his truck is not here yet: not to be remembered
+}
+static void Wire() {
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<float> any(-1, 1);
+    for (int n = 0; n < 20000; ++n) {
+        float r[9], back[9];
+        for (float& v : r) v = any(rng);
+        if (n < 9) { std::fill_n(r, 9, 0.0f); r[n % 3] = n & 1 ? 1.0f : -1.0f; r[3 + (n + 1 + n / 3 % 2) % 3] = n & 2 ? 1.0f : -1.0f; }      // half turns too
+        Upright(r);
+        UnpackTurn(PackTurn(r), back);
+        CHECK(Turned(r, back) < 0.005f);
+    }
+    std::deque<Moment> way;
+    Tale tale;
+    Ball b;
+    for (int i = 0; i < 6; ++i) { way.push_back(b.m); tale.Add(b.m); b.Step(33); }
+    CHECK(tale.Due(0, 50));
+    const FlightWire w = tale.Tell(77, 200, 165, false);
+    CHECK(!tale.Due(200, 50) && tale.Due(215, 50));
+    const u8* p = reinterpret_cast<const u8*>(&w);
+    FlightWire r;
+    CHECK(FromBytes(Bytes(p, p + w.size()), r));
+    CHECK(!FromBytes(Bytes(p, p + w.size() - 1), r) && !FromBytes(Bytes(p, p + 20), r) && !FromBytes({}, r));
+    FlightWire bad = w;
+    bad.ms = NAN;
+    CHECK(!FromBytes(Bytes(reinterpret_cast<u8*>(&bad), reinterpret_cast<u8*>(&bad) + bad.size()), r));
+    bad = w;
+    bad.count = 100;
+    CHECK(!FromBytes(Bytes(reinterpret_cast<u8*>(&bad), reinterpret_cast<u8*>(&bad) + w.size()), r));
+    CHECK(w.count < 6);                          // the free flight needs few of them, and all are seen where they were
+    Way there;
+    there.Add(w);
+    there.Add(w);                                // the same again adds nothing
+    Moment m;
+    for (const Moment& is : way) {
+        CHECK(there.At(is.ms, m));
+        CHECK(Dist(m.pos, is.pos) < 0.02 && Turned(m.rot, is.rot) < 0.06f && std::abs(m.vel[0] - is.vel[0]) < 0.01f);
+    }
+    CHECK(Dist(m.pos, way.back().pos) < 0.002);
+    CHECK(!there.At(way.back().ms + 40, m));     // nothing was heard so far ahead
+    CHECK(!there.Over(way.back().ms + 40));
+    CHECK_EQ(Pause(1, 1), 50);
+    CHECK_EQ(Pause(4, 7), 50);
+    CHECK(Pause(20, 7) > 200 && Pause(40, 49) <= 250);
+}
+// The other game: another frame rate, moments that come in packets with some lost, a physics step after each time the body was put.
+static double Flies(double frame, int lose, bool silent, double pause = 50) {      // bytes a second, with the head the replica puts before it
+    Ball own;
+    Tale way;
+    Way there;
+    Moment piece, to;
+    Glide glide;
+    Lag lag;
+    Behind late;
+    Rest rest;
+    constexpr float local[16] = {0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0.1f, 0.2f, 0.3f, 1};
+    bool here = false, over = false;
+    double worst = 0, step = 0, own_step = 0, next = 0, clock = 0, told = 0, rolled = 0;
+    int packet = 0;
+    std::deque<std::pair<double, FlightWire>> mail;       // 30 ms on their way
+    std::vector<Moment> was_at;                 // his own, every ms
+    const bool smooth = !silent && pause < 100;
+    for (; clock < 6000; clock += frame) {
+        while (own.m.ms + 1 <= clock) { const Moment was = own.m; was_at.push_back(was); own.Step(1); own_step = std::max(own_step, Dist(was.pos, own.m.pos) * frame); }
+        if (clock >= next && !over) {
+            next = clock + 28;
+            way.Add(own.m);
+            over = rest.Step(clock, own.m);
+            if (over || way.Due(clock, pause)) {
+                const FlightWire w = way.Tell(1, 200, clock, over);
+                told += static_cast<double>(w.size()) + 30;
+                rolled = clock;
+                if ((!lose || ++packet % lose || over) && !(silent && clock > 300 && clock < 700)) mail.push_back({clock + 30, w});
+            }
+        }
+        for (; !mail.empty() && mail.front().first <= clock; mail.pop_front()) {
+            const FlightWire& w = mail.front().second;
+            lag.Heard(clock - w.ms, there.empty() ? 66 : w.ms - there.last().ms);
+            there.Add(w);
+        }
+        const double shown = clock - late.Step(clock + 1, 60, lag.ms());
+        const float s = static_cast<float>(frame / 1000);
+        const Moment before = piece;
+        if (shown < 0) continue;
+        if (there.At(shown, to)) {
+            if (here) glide.Step(piece.pos, s, to);
+            piece = to;
+            double pos[3];
+            float rot[9];
+            BodyBefore(to, local, s, pos, rot);
+            for (int i = 0; i < 3; ++i) CHECK(std::abs(pos[i] + to.vel[i] * s - to.pos[i] - (0.1 * to.rot[i] + 0.2 * to.rot[3 + i] + 0.3 * to.rot[6 + i])) < 1e-3);
+            CHECK(std::abs(rot[0] - to.rot[3]) < 1e-5f && std::abs(rot[3] + to.rot[0]) < 1e-5f && std::abs(rot[8] - to.rot[8]) < 1e-5f);
+        } else if (!here) piece = to;            // put to the first place that was told
+        else {                                   // no news: its own physics
+            glide.Alone();
+            piece.vel[2] -= 9.81f * s;
+            for (int i = 0; i < 3; ++i) piece.pos[i] += piece.vel[i] * s;
+        }
+        if (here) step = std::max(step, Dist(before.pos, piece.pos));
+        here = true;
+        if (smooth) worst = std::max(worst, Dist(piece.pos, was_at[static_cast<std::size_t>(shown)].pos));
+    }
+    CHECK(over && here && glide.done() && there.Over(clock - 400));
+    CHECK(step < own_step * 1.35);
+    CHECK(worst < (lose ? 0.25 : 0.12));         // next to where it hit the ground; in the air it is 2 cm
+    CHECK(Dist(piece.pos, own.m.pos) < 2e-3 && Turned(piece.rot, own.m.rot) < 0.01f);
+    return told * 1000 / rolled;
+}
+static void Flight() {
+    Wire();
+    for (const double frame : {8.0, 16.7, 33.3, 50.0}) {
+        CHECK(Flies(frame, 0, false) < 4000);
+        CHECK(Flies(frame, 3, false) < 4000);
+        CHECK(Flies(frame, 0, true) < 4000);
+        CHECK(Flies(frame, 0, false, 250) < 1200);
+    }
+    Rest rest;
+    Moment m;
+    m.vel[2] = 1;
+    CHECK(!rest.Step(0, m));
+    m.vel[2] = 0.01f;                            // the top of its way
+    CHECK(!rest.Step(33, m) && !rest.Step(300, m));
+    m.vel[2] = -1;
+    CHECK(!rest.Step(333, m));
+    m.vel[2] = 0;
+    CHECK(!rest.Step(600, m) && rest.Step(700, m));
+    Lag lag;
+    for (int i = 0; i < 100; ++i) lag.Heard(150, 50);
+    CHECK(std::abs(lag.ms() - 215) < 1);
+    lag.Heard(5000, 50);
+    CHECK(lag.ms() < 260);
+    Behind behind;
+    CHECK_EQ(behind.Step(1000, 60, 120), 60);    // with the arm
+    for (double ms = 1000, last = 60; ms < 3000; ms += 10) {
+        const double body = std::fmod(ms, 300) < 150 ? 60 : 110, now = behind.Step(ms, body, ms < 2500 ? 120 : 90);
+        CHECK(now - last < 1.51 && now - last > -0.51);      // the body's delay jumps, the piece does not
+        last = now;
+        if (ms == 2000) CHECK(now == 120);
+    }
+}
+// Eight players, the host's line takes 2 Mbit/s and is full already (or 50, to see what a piece costs): four pieces fly at once, one the host's and three of guests. The players' places and the
+// table must not get older for it, and the pieces must be seen where they are.
+static void Narrow(double mbit) {
+    using namespace st2::sim;
+    constexpr u8 kFlies = 13;
+    World w(8, 21);
+    w.net.weather = {0.02, 0, 30, 20};
+    w.net.lines[100].rate = mbit * 1e6 / 8;
+    for (unsigned i = 0; i < 8; ++i) {           // as the features define them
+        w.R(i).Register(kPose, {"body", 1, true, true, 33, 4, {}});
+        w.R(i).Register(kThing, {"cargo", 1, false, false, 100, 1, {}});
+        w.R(i).Register(kFlies, {"cargo flight", 1, true, true, 33, 0.5f, {}});
+    }
+    for (unsigned k = 1; k <= 300; ++k) w.R(0).Create(MakeKey(kThing, k));
+    CHECK(w.Until(30000, [&] { return w.AllIn(); }));
+    struct Seen { double pose = 0, pose_worst = 0, table = 0, table_worst = 0, up = 0, off = 0, off_worst = 0, first = 0, first_worst = 0, step = 0; };
+    const auto phase = [&](std::size_t pieces, u32 round) {
+        std::vector<u64> pose, table;
+        std::vector<double> off, first;
+        std::vector<Ball> balls(pieces);
+        std::vector<Tale> tales(pieces);
+        std::vector<Way> ways(pieces * 8);
+        std::vector<Rest> rests(pieces);
+        std::vector<std::vector<Moment>> own(pieces);
+        std::vector<Moment> shown(pieces * 8);
+        std::vector<Glide> glides(pieces * 8);
+        std::vector<char> landed(pieces);
+        const u64 up = w.net.up[100], t0 = w.net.now;
+        double step = 0;
+        w.Run(3000, [&] {
+            const double ms = static_cast<double>(w.net.now - t0);
+            const auto stamp = [&](std::size_t size) { Bytes b(size, static_cast<u8>(w.net.rng())); std::memcpy(b.data(), &w.net.now, 8); return b; };
+            const auto age = [&](unsigned i, u8 type, std::vector<u64>& to) {
+                w.R(i).ForEach(type, [&](const Object& o) { u64 v; if (o.owner != w.R(i).self() && o.at(0).size() > 8) { std::memcpy(&v, o.at(0).data(), 8); to.push_back(w.net.now - v); } });
+            };
+            for (unsigned i = 0; i < 8; ++i) {
+                const ObjKey k = MakeKey(kPose, MadeId(w.R(i).self(), 0));
+                w.R(i).Create(k);
+                w.R(i).Set(k, 0, stamp(250));
+                age(i, kPose, pose);
+            }
+            if (w.net.now % 100 < 4) for (unsigned n = 1; n <= 5; ++n) w.R(0).Set(MakeKey(kThing, n), 0, stamp(90));      // what others do with cargo meanwhile
+            for (unsigned i = 1; i < 8; ++i) for (unsigned n = 1; n <= 5; ++n) {
+                u64 v;
+                const Object* o = w.R(i).Find(MakeKey(kThing, n));
+                if (o && o->at(0).size() > 8) { std::memcpy(&v, o->at(0).data(), 8); table.push_back(w.net.now - v); }
+            }
+            for (std::size_t p = 0; p < pieces; ++p) {
+                const unsigned by = static_cast<unsigned>(p * 2);
+                const ObjKey k = MakeKey(kFlies, MadeId(w.R(by).self(), round));
+                for (int n = 0; n < 4; ++n) { own[p].push_back(balls[p].m); balls[p].Step(1); }
+                if (!landed[p] && (tales[p].empty() || balls[p].m.ms - tales[p].last().ms >= 28)) {
+                    tales[p].Add(balls[p].m);
+                    landed[p] = rests[p].Step(ms, balls[p].m);
+                    if (landed[p] || tales[p].Due(ms, Pause(pieces, 7))) {
+                        const FlightWire f = tales[p].Tell(p, 200, ms, landed[p] != 0);
+                        w.R(by).Create(k);
+                        w.R(by).Set(k, 0, &f, f.size());
+                    }
+                }
+                for (unsigned i = 0; i < 8; ++i) {
+                    if (i == by) continue;
+                    Way& way = ways[p * 8 + i];
+                    FlightWire f;
+                    if (const Object* o = w.R(i).Find(k); o && FromBytes(o->at(0), f)) { if (way.empty()) first.push_back(ms); way.Add(f); }
+                    if (w.net.now % 32 >= 4 || ms < 200 || way.empty()) continue;       // his frames
+                    Moment& at = shown[p * 8 + i];
+                    const Moment before = at;
+                    Moment to;
+                    if (way.At(ms - 200, to) || !at.ms) { if (at.ms) glides[p * 8 + i].Step(at.pos, 0.032f, to); at = to; }        // as far behind as bodies are drawn on such a line
+                    else {                       // no news: its own physics
+                        glides[p * 8 + i].Alone();
+                        at.vel[2] -= 9.81f * 0.032f;
+                        for (int c = 0; c < 3; ++c) at.pos[c] += at.vel[c] * 0.032;
+                        at.pos[2] = std::max(at.pos[2], 277.0);
+                    }
+                    at.ms = ms;
+                    if (before.ms) step = std::max(step, Dist(before.pos, at.pos));
+                    off.push_back(Dist(at.pos, own[p][static_cast<std::size_t>(ms - 200)].pos));
+                }
+            }
+        });
+        for (std::size_t p = 0; p < pieces; ++p) w.R(static_cast<unsigned>(p * 2)).Remove(MakeKey(kFlies, MadeId(w.R(static_cast<unsigned>(p * 2)).self(), round)));
+        w.Run(500);
+        const auto part = [](auto& v, double q) { if (v.empty()) return 0.0; std::sort(v.begin(), v.end()); return static_cast<double>(v[static_cast<std::size_t>(static_cast<double>(v.size() - 1) * q)]); };
+        return Seen{part(pose, 0.5), part(pose, 0.99), part(table, 0.5), part(table, 0.99), static_cast<double>(w.net.up[100] - up) / 3500, part(off, 0.5), part(off, 0.99), part(first, 0.5), part(first, 1), step};
+    };
+    phase(0, 0);                                 // the line's pace is found
+    phase(0, 0);
+    Seen none, four;
+    for (u32 n = 1; n <= 10; ++n) for (Seen* to : {&none, &four}) {
+        const Seen s = phase(to == &none ? 0 : 4, n);
+        for (double Seen::*v : {&Seen::pose, &Seen::pose_worst, &Seen::table, &Seen::table_worst, &Seen::up, &Seen::off, &Seen::off_worst, &Seen::first, &Seen::first_worst}) to->*v += s.*v / 10;
+        to->step = std::max(to->step, s.step);
+    }
+    const Seen all[] = {none, four};
+    for (const Seen& s : all) std::printf("%.0f Mbit/s, 8 players, %s in flight: %.0f kB/s up; places %.0f ms old, 99 %% below %.0f; table %.0f, below %.0f; pieces off their way %.3f m, below %.3f, first news %.0f ms, worst %.0f, largest step %.2f m\n",
+        mbit, &s == &all[0] ? "nothing" : "four pieces", s.up, s.pose, s.pose_worst, s.table, s.table_worst, s.off, s.off_worst, s.first, s.first_worst, s.step);
+    CHECK(four.pose < none.pose * 1.1 && four.pose_worst < none.pose_worst * 1.1);
+    CHECK(four.table < none.table * 1.3 && four.table_worst < none.table_worst * 1.1);
+    CHECK(four.off < 0.06 && four.off_worst < 1 && four.step < 0.8 && four.first_worst < 250);
+    if (mbit > 10) CHECK((four.up - none.up) / 28 < 3);      // kB/s for each piece and receiver, half of the time in the air
+}
+static void Rows() {
+    Kind kind;
+    kind.name = 7;
+    State porter = On(2, 55), truck = On(6, 55);
+    const u64 a = RowHash(1, kind, porter), b = RowHash(1, kind, truck);
+    for (State* s : {&porter, &truck}) { s->pos[0] += 100; ++s->rev; }
+    CHECK(RowHash(1, kind, porter) == a && RowHash(1, kind, truck) != b);
+    porter.slot = 2;
+    CHECK(RowHash(1, kind, porter) != a);
+    porter = On(2, 56);
+    CHECK(RowHash(1, kind, porter) != a);
+    kind.mission = 3;                            // whose order it is counts as well
+    CHECK(RowHash(1, kind, On(2, 55)) != a);
+}
+int main() { Names(); Rolls(); Taken(); Equipment(); Down(); Trucks(); Rows(); Flight(); Narrow(2); Narrow(50); std::printf("ok\n"); }

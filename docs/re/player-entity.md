@@ -232,7 +232,7 @@ One player's death must not end the mission for the rest. The mission failure re
 ## 9. What is visible on Sam
 
 - Outfit: `EDSPlayerModelType` 0 suit, 1 porter, 2 private room, 5 naked, 6 jacket, 7 bare top, 8 body bag. Colour set: `EDSPlayerCamouflageType`
-  0..14. Hood: 0 normal, 1 oxygen mask, 2 otter, 3 camel. Local setters: 0x140D94DC0 and 0x140D94ED0 (each sends MsgDsNotify).
+  0..14. Hood: 0 normal, 1 oxygen mask, 2 otter, 3 camel. Local setters: 0x140D94DC0 `(u8, u8)` the model type, 0x140D94ED0 `(u8)` the pattern of the suit (each sends MsgDsNotify); how suits look: `suit.md`.
 - Worn pieces are separate entities made by the equipment component from its resource (`DSPlayerEquipmentManageComponentResource`,
   one EntityResource per piece). Index `EDSPlayerEquipmentEntityIndex`: 0 backpack, 1 Odradek arm, 2 BB pod, 3 BB, 4 canteen, 5 shoes,
   6 spare shoes, 7 ring terminal, 8 hologram, 9 Dollman, 10 ammo loader, 11 cap, 12 glasses, 13 gloves, 14 boomerang holder, 15 holster, 16 harmonica.
@@ -257,7 +257,8 @@ Budget: about 60 bytes per player state at 20 Hz is roughly 9 KB/s up for 7 peer
 ### When a body is solid (the default; `[players] solid=0` ends it)
 
 A capsule in layer 10 (humanoid blocker, `bodies-anim.md` section 7) with the player's own size: radius 0.4 m, so two players touch at 0.8 m; its mover pushes out at 1 m/s. PROVEN from data.
-`players_solid.hpp` decides, tested in `tests/pose_tests.cpp`. The capsule is a component that is made and taken off again (0x140136E90), so a body that is not solid has none at all:
+`players_solid.hpp` decides, tested in `tests/pose_tests.cpp`. The capsule is a component that is made once and stays as long as the body. While the body is not solid it is held 1000 m below: taken off, it crashed the game when a wheel had
+touched it (`world.md` 5.5). A body whose player is gone is hidden at once, and deleted when its capsule was away for a second and thirty frames (`solid::Parting`).
 
 | Case | Rule |
 |---|---|

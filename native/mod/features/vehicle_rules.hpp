@@ -31,6 +31,26 @@ inline bool Within(const double* player, const double* origin, const float* axes
            std::fabs(x * axes[6] + y * axes[7] + z * axes[8]) < 3;
 }
 
+// Does he stand on its roof or load, with his feet over it?
+inline bool Aboard(const double* player, const double* origin, const float* axes) {
+    const double x = player[0] - origin[0], y = player[1] - origin[1], z = player[2] - origin[2], up = x * axes[6] + y * axes[7] + z * axes[8];
+    return axes[8] > 0.7 && std::fabs(x * axes[0] + y * axes[1] + z * axes[2]) < 1.3 && std::fabs(x * axes[3] + y * axes[4] + z * axes[5]) < 3.2 && up > 1.2 && up < 4;
+}
+// Where he is after it moved and turned from `from` to `to`, in the same place on it.
+inline void Along(const double* from, const float* from_axes, const double* to, const float* to_axes, double* player) {
+    double d[3]{}, in[3]{};
+    for (int i = 0; i < 3; ++i) d[i] = player[i] - from[i];
+    for (int k = 0; k < 3; ++k) for (int i = 0; i < 3; ++i) in[k] += d[i] * from_axes[3 * k + i];
+    for (int i = 0; i < 3; ++i) { player[i] = to[i]; for (int k = 0; k < 3; ++k) player[i] += in[k] * to_axes[3 * k + i]; }
+}
+
+// A copy that stands: is it to be put at its place? At once for a new place. On a slope it can come to rest a metre away after that, and once the
+// game has parked it nothing moves it any more: three more times then, for on some ground it will not stay. Far away it is always wrong.
+inline bool RestAgain(bool fresh, double off, float turn, std::uint64_t since_last, int tries) {
+    if (fresh) return off > 0.4 || turn > 0.12f;
+    return off > 4 ? since_last > 30000 : off > 0.3 && since_last > 4000 && tries < 3;
+}
+
 // The enemies tell which vehicle they put right in this frame, and how fast it goes. Game thread.
 void Led(const std::uint8_t* vehicle, const double* pos, const float* axes, const float* speed);
 

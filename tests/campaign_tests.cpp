@@ -1,10 +1,19 @@
 // The campaign's decisions: which world this is, whose count stands, which levels still give a reward.
+#include <limits>
+
 #include "check.hpp"
 #include "mod/features/campaign_rules.hpp"
 
 using namespace st2;
 using campaign::Turn;
 
+static void WhatGuestsSay() {
+    const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
+    CHECK(campaign::SaneEarned(0) && campaign::SaneEarned(-300) && campaign::SaneEarned(50000));
+    CHECK(!campaign::SaneEarned(std::numeric_limits<i32>::max()) && !campaign::SaneEarned(std::numeric_limits<i32>::min()) && !campaign::SaneEarned(1000001));
+    CHECK(campaign::SanePlace({1893, -1650, 300}));
+    CHECK(!campaign::SanePlace({nan, 0, 0}) && !campaign::SanePlace({0, inf, 0}) && !campaign::SanePlace({0, 0, -inf}) && !campaign::SanePlace({0, 0, 1e6}));
+}
 static void HostLoads() {
     Turn t;
     CHECK(t.Step(0, 7, 0, false, true) == Turn::world && t.loading);
@@ -99,7 +108,7 @@ static void InTheDark() {
 }
 static void WhoIsWaitedFor() {
     using E = campaign::Expected;
-    const auto until = [](const E& e) { u64 t = 0; while (t < 100000 && !campaign::NotExpected(t, e)) t += 100; return t; };
+    const auto until = [](const E& e, u64 kept = 0) { u64 t = 0; while (t < 100000 && !campaign::NotExpected(t, t - std::min(t, kept), e)) t += 100; return t; };
     CHECK_EQ(until({}), 8100u);                                      // his game does not get to it
     CHECK_EQ(until({.map = true}), 0u);
     CHECK_EQ(until({.map = true, .cut = true, .dark = true}), 0u);   // in the dark on the other map
@@ -108,6 +117,128 @@ static void WhoIsWaitedFor() {
     CHECK_EQ(until({.cut = true}), 8100u);                           // in another scene, however long that is
     CHECK_EQ(until({.cut = true, .dark = true}), 15100u);
     CHECK_EQ(until({.cut = true, .same = true}), 100000u);           // it begins here
+    CHECK_EQ(until({}, 7500), 15600u);                               // his world was dark for 7.5 s, or his own scene ended then: his game gets its time from there
+    CHECK_EQ(until({.away = true}, 7500), 8600u);
+    CHECK_EQ(until({.cut = true, .dark = true}, 7500), 22600u);
+    CHECK_EQ(until({.cut = true}, 7500), 8100u);
+}
+static void DarkAndSlow() {
+    CHECK(campaign::DarkForAMoment(true, true, 5000));               // the ground at the scene's place loads
+    CHECK(!campaign::DarkForAMoment(true, true, 16000));             // that is no moment any more
+    CHECK(!campaign::DarkForAMoment(true, false, 1000));             // to the other map
+    CHECK(!campaign::DarkForAMoment(false, true, 1000));             // not in a scene: a load like any other
+    CHECK(!campaign::Missed(true, 0, false));                        // still in the scene before, for however long
+    CHECK(!campaign::Missed(false, 3000, false));                    // just out of it: his next one begins in a moment
+    CHECK(campaign::Missed(false, 30000, false));                    // somewhere else
+    CHECK(!campaign::Missed(false, 30000, true));                    // he was here before: nothing leads him back
+}
+static void StepsOfAnOrder() {
+    using campaign::StepAct;
+    using campaign::StepWait;
+    const campaign::StepSight ready{true, true}, delayed{true, true, true}, closed{true, true, false, false}, not_here{false, true}, over{false, false};
+    // Looks every 500 ms for so long, switches when told to, and the game does nothing about it. The last answer.
+    const auto run = [](StepWait& w, u64& t, u64 ms, const campaign::StepSight& s, unsigned* tries = nullptr) {
+        StepAct a = StepAct::wait;
+        for (const u64 to = t + ms; t < to; t += 500) if ((a = w.Look(t, s)) == StepAct::change) { w.Tried(t); if (tries) ++*tries; }
+        return a;
+    };
+    CHECK(StepWait{}.Look(5, ready) == StepAct::change);
+    CHECK(StepWait{}.Look(5, over) == StepAct::write);               // the order is over, or never ran: only the memory of it is left
+    { StepWait w; u64 t = 1000; CHECK(run(w, t, 120000, not_here) == StepAct::wait && w.Look(t, ready) == StepAct::change); }     // its first step must find its fact unset
+    { StepWait w; CHECK(w.Look(1000, closed) == StepAct::wait && w.Look(61000, ready) == StepAct::change); }                      // seen once, then a minute in a scene
+    { StepWait w; u64 t = 1000; CHECK(run(w, t, 120000, delayed) == StepAct::wait && w.Look(t, ready) == StepAct::change); }      // the game puts it off for two minutes
+    { StepWait w; u64 t = 1000; unsigned n = 0; CHECK(run(w, t, 14000, ready, &n) != StepAct::write && n == 5 && run(w, t, 3000, ready) == StepAct::write); }
+    { StepWait w; u64 t = 1000; CHECK(run(w, t, 14000, closed) == StepAct::wait && run(w, t, 3000, closed) == StepAct::write); }  // the step around it never comes
+    { StepWait w; u64 t = 1000; unsigned n = 0; run(w, t, 15000, closed); run(w, t, 60000, delayed); CHECK(run(w, t, 1000, ready, &n) != StepAct::write && n == 1); }  // and when it came late: tried first
+}
+static void StepsOnlyOnce() {
+    using campaign::StepOnce;
+    {   // a slow player: the others began and finished it while his game had put it off
+        StepOnce s;
+        s.Table(true, 1, true);
+        s.Table(false, 1, true);
+        CHECK(!s.Script(1000) && !s.Script(1001));                   // twice in the game's queue
+        CHECK(s.Script(60000) && s.knew() == 1);                     // it begins a second time in the same order: news
+    }
+    { StepOnce s; s.Table(false, 1, true); CHECK(!s.Script(1000)); } // he never even heard that it was on
+    {   // he only came later, and it is still on
+        StepOnce s;
+        s.Table(true, 1, true);
+        CHECK(!s.Through());                                         // it has to begin here
+        s.Followed(true);
+        CHECK(s.Script(1000) && s.Through());
+        s.Table(false, 1, true);
+        CHECK(s.Script(90000));                                      // his script had come to it: this is another begin
+    }
+    {   // followed, finished, and only then his script comes to it
+        StepOnce s;
+        s.Table(true, 1, true);
+        s.Followed(true);
+        s.Table(false, 1, true);
+        s.Followed(false);
+        CHECK(!s.Script(1000));
+    }
+    {   // his own begin: the others hear of it, it is over here before the host has answered
+        StepOnce s;
+        CHECK(s.Script(1000) && s.knew() == 0);
+        s.Table(true, 1, true);
+        CHECK(s.Through());
+        s.Table(false, 1, true);
+        CHECK(!s.Through() && s.Script(20000) && s.knew() == 1);
+    }
+    {   // begun here and ended here, nobody was told; then another player begins it: it has to begin here too
+        StepOnce s;
+        CHECK(s.Script(1000));
+        s.Followed(false);
+        s.Table(true, 1, true);
+        CHECK(!s.Through());
+    }
+    {   // the next run of the order: what belongs to the last one is forgotten, what the others began before it starts here is not
+        StepOnce s;
+        s.Table(false, 1, true);
+        s.OrderStarts();
+        CHECK(s.Script(1000));
+        StepOnce n;
+        n.Table(true, 1, false);
+        n.Table(false, 1, false);
+        n.OrderStarts();
+        CHECK(!n.Script(1000));
+        n.OrderStarts();
+        CHECK(n.Script(1001));
+    }
+    {   // a loaded world
+        StepOnce s;
+        s.Base(true, 7, true);
+        CHECK(s.Through());
+        s.Table(false, 7, true);
+        CHECK(s.Script(1000) && s.knew() == 7);
+        s.Base(true, 7, false);
+        CHECK(!s.Through());
+        s.Base(false, 7, false);
+        CHECK(s.Script(1000));
+    }
+    // Two players' scripts begin the same step, the host was in a menu: the second one's question comes when it is over.
+    CHECK(!campaign::LateBegin(false, 0, 0) && campaign::LateBegin(false, 1, 0) && !campaign::LateBegin(true, 1, 0) && !campaign::LateBegin(false, 1, 1));
+}
+static void StandsStill() {
+    campaign::Pulse p;
+    u64 word = 1;
+    const auto run = [&](u64 ms, bool beats, u64 frame = 33) { for (u64 t = 0, b = 0; t < ms; t += frame) { if (beats && (b += frame) >= 2000) b = 0, ++word; p.Step(frame, word); } return p.alive(); };
+    CHECK(run(60000, true));                                         // in a long scene
+    CHECK(run(7000, false) && !run(3500, false));                    // his game froze
+    CHECK(run(2100, true));                                          // and goes on
+    p.Step(60000, word);
+    CHECK(p.alive());                                                // this game stood still for a minute: nothing was read meanwhile
+    CHECK(run(8000, false, 1000) && !run(16000, false, 1000));       // one picture a second here: it takes longer, that is all
+}
+static void CorpusOfAll() {
+    campaign::CorpusBits here{}, table{};
+    CHECK(campaign::CorpusCount(here) == 0 && !campaign::CorpusNews(here, table));
+    here[99] = 0x81;                                                 // the last of 800
+    table[0] = 0xFF;                                                 // the others have opened other ones
+    CHECK(campaign::CorpusNews(here, table) && campaign::CorpusCount(here) == 2 && campaign::CorpusCount(table) == 8);
+    table[99] = 0xC1;
+    CHECK(!campaign::CorpusNews(here, table));                       // told; what is still closed here is not news for the others
 }
 static void WhereTheOthersAre() {
     CHECK(campaign::SameEvent(false, 10000, 9000));                  // announced after his game began to wait
@@ -128,11 +259,17 @@ static void SinceTheLoad() {
 }
 int main() {
     WhoIsWaitedFor();
+    DarkAndSlow();
+    StepsOfAnOrder();
+    StepsOnlyOnce();
+    StandsStill();
+    CorpusOfAll();
     WhereTheOthersAre();
     SinceTheLoad();
     OnTheShelf();
     Waking();
     InTheDark();
+    WhatGuestsSay();
     HostLoads();
     GuestLoads();
     Counts();

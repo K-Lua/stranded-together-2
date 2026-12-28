@@ -190,6 +190,12 @@ soldier and the ghost mech are made this way. LIVE
 **Keep the Ref for as long as a body from it exists.** The entity holds its resource, but the group's meshes and textures belong to the group (LIKELY).
 Hold one Ref per kind of body, not per player.
 
+**One that takes over a minute to load** counts as failed, so its player is drawn as Sam, until it is there after all; every two minutes it is released and asked for anew (`players::Slow`). Not seen live.
+
+**Giving a character back.** A minute after the last use (`players::Unused`), and only while the world is there and none of the entities made from it is left: every identity that was made is
+kept until the engine no longer finds it. A character that is wanted again is loaded again (0.1 to 0.8 s). A description of our own holds pointers into the old group, so each load makes a new
+one, with an identity of its own. LIVE
+
 ## 5. Creating the body
 
 `CreateEntity` 0x140169E60 or `EntitySpawnInfoCtor` + `EntitySpawnStart` with our own GUID: see `player-entity.md` section 4. Afterwards:
@@ -199,6 +205,12 @@ Hold one Ref per kind of body, not per player.
    **Actors start at 1 (15 Hz)**, which would look like a slide show. Use 6: the cost is 80 joints. The value is at entity+0x22C. PROVEN
 3. `MaxUpdateDistance` of the actors is FLT_MAX, so distance alone does not stop them. Sleep still does: wake with 0x1401312B0. PROVEN data, LIKELY effect
 4. Add the capsule (section 7).
+5. **A new body is drawn with its arms spread** before anything can be written into it. So it is made 30 m below its place, gets the friend's pose there and is brought up in the
+   same update. Waiting for its first animation down there does not do, out of sight it is never animated. Nor does hiding it: its face and the gear on it are entities of their own and would be
+   seen without it. The face is drawn one update before the body even so, and stays hidden until the body was animated twice; the gear is made after six times (or 500 ms). LIVE
+
+**A body let go while it is being made** still comes, also when the world has gone dark and come back meanwhile, and then stands there for good. It is kept on a list and looked for by its identity,
+whatever the world's count; the spawn info is only released in the world it was made in. LIVE: 30 times made and let go within 50 ms of the dark, nine came late, all nine were taken out.
 
 ## 6. SkinnedModel and the pose
 
@@ -261,7 +273,8 @@ What to write per joint (`pose::Fit`): the rotation from the wire; translation a
 
 A body with Sam's proportions takes the plain copy. `tests/pose_tests.cpp` checks feet and hands.
 
-Seen on Tomorrow: standing, walking, crouching, aiming, two cases in her hands, on the bike, in the truck, on a rope, on a ladder (feet on the rungs), wading. LIVE. Not seen: swimming.
+Seen on Tomorrow: standing, walking, crouching, aiming, two cases in her hands, on the bike, in the truck, on a rope, on a ladder (feet on the rungs), wading in a river and in
+the sea. LIVE. Not seen: swimming (the sea's floor is at 99.65, 0.35 m under the surface, and the rivers tried were 0.5 to 0.8 m deep).
 
 **Parts**: `EnableModelPart` 0x14022D8A0 `(Model*, ModelPartResource*, bool)`, matched by the part's UUID. Hood up = enable 9255213b, disable 63374d43. PROVEN
 
@@ -284,6 +297,8 @@ DS2 makes this easier than DS1: the capsule is described by a resource and the e
   controller (LIKELY: flag at component+0xB0).
 - Follow the body: component+0x60 is the mover: vt+0x48 `SetTransform(mover, WorldTransform*, 0, 0)`, vt+0x100 `SetVelocity(mover, vec4*)`. The component's own
   teleport handler 0x140308760 makes the same two calls. PROVEN. Do both every tick after moving the body, velocity zero, or it falls.
+- Never `Entity_RemoveComponent` a capsule that something may have touched: slot 0x1A8 of the mover (0x142482690) takes it out of the world and sets its body +0xD8 to 0 before
+  the object is destroyed, and the wheels of a vehicle ask it without looking (`world.md` 5.5). Move it away and keep it.
 - DS1 lesson: a 1.65 m capsule offers "climb"; a taller one (4 m) does not.
 
 ## 8. With N players
@@ -321,11 +336,15 @@ DS2 makes this easier than DS1: the capsule is described by a resource and the e
   ArtParts component (-1 none), u64 +0x5A8+8k a set of reasons to hide it (37 in use, bit 63 is ours), u8 +0x2A80+k "hidden by default". A part with that byte shows as
   soon as its set differs from the default at +0x2A78, so no bit may be set there. k = 0 and the set at +0x598 are the whole entity. 0x140EC44D0 applies all of it in every
   update. Only the topmost parts are set: what hangs on them goes with them, and the hoods' own flags stay readable for the other players. PROVEN.
-- His exoskeleton stays in sight on every character. Boots and gloves are entities of their own (bodies-gear.md 7), and so are the hats and masks that a character does
-  not take: these are hidden with `Entity_SetHidden` (flag bit 2), which the game's equipment code does not write.
+- His exoskeleton stays in sight on every character. For the others a player's exoskeleton is a hidden copy of Sam's suit of which only these parts are shown, moved with the joints of the body it
+  hangs on (`Exoskeleton` in `players_gear.cpp`). The group they hang under, part 0x0C496803, has to be shown too (bodies-gear.md 7). LIVE. Boots and gloves are entities of their own (bodies-gear.md 7), and so are the hats and masks that a character does
+  not take: these are hidden with `Entity_SetHidden` (flag bit 2), which the game's equipment code does not write. What was hidden here is remembered, and only that is shown again.
+- **What a guest finds on his head** comes from the host's save. What Sam wears in the first 5 s of a world is the host's and is
+  left off a chosen character until it was off for 5 s; what the guest puts on after that is his own (`players::Brought`). The time is needed: after a journey the game puts the pieces back on some frames late.
 - **Close to the camera** Sam fades by `DSMeshAlphaComponent` (alpha +0x78); every piece has one that takes its parent's. The body and its head (a child of its own) get the
   same component from Sam's resource, or a head without a body stands before the camera. PROVEN.
-- **Who is seen when**: scenes and private rooms show Sam. So does everything before the body is there, posed and 0.7 s old, a body that got no pose for ten updates, and
+- **Who is seen when**: scenes and private rooms show Sam (LIVE, the room entered through a shelter), and nobody else sees a body of him meanwhile. So does a body that got no pose for ten updates, and
   a character that cannot be loaded. In the Seam it is the character who swims.
+- **After a join or a load** the character is loaded from the title menu on, and made as soon as Sam stands in the world, still behind the dark: state 5, no load busy, bits 24, 31 and 67 clear.
 - **A guest arrives on the host's feet**, because he loads the host's save. The one with the higher number steps 1.3 to 3.4 m aside (`players_beside.hpp`), once, to a
   level place of the same height with nothing in between, rather one with room for the camera behind his right shoulder: `Script_IntersectLine` on layer 8 (Player). Layer 14 does not see the floors of houses. PROVEN.

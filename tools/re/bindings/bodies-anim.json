@@ -326,5 +326,13 @@
   "proto": "void*(u64 size)",
   "confidence": "PROVEN",
   "note": "operator new of the engine"
+ },
+ {
+  "name": "PhysicsCharacterMoverRigidBody_GetMatrix",
+  "kind": "func",
+  "va": "0x142481ad0",
+  "proto": "float* (PhysicsCharacterMoverRigidBody*, float out[16])",
+  "confidence": "proven",
+  "note": "slot 0x1D0. Reads the body +0xD8 without looking whether it is there; slot 0x1A8 (out of the world) sets that to 0. The wheels of a vehicle call it (0x1424786d0)"
  }
 ]

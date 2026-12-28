@@ -127,6 +127,9 @@ static void Solid() {
     double at[3]{};
     for (int i = 0; i < 60; ++i, now += 16, at[0] += 0.16) (void)s.Step(now, at);
     CHECK(std::fabs(s.Step(now, at) - 10) < 0.5);
+    // When a body goes, its capsule was away for a second and for thirty frames: neither a long frame nor very short ones are enough.
+    const auto gone = [&](u64 step) { Parting p; unsigned n = 1; for (u64 at_ms = now; !p.Over(at_ms) && n < 10000; at_ms += step) ++n; return n; };
+    CHECK(gone(16) == 64 && gone(5000) == kPartFrames && gone(1) == 1001 && gone(33) == 32);
 }
 
 // A guest who arrives on the host's feet: to his right on open ground, never through a wall, over an edge or into the next player.
@@ -160,7 +163,80 @@ static void StepsAside() {
     CHECK(!beside::Find(own, 0, {own}, [](const Point&, const Point&, beside::Hit&) { return false; }, to));    // no ground known anywhere
 }
 
+// One who sits at a wheel lays his hands on his thighs: from any pose of the arms, the same on both sides.
+static void Hands() {
+    std::array<pose::Joint, pose::kJoints> rest;
+    const auto at = [&](std::size_t i, pose::Vec v) { rest[i].pos = v; };
+    at(1, {0, 0, 0.4f}); at(5, {0, -0.05f, 0.4f});
+    for (const std::size_t u : {std::size_t{7}, std::size_t{37}}) {
+        const float s = u == 7 ? 1.f : -1.f;
+        at(u, {0.17f * s, 0, 0.05f}); at(u + 1, {0.28f * s, 0, 0}); at(u + 2, {0.26f * s, 0.01f, 0});
+        at(u + 3, {0.03f * s, 0.03f, 0}); at(u + 6, {0.09f * s, 0.03f, 0}); at(u + 9, {0.09f * s, 0, 0}); at(u + 16, {0.08f * s, -0.04f, 0});
+    }
+    for (const std::size_t u : {std::size_t{63}, std::size_t{68}}) { at(u, {u == 63 ? 0.1f : -0.1f, 0, -0.05f}); at(u + 1, {0, 0, -0.42f}); at(u + 2, {0, 0, -0.42f}); }
+    const auto about = [](pose::Vec a, float degrees) { const float h = degrees / 114.59156f, s = std::sin(h); return Quat{a.x * s, a.y * s, a.z * s, std::cos(h)}; };
+    auto now = rest;
+    for (const std::size_t u : {std::size_t{63}, std::size_t{68}}) { now[u].rot = about({1, 0, 0}, 80); now[u + 1].rot = about({1, 0, 0}, -60); }
+    for (float grip = 10; grip <= 90; grip += 20) {                 // both hands before him, more or less bent, and not alike
+        now[7].rot = about({0, 0, 1}, grip); now[8].rot = about({0, 0, 1}, 60);
+        now[37].rot = about({0, 0, 1}, -grip / 2); now[38].rot = about({0, 0, 1}, -40);
+        auto out = now;
+        pose::RestHands(out.data(), rest.data(), 1);
+        const auto end = [&](std::initializer_list<std::size_t> way) {
+            pose::Joint to;
+            for (const std::size_t i : way) {
+                const pose::Vec v = pose::Rotate(to.rot, out[i].pos);
+                to.pos = {to.pos.x + v.x, to.pos.y + v.y, to.pos.z + v.z};
+                to.rot = pose::Norm(pose::Mul(to.rot, out[i].rot));
+            }
+            return to;
+        };
+        for (const std::size_t u : {std::size_t{7}, std::size_t{37}}) {
+            const float s = u == 7 ? 1.f : -1.f;
+            const std::size_t hip = u == 7 ? 63 : 68;
+            const pose::Joint wrist = end({1, 5, 6, u, u + 1, u + 2}), elbow = end({1, 5, 6, u, u + 1}), knee = end({1, hip, hip + 1}), thigh = end({1, hip});
+            CHECK(std::fabs(wrist.pos.x - (thigh.pos.x - 0.03f * s)) < 0.01f && wrist.pos.y > 0.1f && wrist.pos.y < knee.pos.y);
+            CHECK(wrist.pos.z > knee.pos.z + 0.08f && wrist.pos.z < thigh.pos.z + 0.1f);
+            CHECK(elbow.pos.x * s > thigh.pos.x * s && elbow.pos.y < wrist.pos.y);                     // out and behind the hand
+            const pose::Vec fingers = pose::Rotate(wrist.rot, {s, 0, 0}), palm = pose::Rotate(wrist.rot, {0, 0, -1});
+            CHECK(fingers.y > 0.9f && palm.z < -0.9f);                                                 // along the thigh, palm down
+        }
+        const auto again = out;                                     // an animation that did not move the arms gives the same once more
+        pose::RestHands(out.data(), rest.data(), 1);
+        for (std::size_t i = 0; i < pose::kJoints; ++i) CHECK(Angle(out[i].rot, again[i].rot) < 0.5f);
+        out = now;
+        pose::RestHands(out.data(), rest.data(), 0);
+        CHECK(Angle(out[7].rot, now[7].rot) == 0);
+    }
+}
+// A seat on a cab: the vehicle looks along its own forward axis, turned a quarter; the cab leans a quarter about that axis.
+static void Joints() {
+    const double at[3] = {100, 200, 10};
+    const float axes[9] = {0, 1, 0, -1, 0, 0, 0, 0, 1};                    // right is y, forward is -x
+    const float still[12] = {1, 0, 0, 0.5f, 0, 1, 0, 2, 0, 0, 1, 3};
+    double p[3];
+    float r[9];
+    pose::OnJoint(still, at, axes, p, r);
+    CHECK(std::fabs(p[0] - 98) < 1e-5 && std::fabs(p[1] - 200.5) < 1e-5 && std::fabs(p[2] - 13) < 1e-5);
+    for (int i = 0; i < 9; ++i) CHECK(std::fabs(r[i] - axes[i]) < 1e-6f);
+    const float leans[12] = {0, 0, 1, 0, 0, 1, 0, 0, -1, 0, 0, 0};         // its right points down, its up to the right
+    pose::OnJoint(leans, at, axes, p, r);
+    const float want[9] = {0, 0, -1, -1, 0, 0, 0, 1, 0};
+    for (int i = 0; i < 9; ++i) CHECK(std::fabs(r[i] - want[i]) < 1e-6f);
+    CHECK(p[0] == 100 && p[1] == 200 && p[2] == 10);
+}
+// Seen from a head that is turned in its rest pose, up is still up.
+static void HeadThings() {
+    using namespace pose;
+    std::vector<Joint> rest(kJoints);
+    rest[31].rot = Norm({0.3f, -0.2f, 0.5f, 0.7f});
+    rest[kHead].rot = Norm({-0.6f, 0.1f, 0.2f, 0.4f});
+    const Vec v = Rotate(Mul(rest[31].rot, rest[kHead].rot), FromHead(rest.data(), {0, 0.008f, 0.02f}));
+    CHECK(std::fabs(v.x) < 1e-5f && std::fabs(v.y - 0.008f) < 1e-5f && std::fabs(v.z - 0.02f) < 1e-5f);
+}
+
 int main() {
+    HeadThings(); Hands();
     StepsAside();
     std::mt19937 rng(7);
     std::normal_distribution<float> n;
@@ -202,6 +278,7 @@ int main() {
     Limbs();
     Piece();
     Solid();
+    Joints();
     std::puts("ok");
     return 0;
 }

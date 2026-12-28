@@ -36,6 +36,7 @@ bind::Fn<u8*(void* unused, u16 id)> AmmoById{"throws", "Ammo_ById"};
 bind::Fn<u8*(void* unused, u16 id)> ProjectileById{"throws", "Projectile_ById"};
 bind::Fn<u8*(u8* projectile)> ResourceOf{"throws", "Projectile_Resource"};
 bind::Fn<void(u8* throwable)> Explode{"throws", "Throwable_Explode"};
+bind::Fn<void(u8* manager, u8* throwable)> Place{"throws", "Placed_Add"};
 bind::Fn<void(u8* throwable)> Reset{"throws", "Throwable_Reset"};
 bind::Fn<void(u8* behaviour)> AreaAttack{"throws", "Explosive_AreaAttack"};
 bind::Fn<i32(u8* context, u8* params)> RangeArea{"throws", "RangeArea_Add"};
@@ -49,9 +50,8 @@ bind::Var<u8*> GameWorld{"throws", "WorldPtr"};
 bind::Var<u8> TMissileMover{"throws", "RTTI_DSMissileMover"};
 bind::Var<u8> TThrowable{"throws", "RTTI_DSThrowableResource"};
 
-// Of a throwable: +0x558 0 flying, 1 exploded, 2 taken away; +0x580 where; +0xb18 it is one of those that lie and wait, of which the game keeps
-// a list for each weapon and ends the oldest: a copy in it would end the player's own.
-constexpr unsigned kState = 0x558, kPlace = 0x580, kPlaced = 0xB18;
+// Of a throwable: +0x558 0 flying, 1 exploded, 2 taken away; +0x580 where.
+constexpr unsigned kState = 0x558, kPlace = 0x580;
 constexpr std::size_t kParams = 0x414;
 
 // ---- the detours, on any thread
@@ -78,6 +78,7 @@ decltype(RangeArea)::Ptr o_range = nullptr;
 decltype(SmokeArea)::Ptr o_smoke = nullptr;
 decltype(AreaAttacker)::Ptr o_attacker = nullptr;
 decltype(Damage)::Ptr o_damage = nullptr;
+decltype(Place)::Ptr o_place = nullptr;
 
 bool IsA(u8* object, const bind::Var<u8>& type) {
     void* t = object ? reinterpret_cast<void* (*)(void*)>((*reinterpret_cast<void***>(object))[0])(object) : nullptr;
@@ -141,7 +142,7 @@ u8* OnCreate(u8* p) {
     l.level = static_cast<u8>(At<u32>(p, 0x90));
     l.a = At<float>(p, 0x94); l.b = At<float>(p, 0x98); l.c = At<float>(p, 0xA0);
     u8* e = o_create(p);
-    if (e && !At<u8>(e, kPlaced)) {
+    if (e) {
         s.id = At<Guid>(e, 0x10);
         std::lock_guard lock(g_mutex);
         if (g_seen.size() < 64) g_seen.push_back(s);
@@ -162,6 +163,8 @@ void OnExplode(u8* e) {
     std::lock_guard l(g_mutex);
     if (g_ended.size() < 256) g_ended.push_back(d);
 }
+// The list of what lies and waits for this player's signal. Were a copy in it, it would push out one of his own, and his signal would set it off.
+void OnPlace(u8* manager, u8* e) { if (t_making == Kind::none) o_place(manager, e); }
 // Also called later, from the update, so it does not go by t_bang.
 void OnAreaAttack(u8* behaviour) {
     if (KindOf(At<u8*>(behaviour, 0x50)) == Kind::player) { At<u8>(behaviour, 0xD0) = 1; ++g_blasts; return; }
@@ -210,7 +213,8 @@ public:
         const bool sees = hook::Install(Explode, &OnExplode, &o_explode) && hook::Install(Create, &OnCreate, &o_create);
         plays_ = sees && hook::Install(AreaAttack, &OnAreaAttack, &o_attack) && hook::Install(RangeArea, &OnRangeArea, &o_range) &&
                  hook::Install(SmokeArea, &OnSmokeArea, &o_smoke) && hook::Install(AreaAttacker, &OnAreaAttacker, &o_attacker) && hook::Install(Damage, &OnDamage, &o_damage);
-        if (!plays_) { state = FeatureState::failed; Note("a hook is missing: the others' grenades and rockets are not seen"); }
+        if (!plays_) { state = FeatureState::failed; Note("a hook is missing: the others' grenades and rockets are not seen"); return; }
+        if (!hook::Install(Place, &OnPlace, &o_place)) { state = FeatureState::degraded; Note("the others' grenades that wait for a signal are not seen"); }
     }
     void SessionStart() override { Forget(); }
 
@@ -333,7 +337,7 @@ public:
 private:
     struct Due { PlayerId from; bool end; u16 seq; double ms; Launch l; End e; std::deque<Course> course; };
     struct Sent { Guid id; u16 seq; bool own, steers; };
-    struct Copy { PlayerId from; u16 seq; Guid id; double ms; bool enemy; std::deque<Course> course; };
+    struct Copy { PlayerId from; u16 seq; Guid id; double ms; bool enemy, waits; std::deque<Course> course; };
 
     static double Clock() { return session::Up() ? session::Ms() : static_cast<double>(NowMs()); }
     static std::string Show(const Launch& l) {
@@ -392,7 +396,7 @@ private:
         std::erase_if(copies_, [&](const Copy& c) {
             u8* e = FindEntity(nullptr, &c.id);
             if (!e || At<u32>(e, kState) != 0) return true;
-            if (now - c.ms < 20000 && (c.from == players::kEcho || std::find(here.begin(), here.end(), c.from) != here.end())) return false;
+            if ((c.waits || now - c.ms < 20000) && (c.from == players::kEcho || std::find(here.begin(), here.end(), c.from) != here.end())) return false;
             stop.push_back(e);
             return true;
         });
@@ -412,7 +416,7 @@ private:
         }
         for (u8* e : stop) { Reset(e); ++counters["silent"]; }
     }
-    const char* Refuse(const Due& d, u8*& thrower) const {
+    const char* Refuse(const Due& d, u8*& thrower, bool& waits) const {
         const Launch& l = d.l;
         if (l.area != g_world.area) return "not_here";
         const double at[3] = {l.from[0] + l.at[0], l.from[1] + l.at[1], l.from[2] + l.at[2]};
@@ -426,19 +430,22 @@ private:
         u8* set = sets ? At<u8*>(sets, 0) : nullptr;
         u8* ammo = AmmoById(nullptr, l.ammo);
         if (!set || !ammo || At<u16>(ammo, 0x22) != l.projectile) return "unknown";
-        if (At<u8>(set, 0x3B) || At<u8>(ammo, 0x162)) return "placed";
+        waits = At<u8>(set, 0x3B) || At<u8>(ammo, 0x162);
+        if (waits && !o_place) return "placed";
         u8* projectile = ProjectileById(nullptr, l.projectile);
         u8* resource = projectile ? ResourceOf(projectile) : nullptr;
         if (!IsA(resource, TThrowable)) return "not_loaded";
         u8* world = *GameWorld;
         if (!world || std::abs(static_cast<i64>(At<u32>(world, 0x4AB0)) - static_cast<i64>(At<u32>(world, 0x4B68))) < 200) return "full";
-        if (copies_.size() >= throws::kMostCopies || std::count_if(copies_.begin(), copies_.end(), [&](const Copy& c) { return c.from == d.from; }) >= throws::kMostEach) return "full";
+        const auto count = [&](bool all) { return static_cast<unsigned>(std::count_if(copies_.begin(), copies_.end(), [&](const Copy& c) { return c.waits == waits && (all || c.from == d.from); })); };
+        if (count(true) >= throws::kMostCopies || count(false) >= throws::kMostEach) return "full";
         return nullptr;
     }
     void Play(const Due& d, double now) {
         const Launch& l = d.l;
         u8* thrower = nullptr;
-        if (const char* why = Refuse(d, thrower)) { ++counters[why]; return; }
+        bool waits = false;
+        if (const char* why = Refuse(d, thrower, waits)) { ++counters[why]; return; }
         alignas(16) u8 p[kParams + 12]{};
         InitParams(p);
         std::memset(p + 0x130, 0xFF, 8);                   // no target: it is told its course
@@ -460,7 +467,7 @@ private:
             e = CreateMissile(p);
         }
         if (!e) { ++counters["full"]; return; }
-        copies_.push_back({d.from, d.seq, At<Guid>(e, 0x10), now, l.enemy != 0, d.course});
+        copies_.push_back({d.from, d.seq, At<Guid>(e, 0x10), now, l.enemy != 0, waits, d.course});
         ++counters["played"];
         played_ = Json().Int("from", d.from).Num("away", Dist(t.pos, g_world.pos), 1).Raw("launch", Show(l)).Object();
     }

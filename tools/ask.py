@@ -2,12 +2,14 @@
 Prints one line per answer. `until <path>=<value> [s]` waits for a value of the status. `run {"kill": "g1"}`: a step of the run itself
 (kill, quit, start: docs/testenv.md); it returns when that is done."""
 import json, os, sys, time
+import turn
 args = sys.argv[1:]
 game = None
 if args and args[0] == "-g":
     game = args[1]; args = args[2:]
 runs = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "testenv-runs")
 def step(json_text):
+    turn.check()
     run = os.path.join(runs, max(d for d in os.listdir(runs) if d[:2] == "20")); f = os.path.join(run, "next-step.json")
     with open(f + ".tmp", "w", encoding="utf-8") as o: o.write(json_text)
     os.replace(f + ".tmp", f)
@@ -20,6 +22,7 @@ pipes = [p for p in os.listdir(r"\\.\pipe") if p.startswith("st2-") and (game is
 if not pipes:
     sys.exit("no game is running")
 def ask(line):
+    turn.check()
     for _ in range(50):
         try:
             with open(r"\\.\pipe\%s" % pipes[0], "r+b", buffering=0) as f:

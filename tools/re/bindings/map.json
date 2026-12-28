@@ -38,5 +38,37 @@
   "proto": "void(component* rcx, int slot edx, {int count; int capacity; {float4 from, to, look}* data}* r8)",
   "confidence": "proven",
   "note": "one slot takes 159 pieces (*(slot+8)+0x278 points), shows itself; the list is only read; look {1,1,1,1} for a straight piece"
+ },
+ {
+  "name": "MarkerIcon_Size",
+  "kind": "func",
+  "va": "0x1417cc0b0",
+  "proto": "float(widget* rcx, int slot edx)",
+  "confidence": "proven",
+  "note": "size of one icon, 0 = not drawn; icon = *(widget+0xb8+slot*8): +4 u16 type, +8 u64 id, +0x10 DSMarker*. In the HUD it asks the marker which of the fade timers of a scan is the icon's; without a marker it is one that never runs. Three jobs at a time, a slot each"
+ },
+ {
+  "name": "MarkerHud_Focus",
+  "kind": "func",
+  "va": "0x1417e0a80",
+  "proto": "void(hud* rcx, tick* rdx)",
+  "confidence": "proven",
+  "note": "hands the icon in the middle of the screen on to the scanner's prompts: +0x3ad20 DSMarker*, +0x3ad28 u16 type, +0x3ad30 float4 place; read here only. The 256 slots it was chosen from: hud+0x1b0, 0x230 each, +0 u64 id, +8 u16 type, +0x28 u8 used, +0x29 u8 shown, +0x30 float3 pixels from the middle, +0x50 float4 place"
+ },
+ {
+  "name": "Compass_Tick",
+  "kind": "func",
+  "va": "0x14164b770",
+  "proto": "void(compass* rcx, float dt xmm1)",
+  "confidence": "proven",
+  "note": "+0x2360 u8 state (0 closed), +0x2450 the HUD's marker widget whose icons it collects. Type 0x110 only with a DSMarker whose +0x30 bit 0 is set, which its plate looks up again by type and id in the manager's array"
+ },
+ {
+  "name": "Marker_Name",
+  "kind": "func",
+  "va": "0x140c06a00",
+  "proto": "char**(DSMarker* rcx, char** out rdx)",
+  "confidence": "proven",
+  "note": "makes a counted string in *out, which holds none before: the letter of the group and the number, or the letter alone for the only marker of the player's own group; the letter and '(dummy)' for number 0 otherwise"
  }
 ]

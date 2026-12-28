@@ -19,7 +19,7 @@ template <class A, class B> double Apart(u16 area_a, const A* a, u16 area_b, con
 
 namespace shared_world {
 
-constexpr u8 kCrater = 45;                      // the craters' table, by the hash of the place's GUID; the structures read it as well
+constexpr u8 kCrater = 46;                      // the craters' table, by the hash of the place's GUID; the structures read it as well
 #pragma pack(push, 1)
 struct CraterWire {
     Guid place;
@@ -55,6 +55,31 @@ inline bool TakenTooEarly(const std::vector<CraterWire>& craters, u16 area, cons
     }
     return closed;
 }
+
+// A section of a road, or of a monorail (which is never "not done"). Rain wears it from 100 down; at 0 the game takes a road away again.
+struct Track {
+    bool done = false;
+    float condition = 0;
+};
+constexpr float kFullTrack = 100;
+enum class TrackDo : u8 {
+    nothing,
+    tell_done, tell_mended,            // this player's game did it, and the host does not know yet
+    finish, take_back, wear            // the game has to come to what is wanted
+};
+// Guest. here: as it is; last: as it was when it was looked at before, or was set to; want: the table's row, or, while there is none, what the world
+// was loaded with; waiting: a word of this player about it is on its way, so the table is not up to date. Rain wears it in every game, but only the
+// host's counts. Nothing but this player's work makes it better.
+inline TrackDo GuestTrack(const Track& here, const Track& last, const Track& want, bool waiting) {
+    if (here.done && !last.done && !want.done) return TrackDo::tell_done;
+    if (here.done && last.done && here.condition > last.condition + 0.5f) return TrackDo::tell_mended;
+    if (waiting) return TrackDo::nothing;
+    if (here.done != want.done) return want.done ? TrackDo::finish : TrackDo::take_back;
+    return here.done && std::fabs(here.condition - want.condition) > 1 ? TrackDo::wear : TrackDo::nothing;
+}
+// Host: worth telling?
+inline bool TrackMoved(const Track& here, const Track& told) { return here.done != told.done || (here.done && std::fabs(here.condition - told.condition) >= 2); }
+inline float Mended(float condition, float by) { return std::clamp(condition + by, 0.f, kFullTrack); }
 
 // Host: whose a structure is. The save's have no creator in the table; the ones the host's own game calls its own are the host's.
 inline PlayerId CreatorOf(PlayerId known, bool own_here, PlayerId host) { return known == kNobody && own_here ? host : known; }

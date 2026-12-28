@@ -2,9 +2,12 @@
 // Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 #pragma once
 // The decisions about cargo that need neither the game nor the line: tests/cargo_tests.cpp.
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "../../core/replica.hpp"
 
@@ -27,7 +30,11 @@ struct State {
     i16 rot[9]{};
     u16 order = 0;
     float cond[3]{};         // case, contents, amount
+    PlayerId driver = kNobody;   // carrier: who drives it, while somebody does. `pos` is old then
+    u8 ammo[30]{};           // a weapon's: kind, magazine and rest of up to six sorts, as the game saves them. A field of its own on the line, few pieces have it
+    bool armed() const { for (const u8 a : ammo) if (a) return true; return false; }
 };
+constexpr std::size_t kPlainState = offsetof(State, ammo);
 struct Kind { u32 name = 0; u64 mission = 0, second = 0, host_id = 0, look[2]{}; };   // look: the colour of its case, for games that have no record of it
 enum OpKind : u8 { kOpNew = 1, kOpSet = 2, kOpAnswer = 3 };     // kEvCargo: a guest's question, the host's answer
 struct Op { u8 op = 0; u32 seq = 0; u64 net = 0; u32 base = 0; State st; Kind kind; };
@@ -53,6 +60,20 @@ inline bool Wheels(u8 ctype) { return ctype >= 4 && ctype <= 6; }
 inline bool Global(u8 ctype) { return ctype >= kShelf && ctype <= kBackup; }    // one per game
 // Every game makes loads of its own for its porters and bandits and deletes the ones it finds there: that says nothing about the host's.
 inline bool NpcLoad(const State& s) { return s.where == kCarrier && Npc(s.ctype); }
+// One piece of the table as a number, to compare games. Porters walk all day and their loads' places are told now and then: two games asked one after the
+// other would differ again and again without any fault, so what lies on a porter counts by its slot alone.
+inline u64 RowHash(u64 net, const Kind& kind, const State& w) {
+    struct { u64 net, carrier, mission; i64 pos[3]; u32 name, rev; u16 area; u8 where, holder, slot, ctype; } k{};
+    static_assert(sizeof k == 64);
+    k.net = net; k.carrier = w.carrier; k.mission = kind.mission; k.name = kind.name;
+    k.where = w.where; k.holder = w.holder; k.slot = w.slot; k.ctype = w.ctype;
+    if (!NpcLoad(w)) {
+        k.rev = w.rev;
+        k.area = w.area;
+        for (int i = 0; i < 3; ++i) k.pos[i] = std::llround(w.pos[i] * 100);
+    }
+    return Hash(&k, sizeof k);
+}
 
 // Host: does a change of place take the piece away from where others see it? One that still falls or rolls near `at` (where it was put)
 // does not: who picks it up meanwhile is not late.
@@ -65,6 +86,33 @@ inline bool Moved(const State& was, const State& now, const double* at) {
 inline bool JustTaken(const State& want, const State& had, const State& now) {
     if (now.where != kPlayer || had.where != want.where) return false;
     return had.where == kGround ? !Moved(had, want, had.pos) : had.where == kCarrier && !PlaceDiffers(had, want, 0);
+}
+
+// While the line is down nobody hears of what a guest does. His word counts when he is back, unless the table moved the piece meanwhile.
+// `asked_from`: what the table had when he asked for a change and got no answer.
+inline bool StillStands(const State& want, const State& asked_from) { return want.where != kGone && !PlaceDiffers(want, asked_from, 0.1); }
+// A change he sees meanwhile is his when he has or had the piece, or when it happens beside him; the rest is this game's own doing.
+inline bool ByHand(const State& had, const State& now, bool near_me) {
+    if (had.where > kCarrier || now.where > kCarrier || (now.where == kCarrier && Npc(now.ctype)) || !PlaceDiffers(had, now, 0.5)) return false;
+    return now.where == kPlayer || had.where == kPlayer || near_me;
+}
+
+// The carriers of a kind in this game, seen from what a state says of one: which is it? `here`: the number it is known by, or 0.
+// While somebody drives it, the place in the state is old: it is what he drives here as well.
+struct Seen { u64 id = 0; bool driven = false; double off = 0; };       // driven: by the one whom the state names
+inline int Which(const std::vector<Seen>& all, u64 here, const State& s, bool& sure) {
+    int best = -1;
+    double best_d = Wheels(s.ctype) ? 8 : 3, next_d = 1e9;
+    sure = false;
+    for (int i = 0; i < static_cast<int>(all.size()); ++i) if (here && all[i].id == here) return i;
+    for (int i = 0; i < static_cast<int>(all.size()); ++i) {
+        const Seen& c = all[i];
+        if (c.driven && s.driver != kNobody) { sure = true; return i; }
+        if (c.off < best_d) { next_d = best >= 0 ? best_d : next_d; best = i; best_d = c.off; }
+        else next_d = std::min(next_d, c.off);
+    }
+    sure = best >= 0 && s.driver == kNobody && best_d < 3 && next_d > best_d + 1.5;
+    return best;
 }
 
 // A guest looks at his world for the first time in a session. His copies of the equipment ended in the table with his place there, or

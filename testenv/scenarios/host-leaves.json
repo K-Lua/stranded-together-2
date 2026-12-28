@@ -1,0 +1,22 @@
+{
+ "text": "The host's game is gone while the guest loads the world: he comes back to his menu, and both meet again",
+ "user_settings": true,
+ "timeout": 900,
+ "stagger": 3,
+ "leave_cpus": 4,
+ "games": [
+  {"name": "host", "save": "complete-100", "set": {"game": {"start": "continue"}}},
+  {"name": "g1", "set": {"game": {"start": "join"}}}
+ ],
+ "steps": [
+  {"wait": "transfer.take == loading", "game": "g1", "timeout": 300, "text": "the guest loads the world"},
+  {"kill": "host", "text": "the host's game dies"},
+  {"wait": ["game_state.phase == title", "title.ready == true"], "game": "g1", "timeout": 120, "text": "the guest is back in his menu"},
+  {"check": "errors.# == 0", "game": "g1", "text": "no errors"},
+  {"shot": "alone", "game": "g1"},
+  {"start": "host", "text": "the host starts again"},
+  {"wait": ["game_state.phase == world", "session.players == 2", "players.*.state == here"], "timeout": 300, "text": "both in the world"},
+  {"check": "errors.# == 0", "text": "no errors"},
+  {"shot": "together"}
+ ]
+}

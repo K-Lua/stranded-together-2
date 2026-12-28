@@ -24,6 +24,26 @@ constexpr bool AtPlayer(bool was, double metres) { return metres < (was ? 4 : 2)
 // thinks in every game (plain) is with whoever it is at, even if the owner has it in sight.
 constexpr bool Leaves(bool plain, bool owner_fights, bool owner_sees, u64 held) { return !owner_fights && (plain ? held > 500 : !owner_sees && held > 3000); }
 
+// Two players fight one enemy: he sees only the one whose game thinks for him. So he goes to the other as soon as that one is clearly nearer,
+// as he would turn to him if he saw both. Clearly, or he would go back and forth, and forget each time what he was about.
+constexpr bool TurnsTo(double owner, double other, u64 held) { return held > 8000 && other + 5 < owner && other < owner * 0.6; }
+
+// A boss goes for one player: the one whose game leads it. Who gets it next, or nobody: it stays. Everybody who fights it or stands near has
+// his turn, whoever waited longest first, so that none of them is safe beside it; a player who is dead or gone gives it up at once.
+struct Turn { PlayerId who; bool can, fights; double metres; u64 last_ms; };   // last_ms: when he had it last, 0 never
+constexpr u64 kBossTurn = 15000;
+inline PlayerId NextTurn(const std::vector<Turn>& all, PlayerId owner, u64 held) {
+    bool stays = false;
+    for (const Turn& t : all) stays |= t.who == owner && t.can;
+    if (stays && held < kBossTurn) return kNobody;
+    const Turn* best = nullptr;
+    for (const Turn& t : all) {
+        if (t.who == owner || !t.can || (stays && !t.fights && t.metres > 50)) continue;
+        if (!best || t.last_ms < best->last_ms || (t.last_ms == best->last_ms && t.metres < best->metres)) best = &t;
+    }
+    return best ? best->who : kNobody;
+}
+
 // One enemy here against the table's word on it. Every change of the word has a new serial, one higher.
 enum class Word { same, tell, fell, wait, stale };   // tell: this game knows better. stale: down here since before we knew it, alive in the table
 struct Fate {

@@ -9,7 +9,7 @@ enum ObjType : u8 {
     kPlayers = kTypePlayer,     // 1: node.cpp's list
     kPresence = 2,              // made(player, 0): where a player is and what they are doing
     kBody = 3,                  // made(player, 0): pose, fast
-    kLook = 4,                  // made(player, 0): model, gear, load on the back
+    kLook = 4,                  // made(player, 0): the character, and how his suit looks
     kGear = 6,                  // made(player, n): what the player wears and carries
     kSession = 5,               // 0: what world the host plays
     kPins = 7,                  // made(player, 0): the player's own markers on the map
@@ -19,6 +19,7 @@ enum ObjType : u8 {
     kQpid = 22,
     kHousehold = 23,
     kScene = 24,
+    kCorpus = 25,
     kEnemy = 30,
     kCamp = 31,
     kBoss = 32,
@@ -27,7 +28,9 @@ enum ObjType : u8 {
     kWeather = 42,
     kRoad = 43,
     kPickup = 44,
+    kRider = 45,                // the vehicle's number: who sits beside its driver
 };
+constexpr unsigned kLookFields = 2;             // whoever registers fewer never has the host's table, and is sent it again and again
 enum EventId : u16 {
     kEvSave = 100,              // bulk: a world to load
     kEvSaveAsk = 101,
@@ -39,6 +42,8 @@ enum EventId : u16 {
     kEvChat = 150,
     kEvShot = 160,
     kEvThrow = 161,
+    kEvGlow = 162,
+    kEvShells = 163,
 };
 
 // Where a player is. Phase numbers: see kPhaseNames.
@@ -46,13 +51,14 @@ enum EventId : u16 {
 struct PresenceWire {
     u16 area = 0;
     u8 phase = 0;
-    u8 flags = 0;
+    u8 flags = 0;               // kInSession, kNewGame
     double pos[3]{};
     u64 bits[2]{};
     u16 last_area = 0;          // where he was last seen out in the session's world: presence_rules.hpp. 0: nowhere yet
     double last_pos[3]{};
 };
 #pragma pack(pop)
+constexpr u8 kInSession = 1, kNewGame = 2;    // he stands in the session's world; the host answers the questions of a new game
 enum class Phase : u8 { boot, title, loading, world, cutscene, room, dead, count };
 inline constexpr const char* kPhaseNames[] = {"boot", "title", "loading", "world", "cutscene", "room", "dead"};
 } // namespace st2

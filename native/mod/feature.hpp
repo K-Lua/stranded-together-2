@@ -32,6 +32,7 @@ public:
     virtual void SessionStart() {}                // a new session is up (also after a reconnect with another player number)
     virtual void Before(float dt) { (void)dt; }   // before the game's update: apply what others did
     virtual void After(float dt) { (void)dt; }    // after it: publish what happened here
+    virtual void Stopped() {}                     // it faulted too often and is not called again: what its hooks go by must leave the game its own way
     virtual std::string Command(const std::vector<std::string>& args) { (void)args; return Fail("unknown command"); }  // JSON
     static bool Acting();                         // a session is up, and the world loaded here is the session's
     static std::string Fail(const std::string& why);
@@ -43,7 +44,8 @@ public:
     std::string note;                             // guarded by the status lock: use Note()
     void Note(const std::string& text);
     std::map<std::string, i64> counters;          // game thread only; copied for the status
-    unsigned faults = 0;
+    unsigned faults = 0;                          // since the session began, or without a break of 10 minutes
+    u64 fault_ms = 0;
 };
 std::vector<Feature*>& Features();                // by order
 Feature* FindFeature(const std::string& name);

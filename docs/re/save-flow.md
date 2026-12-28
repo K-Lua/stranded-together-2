@@ -188,6 +188,9 @@ success, so scripts and menus that wait for a save do not hang. Dropping the cal
 - each such save overwrites the buffer. Do not let it run between steps 4 and the restore: refuse StartSave while a blob is pending.
 - "reload last save" then restores the guest's own Memory save. In co-op route game over through the mod instead (section 9).
 
+Three things keep a guest's own files safe, each by itself: his folders are the sandbox (`redirect` is always on for a guest, common.cpp and boot.cpp); `SlotFor` (transfer_rules.hpp) sends
+every save to the memory slot by the role alone, whoever starts it; and a game keeps the role it was started with: an invitation accepted by a host is refused (`Node::Join`), he has to quit first.
+
 `profile.dat` is still written by 0x140687240 (options, difficulty). The sandbox catches it.
 
 ## 6. Title and starting a game without input
@@ -270,8 +273,8 @@ never assume a request worked. Snapshotting while the game would refuse is a ris
 still ask 0x140B65350 and wait up to a limit.
 
 **There is no autosave by time** (read in code), and beginning an order is no reason either: in about 100 starts in our logs 3 were followed by a save. So the mod saves by itself:
-a memory save (section 5) on the host, at least 3 minutes after the last save or load, once structures, orders, the network, points, roads or players' vehicles differ from those at the last save
-(`AutoSave` in transfer.cpp). It waits while a menu is open, during scenes, death and loads, and while the refusal mask holds anything but bits 0 and 21 (bit 3 = he rides).
+a memory save (section 5) on the host, at least 3 minutes after the last save or load (1 minute with others in the session), once structures, orders, the network, points, roads or players' vehicles differ from those at the last save
+(`AutoSave` in transfer.cpp). It waits while a menu is open, during scenes, death and loads, and while the refusal mask holds anything but bits 0 and 21 (with others in the session also 2, 3 and 34: an enemy's area, a drive).
 `status` shows `unsaved`, `saved_s`, `save_held_by`, `kept` (the mod's file for what is played now, empty: none yet) and `kept_s` (its age) under `transfer`.
 
 **The mod's own files** (rules in session_save.hpp and transfer_rules.hpp, the disk in session_file.hpp). With ten autosaves the game writes over the oldest, so a save of the mod among them
@@ -296,6 +299,7 @@ is a hash of the SteamID64; the number itself is in no log.
   it: after a start the game's newest file is loaded this way (type 0x7F, slot -2), so without that a copy for a guest would become the host's last save. A load gets its world when its entry
   is the first one: before that a save may still be on its way from the same buffer to its file.
 - A copy for a guest waits up to 20 s while the host fights, falls or is in danger (`kBadMoment`); the mod's own save waits for all reasons but 21.
+- A spot (`save from`, architecture.md) carries the number of the save it was made from, which may be one of a session: `Played::Spot` takes that number over, and nothing played from it reaches a file.
 - The game's "last save" fields (+0x220/+0x221) name the memory slot after the mod's save, so "load the last save" after a death leads to it. They are set when a save is finished and in the
   restore of a load (0x1406BE860), not when RequestLoad is called. A retry point (type 0x10) does not set them.
 - A save counts as done only when an entry was made and result +0x193, cleared at that moment, is 1. Dropped or failed: asked again after 30 s. A load counts as begun only when there is an
@@ -341,6 +345,19 @@ Send each player's state bits (both u64) at a low rate, so all N games know who 
 Game over: the bits are 14 and 41; reloads run through `ReloadLast` 0x140B65820, 0x14067B1B0 and 0x140B14723 (inside 0x140B13E60),
 all ending in RequestLoad. For a guest, hold any RequestLoad the mod did not start and ask the host what to do.
 Never discard one silently: the game-over screen waits for it.
+
+**What the host's death takes from the others.** An ordinary death loads nothing: he goes through the Seam (player-entity.md, section 8), and the world stays as it is for everybody (LIVE). A load, and with it a
+step back for all, comes from three ways only:
+
+| Way | What is loaded | What is lost |
+|---|---|---|
+| "Load the last save", in the menu or out of the Seam | the mod's or the game's last save, whichever is newer | with others in the session about a minute, if a save was possible |
+| A mission's game over (0x1413C4D40; at its end 0x1413C4F40) | the game: the last save if it is a file of this mission and stage (0x1413C1F40), else a checkpoint file of them (0x1413C1C60), else the newest file; never the memory slot (READ IN CODE). The mod, with others in the session: its own last save, when no file is newer (LIVE: the host is back after 2 s, his guests with him) | as above. If the next game over comes within five minutes, the game's file: a save can lie too close to the end |
+| He picks an older save | that one | his choice |
+
+The world as it is at that moment cannot be taken instead: the mission is lost in it (its state, the destroyed cargo, a count of deaths), so the load would lead straight back into the
+game over. Nor can what the others did since be put over the loaded world: the save has Sam's cargo, the materials and the orders of its own moment. A structure or a delivery added to that would leave
+the materials in his hands as well, and an order both delivered and still carried. So the mod keeps the last save young instead.
 
 ## 10. Design for N players
 

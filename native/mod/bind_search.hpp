@@ -26,6 +26,17 @@ struct Sig {
         return true;
     }
 };
+// A line of bindings.gen.inc. next: the signature is of an instruction that names the thing, with 4 bytes at disp, counted from next.
+// align: the game rounds what it names down to this, for the thing lies somewhere in a larger buffer.
+struct Known { const char* name = nullptr; std::uint32_t rva = 0; const char* sig = ""; std::uint32_t disp = 0, next = 0, align = 0; };
+inline const std::uint8_t* Target(const Known& k, const std::uint8_t* at) {
+    if (k.next) {
+        std::int32_t d;
+        std::memcpy(&d, at + k.disp, 4);
+        at += k.next + static_cast<std::ptrdiff_t>(d);
+    }
+    return k.align ? reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(at) & ~static_cast<std::uintptr_t>(k.align - 1)) : at;
+}
 struct Wanted {
     Sig sig;
     const std::uint8_t* at = nullptr;      // the first place

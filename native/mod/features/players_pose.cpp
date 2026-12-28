@@ -132,6 +132,54 @@ void Fit::Apply(const Pose& p, Joint* out) const {
     }
 }
 
+Vec FromHead(const Joint* rest, const Vec& way) {
+    std::array<Joint, kJoints> at;
+    Place(rest, at);
+    return Rotate(Inv(at[kHead].rot), way);
+}
+void RestHands(Joint* joints, const Joint* rest, float weight) {
+    if (!(weight > 0)) return;
+    std::array<Joint, kJoints> at;
+    Place(joints, at);
+    const Vec up{0, 0, 1};
+    for (int side = 0; side < 2; ++side) {
+        const std::size_t u = static_cast<std::size_t>(kUpper[side]), hip = static_cast<std::size_t>(kUpper[2 + side]), fingers = u + 3;
+        const Vec inward = Unit(at[side ? 63 : 68].pos - at[hip].pos), thigh = at[hip + 1].pos - at[hip].pos;
+        const Vec shoulder = at[u].pos, upper = at[u + 1].pos - shoulder, lower = at[u + 2].pos - at[u + 1].pos;
+        const float a = Length(upper), b = Length(lower);
+        if (!(a > 0.05f && b > 0.05f && Length(thigh) > 0.05f)) return;
+        // The wrist over the thigh, the elbow out, back and a little down.
+        const Vec way = at[hip].pos + thigh * 0.6f + up * 0.09f + inward * 0.03f - shoulder, to = Unit(way);
+        const float reach = std::clamp(Length(way), std::fabs(a - b) + 0.02f, (a + b) * 0.98f);
+        const Vec back = Unit(Cross(up, inward)) * (side ? -1.f : 1.f), pole = inward * -0.7f + back * 0.5f + up * -0.2f;
+        const float along = (a * a - b * b + reach * reach) / (2 * reach);
+        const Vec elbow = to * along + Unit(pole - to * Dot(pole, to)) * std::sqrt(std::max(0.f, a * a - along * along));
+        const Vec bend = Cross(upper, lower), bent = Cross(elbow, to * reach - elbow);
+        // The upper arm turns with the plane the arm bends in. The forearm starts from rest: what was rolled before is not rolled once more.
+        const Quat turn = Turn(upper, elbow);
+        const Vec plane = Rotate(turn, bend), axis = Unit(elbow);
+        const Quat first = Norm(Mul(Length(bend) > 1e-4f ? About(axis, std::atan2(Dot(axis, Cross(plane, bent)), Dot(plane, bent))) : Quat{}, Mul(turn, at[u].rot)));
+        const Quat straight = Mul(first, rest[u + 1].rot);
+        Quat second = Norm(Mul(Turn(Rotate(straight, joints[u + 2].pos), to * reach - elbow), straight));
+        // The hand lies on the thigh: the fingers along it, the thumb to the inside, which has the palm down.
+        const Vec middle = Unit(rest[fingers + 6].pos), across = rest[fingers + 3].pos - rest[fingers + 13].pos;
+        const Vec thumb = across * (Dot(across, rest[fingers].pos) < 0 ? -1.f : 1.f);
+        const Vec ahead = Unit(Unit(thigh) + inward * 0.25f + up * -0.1f);
+        const Quat aim = Turn(middle, ahead);
+        const Vec side_is = Rotate(aim, thumb), side_be = inward - ahead * Dot(inward, ahead);
+        const Quat hand = Norm(Mul(About(ahead, std::atan2(Dot(ahead, Cross(side_is, side_be)), Dot(side_is, side_be))), aim));
+        // Most of the hand's roll belongs to the forearm, or the wrist is wrung out.
+        const Quat off = Mul(Mul(Inv(second), hand), Inv(rest[u + 2].rot));
+        const Vec bone = Unit(joints[u + 2].pos);
+        const float roll = 2 * std::atan2(off.x * bone.x + off.y * bone.y + off.z * bone.z, off.w);
+        second = Norm(Mul(second, About(bone, std::remainder(roll, 6.2831853f) * 0.7f)));
+        joints[u].rot = Blend(joints[u].rot, Norm(Mul(Inv(at[static_cast<std::size_t>(kParent[u])].rot), first)), weight);
+        joints[u + 1].rot = Blend(joints[u + 1].rot, Norm(Mul(Inv(first), second)), weight);
+        joints[u + 2].rot = Blend(joints[u + 2].rot, Norm(Mul(Inv(second), hand)), weight);
+        for (std::size_t i = fingers; i < fingers + 17; ++i) joints[i].rot = Blend(joints[i].rot, rest[i].rot, weight);
+    }
+}
+
 void Pack(const Quat& in, u8 out[6]) {
     const Quat q = Norm(in);
     const float v[4] = {q.x, q.y, q.z, q.w};
@@ -249,5 +297,12 @@ bool Read(const Bytes& field, u8 piece, PiecePose& p) {
         }
     }
     return r.done();
+}
+void OnJoint(const float* m, const double* pos, const float* r, double* out, float* axes) {
+    for (int i = 0; i < 3; ++i) {
+        out[i] = pos[i];
+        for (int k = 0; k < 3; ++k) out[i] += m[4 * k + 3] * r[3 * k + i];
+        for (int a = 0; a < 3; ++a) axes[3 * a + i] = m[a] * r[i] + m[4 + a] * r[3 + i] + m[8 + a] * r[6 + i];
+    }
 }
 } // namespace st2::pose

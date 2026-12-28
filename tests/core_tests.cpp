@@ -94,7 +94,7 @@ static void Chaos(unsigned n, unsigned things, u64 ms, const Weather& weather, u
     CHECK(told);
     w.Run(6000);
     for (const PeerStatus& s : w.games[0].node->Status()) for (auto& [t, h] : s.health) CHECK_EQ(h.heals, 0u);
-    std::printf("%u players: %llu packets, %.0f KB/s up from the host\n", n, (unsigned long long)w.net.sent, static_cast<double>(w.net.up[100]) / static_cast<double>(w.net.now - 1000));
+    std::printf("%u players: %llu packets, %.0f KB/s up from the host\n", n, (unsigned long long)w.net.sent, static_cast<double>(w.net.up[100]) / static_cast<double>(w.net.now - Net::kStart));
 }
 
 static void TestLink() {
@@ -228,7 +228,7 @@ static void TestLeave() {
     w.R(5).Create(MakeKey(kBody, MadeId(me, 1)));
     w.R(5).Create(MakeKey(kThing, MadeId(me, 1)));
     Settle(w);
-    w.games[5].node->Close(w.net.now);
+    w.games[5].node->Close(w.Now(w.games[5]));
     w.games[5].node.reset();
     CHECK(w.Until(15000, [&] { return w.games[0].node->Players().size() == 7; }));
     Settle(w);
@@ -269,7 +269,7 @@ static void Place(Going how, const Weather& all, const Weather& his, u64 gap, bo
     if (how == Going::away) { w.games[5].node.reset(); w.Run(12000); }
     if (deaf) { w.net.cut[107] = true; w.Run(50); }
     Body old{w, 5, MakeKey(kBody, MadeId(place, 0)), 6000};
-    if (how == Going::goodbye) { w.games[5].node->Close(w.net.now); w.games[5].node.reset(); }
+    if (how == Going::goodbye) { w.games[5].node->Close(w.Now(w.games[5])); w.games[5].node.reset(); }
     if (how == Going::banned) {   // he does not know it yet: what he still says is on its way for a second
         w.net.special[105] = {0, 0, 500, 500};
         w.Run(1500, [&] { old.Step(); });
@@ -283,7 +283,7 @@ static void Place(Going how, const Weather& all, const Weather& his, u64 gap, bo
         for (int i = 0; i < 400 && w.games[8].node->state() != Node::State::up; ++i) run(20, &first);
         run(100, &first);
         CHECK_EQ(w.games[8].node->self(), place);
-        w.games[8].node->Close(w.net.now);
+        w.games[8].node->Close(w.Now(w.games[8]));
         w.games[8].node.reset();
         w.Start(9);
     }
@@ -335,7 +335,7 @@ static void Churn(u32 seed) {
         const unsigned i = 1 + w.net.rng() % 9;
         switch (w.net.rng() % 4) {
         case 0: fresh(i); break;
-        case 1: if (w.games[i].node) w.games[i].node->Close(w.net.now); w.games[i].node.reset(); break;
+        case 1: if (w.games[i].node) w.games[i].node->Close(w.Now(w.games[i])); w.games[i].node.reset(); break;
         case 2: cut[i] = w.net.now + 1000 + w.net.rng() % 14000; w.net.cut[100 + i] = true; break;
         default: if (!w.games[i].node) fresh(i);
         }
@@ -590,6 +590,8 @@ static void TestLossy() {
         Carry(n, {"14 % lost, after a quiet minute", {0.14, 0, 25, 5}, 60000});
         Carry(n, {"2 % lost, jitter", {0.02, 0, 25, 60}});
         Carry(n, {"a longer way", {0.005, 0, 25, 5}, 0, 60});
+        Carry(n, {"100 ms jitter", {0.005, 0, 25, 100}});
+        Carry(n, {"250 ms jitter", {0.005, 0, 25, 250}, 0, 0, 0, 0, 60, 1000});
     }
     Carry(2, {"2 Mbit/s, the host stands still", {0.005, 0, 25, 5}, 0, 0, 3000, 2, 30, 400});
 }
@@ -639,7 +641,7 @@ static void TestChanges() {
     w.Run(500);
     const auto step = [&](ObjKey key, bool there) {   // the host's game stands still: nobody takes the changes
         if (there) r.Create(key); else r.Remove(key);
-        for (const u64 end = w.net.now + 500; w.net.now < end; w.net.now += 4) for (Game& g : w.games) g.node->Tick(w.net.now);
+        for (const u64 end = w.net.now + 500; w.net.now < end; w.net.now += 4) for (Game& g : w.games) g.node->Tick(w.Now(g));
         CHECK_EQ(w.R(0).Find(key) != nullptr, there);
     };
     for (const bool there : {false, true, false}) step(k, there);
@@ -670,6 +672,15 @@ static void TestCode() {
     CHECK(w.games[2].node->state() == Node::State::rejected && w.games[2].node->reject_reason() == RejectReason::version);
     CHECK(w.games[1].node->host_build().empty() && w.games[2].node->host_build() == "test-1");
     CHECK_EQ(w.games[0].node->Players().size(), 1u);
+    // Another version of the game is its own reason: other data, perhaps another kind of save.
+    w.game = "game-2";
+    w.Start(2);
+    w.Run(1000);
+    CHECK(w.games[2].node->state() == Node::State::rejected && w.games[2].node->reject_reason() == RejectReason::game);
+    CHECK(w.games[2].node->host_game() == "game-1" && w.games[2].node->host_build().empty());
+    w.Start(2, nullptr, "test-2");
+    w.Run(1000);
+    CHECK(w.games[2].node->reject_reason() == RejectReason::version);     // both differ: the mod's comes first
     // Banned means banned.
     World v(3, 12);
     CHECK(v.Until(5000, [&] { return v.AllIn(); }));
@@ -745,6 +756,124 @@ static void TestStall() {  // one player's PC hangs for 6 s: nobody else notices
     CHECK_EQ(w.games[3].node->generation(), 1u);
 }
 
+// Two players with one token: somebody gave a friend his own, used folder.
+static void TestTwins() {
+    World w(5, 40, 4);
+    w.games[2].node.reset();
+    w.games[3].node.reset();
+    w.games[4].node.reset();
+    w.net.weather = {0.02, 0, 40, 20};
+    w.Start(1, nullptr, "test-1", 77);
+    CHECK(w.Until(20000, [&] { return w.AllIn(); }));
+    const PlayerId first = w.games[1].node->self();
+    w.Start(2, nullptr, "test-1", 77);
+    CHECK(w.Until(5000, [&] { return w.AllIn(); }));
+    w.Run(60000);
+    const PlayerId second = w.games[2].node->self();
+    CHECK(second != first && w.games[1].node->self() == first);
+    CHECK(w.games[1].node->generation() == 1 && w.games[2].node->generation() == 1);     // nobody was pushed out
+    Settle(w);
+    // Both lose their lines and come back at the same addresses: each to his own place, whoever asks first.
+    w.net.cut[101] = w.net.cut[102] = true;
+    w.Run(12000);
+    w.net.cut[102] = false;
+    w.Run(3000);
+    w.net.cut[101] = false;
+    CHECK(w.Until(20000, [&] { return w.AllIn() && w.games[1].node->state() == Node::State::up; }));
+    CHECK(w.games[1].node->self() == first && w.games[2].node->self() == second);
+    // One of them crashes and starts again at another address (UDP) before the host has missed him: he waits until his old line is
+    // surely gone, and has his place back then.
+    w.games[1].node.reset();
+    w.Start(3, nullptr, "test-1", 77);
+    CHECK(w.Until(2000, [&] { return w.games[3].node->state() == Node::State::up; }) == false);
+    CHECK(w.Until(4000, [&] { return w.AllIn(); }));
+    CHECK_EQ(w.games[3].node->self(), first);
+    CHECK_EQ(w.games[2].node->generation(), 2u);
+    Settle(w);
+    CHECK_EQ(w.games[0].node->Players().size(), 3u);
+}
+
+// The session is full and somebody is always knocking: who drops out has two minutes to come back.
+static void TestKept() {
+    World w(4, 41, 3);
+    w.games[3].node.reset();
+    w.give_place_ms = 120000;
+    for (unsigned i = 0; i < 3; ++i) w.Start(i);
+    CHECK(w.Until(20000, [&] { return w.AllIn(); }));
+    const PlayerId place = w.games[2].node->self();
+    w.Start(3);
+    w.games[2].node.reset();
+    w.Run(100000);
+    CHECK(w.games[3].node->state() == Node::State::rejected && w.games[3].node->reject_reason() == RejectReason::full);
+    w.Start(2);
+    CHECK(w.Until(5000, [&] { return w.R(2).baseline_done(); }));
+    CHECK_EQ(w.games[2].node->self(), place);
+    // Not longer than that: his place is for who is here.
+    World v(4, 42, 3);
+    v.games[3].node.reset();
+    v.give_place_ms = 30000;
+    for (unsigned i = 0; i < 3; ++i) v.Start(i);
+    CHECK(v.Until(20000, [&] { return v.AllIn(); }));
+    v.games[2].node.reset();
+    v.Start(3);
+    v.Run(38000);
+    CHECK(v.games[3].node->state() == Node::State::rejected);
+    CHECK(v.Until(12000, [&] { return v.games[3].node->state() == Node::State::up; }));
+    CHECK_EQ(v.games[3].node->self(), place);
+}
+
+// The host's clock on a guest, whose own is hours off: from the first moment, while the line is down, and after it is back.
+static void TestClock() {
+    World w(5, 43);
+    w.net.weather = {0.05, 0.02, 40, 40};
+    const auto off = [&](unsigned i) { return std::abs(w.games[i].node->SessionMs(w.Now(w.games[i])) - w.games[0].node->SessionMs(w.net.now)); };
+    double worst = 0;
+    const auto look = [&] { for (unsigned i = 1; i < 5; ++i) if (w.games[i].node && w.games[i].node->generation()) worst = std::max(worst, off(i)); };
+    w.Run(10000, look);
+    CHECK(w.AllIn());
+    w.net.cut[102] = true;
+    w.Run(30000, look);
+    CHECK(w.games[2].node->state() != Node::State::up);
+    w.net.cut[102] = false;
+    w.Run(10000, look);
+    CHECK(w.AllIn());
+    CHECK(worst < 200);
+    // Another session of the host's, on a PC that was started anew: its clock counts from now on.
+    w.Start(0);
+    w.games[0].clock = 0 - 300'000'000ull;
+    CHECK(w.Until(20000, [&] { for (unsigned i = 1; i < 5; ++i) if (w.games[i].node->generation() != (i == 2 ? 3u : 2u)) return false; return w.AllIn(); }));
+    for (unsigned i = 1; i < 5; ++i) CHECK(std::abs(w.games[i].node->SessionMs(w.Now(w.games[i])) - w.games[0].node->SessionMs(w.Now(w.games[0]))) < 200);
+}
+
+// An invitation while the game runs: from a host who does not answer to another one, but never out of a session.
+static void TestElsewhere() {
+    World w(3, 44);
+    CHECK(w.Until(20000, [&] { return w.AllIn(); }));
+    w.R(0).Create(MakeKey(kThing, 1));
+    Settle(w);
+    const std::string other = "OTHERCODE9";
+    NodeConfig c;
+    c.host = true;
+    c.secret = other;
+    c.name = "Other";
+    c.build = "test-1";
+    c.game = "game-1";
+    c.max_players = 4;
+    Port port(w.net, 200);
+    Node host(port, c, [&](u8* p, std::size_t n) { while (n--) *p++ = static_cast<u8>(w.net.rng()); }, [](const std::string&) {});
+    host.replica().Register(kThing, TypeInfo{"thing", 4, true, false, 50, 1, {}});
+    host.replica().Create(MakeKey(kThing, 2));
+    Node& me = *w.games[2].node;
+    CHECK(!me.Join(other, 200) && !w.games[0].node->Join(other, 200));
+    w.games[0].node.reset();
+    CHECK(w.Until(20000, [&] { return me.state() == Node::State::joining; }));
+    CHECK(me.Join(other, 200));
+    w.Run(5000, [&] { host.Tick(w.net.now); });
+    CHECK(me.state() == Node::State::up && me.replica().baseline_done() && me.PlayerName(kHost) == "Other");
+    CHECK(!w.R(2).Find(MakeKey(kThing, 1)) && w.R(2).Find(MakeKey(kThing, 2)));      // nothing of the old session is left
+    CHECK_EQ(host.Players().size(), 2u);
+}
+
 int main(int argc, char** argv) {
     if (argc > 2 && std::string(argv[1]) == "seed") {  // tests/soak.sh
         const u32 seed = static_cast<u32>(std::atoi(argv[2]));
@@ -780,6 +909,10 @@ int main(int argc, char** argv) {
     if (is("events")) TestEvents();
     if (is("heal")) TestHeal();
     if (is("stall")) TestStall();
+    if (is("twins")) TestTwins();
+    if (is("kept")) TestKept();
+    if (is("clock")) TestClock();
+    if (is("elsewhere")) TestElsewhere();
     if (!known) { std::printf("unknown test: %s\n", t.c_str()); return 1; }
     std::printf("ok\n");
 }

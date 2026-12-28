@@ -46,7 +46,7 @@ inline bool ParseGuid(const std::string& s, Guid& g) {   // as Str() writes it
 
 // kEvMission carries every question of a guest to the host, and the host's answers. Each names the world it was asked in: a host who loads an
 // older save must not carry out what belongs to the world he left.
-enum AskKind : u8 { kAskMission, kAnswerMission, kAskFact, kAskQpid, kAskPoints, kAnswerPlace, kAskScene, kRefuseFact, kSceneEnded };
+enum AskKind : u8 { kAskMission, kAnswerMission, kAskFact, kAskQpid, kAskPoints, kAnswerPlace, kAskScene, kRefuseFact, kSceneEnded, kAskCorpus };
 #pragma pack(push, 1)
 struct Answer { u32 no = 0; u8 ok = 0; };
 #pragma pack(pop)

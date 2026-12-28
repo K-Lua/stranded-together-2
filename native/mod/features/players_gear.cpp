@@ -12,10 +12,15 @@
 
 #include "../feature.hpp"
 #include "../json.hpp"
+#include "../characters.hpp"
+#include "../transfer.hpp"
 #include "../world.hpp"
 #include "cargo.hpp"
 #include "players.hpp"
 #include "players_bodies.hpp"
+#include "players_rules.hpp"
+#include "players_suit.hpp"
+#include "world_common.hpp"
 
 namespace st2 {
 namespace {
@@ -156,8 +161,10 @@ std::string NameOf(const Guid& resource, unsigned field) {
 constexpr u32 kBodyParts[] = {0x7B7E6305, 0x11783C3E, 0x3B9973B8, 0x4225024C, 0x32BAF632, 0x68D93105, 0x57D3A347, 0x4F151DC6, 0x506236FC, 0x0FE66545,
                               0x353A946A, 0x6ACECBDF, 0x77BF415E, 0x27596D87, 0x4B51236D, 0x1A7A61E0, 0x6EBDA870, 0x2B855E97, 0x3CC45148};
 constexpr u32 kExoskeletonParts = 0x3F;   // the first six
+constexpr u32 kSuitGroup = 0x0C496803;    // what they and the rest of the suit hang under, without anything to see of its own
 constexpr u32 kHoodDown = 1 << 8, kHoodUp = 1 << 10, kSamsHood = 1 << 9;
-constexpr u32 kAnyHoodUp = 0x7FFFF & ~(kExoskeletonParts | 1 << 7 | kHoodDown);   // plain, oxygen, otter and camel
+constexpr u32 kHoodDownHat = 1 << 11;     // down as well: the one for the hat with the ears
+constexpr u32 kAnyHoodUp = 0x7FFFF & ~(kExoskeletonParts | 1 << 7 | kHoodDown | kHoodDownHat);   // plain, oxygen, otter and camel
 // Colours and levels of the exoskeleton.
 const std::vector<Guid>& SkeletonLooks() {
     static const std::vector<Guid> v = {
@@ -467,6 +474,7 @@ struct Dressed {
     u64 body_next = 0;
     std::array<Hung, kFields> hung;
     bool helpers = false;           // the body has the mounts that follow the pose
+    Hung skeleton;                  // the exoskeleton, on a body that has none of its own
 };
 
 class Gear : public Feature {
@@ -490,6 +498,7 @@ public:
     void Before(float) override {
         for (const auto& u : session::Updates(kGear)) Take(u);
         if (!session::Up()) others_.clear();
+        if (transfer::World()) brought_.World(transfer::World());
         if (!g_world.in || world_ != g_world.serial) {
             // Everything that hung in the old world went with it, and the copies name components that may be unloaded.
             world_ = g_world.serial;
@@ -523,6 +532,7 @@ public:
             const auto held = table_ ? cargo::CarriedBy(d.id == players::kEcho ? session::Self() : d.id) : std::vector<cargo::Held>{};
             Dress(d, b, o, held, away);
             DressLoad(d, b, o, held, away);
+            Exoskeleton(d, b, o, away);
             Top(b);
             load += static_cast<i64>(b.load.size());
             for (unsigned f = 1; f < kFields; ++f) { hung += b.hung[f].entity != nullptr; missing += o.piece[f] && b.hung[f].fails; }
@@ -531,8 +541,8 @@ public:
         counters["missing"] = missing;
         counters["from_table"] = load;
     }
-    static void LikeSam(u8* body) {
-        BodyParts b = BodyOf(g_world.entity);
+    static void LikeSam(u8* body, u8* sam) {
+        BodyParts b = BodyOf(sam);
         b.known &= ~kExoskeletonParts;                   // that is his own, and stays in sight
         ShowBody(body, b);
     }
@@ -543,6 +553,10 @@ public:
     u8* Worn(PlayerId id, unsigned piece) const {
         const auto it = dressed_.find(id);
         return it != dressed_.end() && piece && piece < kFields && it->second.hung[piece].Alive() ? it->second.hung[piece].entity : nullptr;
+    }
+    // The host's hat or mask on a guest who picked another character.
+    static bool HostsOwn(const Guid& resource) {
+        return HeadUse(resource) && session::GuestRole() && g_set.model != kHostCharacter && brought_.Is(resource) && !(HeadUse(resource) & players::ChosenHead());
     }
     float TopOf(PlayerId id) const { const auto it = dressed_.find(id); return it == dressed_.end() ? 0 : it->second.top; }
 
@@ -688,6 +702,10 @@ private:
     };
     void Scan(u8* sam, const std::vector<Node>& tree, u64 now) {
         for (Slot& s : slots_) s.there = s.used = false;
+        std::set<Guid> on_head;
+        for (const Node& n : tree)
+            if (const u8* r = Shown(n.e) ? ResourceOf(n.e) : nullptr; r && HeadUse(IdOf(r))) on_head.insert(IdOf(r));
+        brought_.Look(on_head, now);
         const auto field_of = [&](const Guid& id) {
             for (unsigned f = 1; f < kFields; ++f) if (slots_[f].entity == id) return f;
             return 0u;
@@ -737,6 +755,7 @@ private:
                 if (kind == Kind::gear && on && KindOf(parent, on) == Kind::cargo) in_cargo.push_back(i);
                 if (!fields[static_cast<std::size_t>(tree[i].parent)]) continue;
             }
+            if (kind == Kind::gear && HostsOwn(IdOf(resource))) continue;
             if (kind == Kind::gear) take(i, kind, IdOf(resource));
             else if (kind == Kind::cargo) cargo.push_back({At<Transform>(e, 0xE8).pos[2], i});
         }
@@ -906,6 +925,54 @@ private:
         b.top += (top - b.top) * 0.1f;                   // a name does not jump
     }
 
+    // Only Sam's porter suit has the exoskeletons, as parts of it. On everybody else a second one hangs with nothing else to be seen, and
+    // takes over the joints of the body.
+    void Exoskeleton(const Drawn& d, Dressed& b, const Outfit& o, double away) {
+        const u64 now = NowMs();
+        Hung& h = b.skeleton;
+        BodyParts look = o.body;
+        look.known = kExoskeletonParts;                  // or a hood would come up with it
+        look.shown &= o.body.known & kExoskeletonParts;
+        static const bodies::Kind* const suit = bodies::FindKind(kHostCharacter);
+        const bool wanted = look.shown && d.model != kHostCharacter && away < kGearDistance * (h.entity ? 1.1 : 1) && only_.empty();
+        if (!wanted || (h.entity && now >= h.next && !h.Alive())) { Drop(h); h.posed.reset(); }   // it is not in the world in the very frame it was made
+        if (!wanted || bodies::Want(*suit) != bodies::Load::ready) return;
+        if (!h.entity) {
+            if (now < h.next || made_ >= kNewPerFrame) return;
+            Piece p;
+            p.resource = suit->resource;
+            p.mount = JointName(d.entity, 0);
+            ++made_;
+            Hang(d, h, d.entity, p, now);
+            if (!h.entity) return;
+            SetVisible(h.entity, 0);                     // until it is only the exoskeleton
+            static const std::vector<bodies::JointPair> all;
+            h.posed = std::make_unique<bodies::PosedPiece>(ModelOf(h.entity), &all);
+            h.next = now + 200;
+            h.rev = 0;
+        }
+        if (h.rev == o.rev[0] && now < h.next) return;
+        const bool first = !h.rev && now < h.next;
+        h.rev = o.rev[0];
+        if (!first) h.next = now + 1000;
+        if (At<u64>(h.entity, 0x98) >> 9 & 1) Wake(h.entity, true, true);
+        ShowBody(h.entity, look);
+        const Parts parts = PartsOf(h.entity);
+        for (i32 i = 0; i < parts.count; ++i) {
+            u8* c = parts.controllers + static_cast<std::size_t>(i) * kController;
+            const u32* const end = kBodyParts + 6;
+            if (std::find(kBodyParts, end, parts.names[i]) != end) continue;
+            if (const bool on = parts.names[i] == kSuitGroup; (At<u8>(c, kOwnFlag) != 0) != on) ShowPart(c, on);
+        }
+        AcquireSRWLockShared(&*TreeLock);                // his face is an entity of its own
+        std::array<u8*, 8> kids{};
+        std::size_t n = 0;
+        for (u8* c = At<u8*>(h.entity, 0x88); c && n < kids.size(); c = At<u8*>(c, 0x90)) kids[n++] = c;
+        ReleaseSRWLockShared(&*TreeLock);
+        for (std::size_t i = 0; i < n; ++i) if (Shown(kids[i])) SetVisible(kids[i], 0);
+        if (!first && !Shown(h.entity)) SetVisible(h.entity, 1);
+    }
+
     // What the table says this player carries and no field shows: more than there are fields for, or a player whose own game does not tell.
     void DressLoad(const Drawn& d, Dressed& b, const Outfit& o, const std::vector<cargo::Held>& held, double away) {
         const u64 now = NowMs();
@@ -916,6 +983,8 @@ private:
         });
         if (!b.load.empty()) away /= 1.1;                // or it comes and goes at the edge
         const int most = away < kNear ? kMostLoad : away < kCargoDistance ? static_cast<int>(kFields - kFirstCargo) : 0;
+        // On a vehicle the game hides what hangs on his hips and what he held. The table still has it, his fields say what is to be seen.
+        const bool rides = VehicleOf(d.id) != nullptr;
         int drawn = 0;
         std::map<u8, float> height;                      // by slot, of what has no place of its own
         for (const cargo::Held& h : held) {
@@ -923,7 +992,7 @@ private:
             if (!mount) continue;
             const bool field = std::any_of(o.piece.begin(), o.piece.end(), [&](const auto& p) { return p && p->net == h.net; });
             const auto it = b.load.find(h.net);
-            const bool wanted = !field && drawn < most && (only_.empty() || only_ == "cargo");
+            const bool wanted = !field && !rides && drawn < most && (only_.empty() || only_ == "cargo");
             ++drawn;
             if (!wanted) {
                 if (it != b.load.end()) { Drop(it->second.hung); b.load.erase(it); }
@@ -1147,6 +1216,7 @@ private:
             mover = At<u8*>(e, 0xC0);
             if (!mover || !Hangs(mover)) return false;
         }
+        OnTheirs(parent, l, p);
         SetLink(mover, &l);
         OnHead(parent, e, p);
         return true;
@@ -1169,9 +1239,25 @@ private:
             rest = JointPlace(e, joint);
             if (rest.t[2] < 1) return false;
         }
-        const Link l = ToLink(head, ToRigid(Inverse(rest)));
+        Link l = ToLink(head, ToRigid(Inverse(rest)));
+        OnTheirs(parent, l, p);
         SetLink(At<u8*>(e, 0xC0), &l);
         return true;
+    }
+    // Caps, masks and glasses are made for Sam's head. On some of the others they have to sit a little elsewhere.
+    static void OnTheirs(u8* body, Link& l, const Piece& p) {
+        if (p.parent || !HeadUse(p.resource)) return;
+        const auto& all = players::Bodies();
+        const auto it = std::find_if(all.begin(), all.end(), [&](const Drawn& d) { return d.entity == body; });
+        const bodies::Kind* k = it == all.end() ? nullptr : bodies::FindKind(it->model);
+        u8* model = k && (k->head.x || k->head.y || k->head.z) ? ModelOf(body) : nullptr;
+        u8* skeleton = model ? SkeletonOf(model) : nullptr;
+        i32 joint = -1;
+        Mat at;
+        if (!skeleton || At<i32>(skeleton, 0x20) < pose::kJoints || !Resolve(body, l, joint, at) || joint != pose::kHead) return;
+        const pose::Vec way = pose::FromHead(At<const pose::Joint*>(skeleton, 0x28), k->head);
+        at.t[0] += way.x; at.t[1] += way.y; at.t[2] += way.z;
+        l = ToLink(JointName(body, joint), ToRigid(at));
     }
     // By number: both games have the same build, so the same piece has the same list.
     static void ShowParts(u8* e, const Piece& p) {
@@ -1290,7 +1376,7 @@ private:
                 if (parent) j.Raw("from_parent", Triple(ToRigid(Between(At<Transform>(parent, 0xE8), At<Transform>(h.entity, 0xE8))).pos));
                 return j.Object();
             });
-            s += (s.empty() ? "" : ",") + Json().Int("player", id).Num("top", b.top, 2).Raw("from_table", load).Int("serial", b.serial).Raw("body", Body(o ? o->body : BodyParts{})).Raw("pieces", "[" + pieces + "]").Object();
+            s += (s.empty() ? "" : ",") + Json().Int("player", id).Num("top", b.top, 2).Raw("from_table", load).Str("skeleton", b.skeleton.Alive() ? Fmt("hung, flags %llx at %p", At<u64>(b.skeleton.entity, 0x98), static_cast<void*>(b.skeleton.entity)) : b.skeleton.why).Int("serial", b.serial).Raw("body", Body(o ? o->body : BodyParts{})).Raw("pieces", "[" + pieces + "]").Object();
         }
         return Ok(Json().Str("only", only_).Int("copies", static_cast<i64>(copies_.size())).Raw("bodies", "[" + s + "]").Fields());
     }
@@ -1312,6 +1398,7 @@ private:
     std::map<PlayerId, Dressed> dressed_;
     std::map<Guid, Copy> copies_;
     std::set<Guid> unfit_;              // faulted while being made
+    inline static players::Brought brought_;
     std::string only_;                  // tests: nothing but this
     int made_ = 0;
     bool table_ = false;                // the cargo table can be asked
@@ -1323,6 +1410,7 @@ private:
 float players::Top(PlayerId id) { return g_gear.TopOf(id); }
 unsigned players::PieceOf(const Guid& own) { return g_gear.PieceOf(own); }
 u8* players::Worn(PlayerId id, unsigned piece) { return g_gear.Worn(id, piece); }
-bool players::Covered(const Guid& resource, u8 covers) { return HeadUse(resource) & covers; }
-void players::LikeSam(u8* body) { Gear::LikeSam(body); }
+bool players::Covered(const Guid& resource, u8 covers, u8 chosen) { return (HeadUse(resource) & covers) || (Gear::HostsOwn(resource) && !(HeadUse(resource) & chosen)); }
+void players::LikeSam(u8* body) { Gear::LikeSam(body, g_world.entity); OwnSuit(body); }
+void players::LikeMenuSam(u8* body, u8* sam) { Gear::LikeSam(body, sam); MenuSuit(body, sam); }
 } // namespace st2

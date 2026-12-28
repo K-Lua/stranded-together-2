@@ -42,13 +42,13 @@ struct Course {                                           // where one that stee
 constexpr double kSight = 300, kStale = 1500, kEarly = 2000;                  // metres, ms
 constexpr double kReach = 400;                            // metres from the thrower: a rocket splits far from him
 constexpr std::size_t kMostWaiting = 64;                  // of one player
-constexpr unsigned kMostCopies = 32, kMostEach = 12;
+constexpr unsigned kMostCopies = 32, kMostEach = 12;      // in the air, and as many that lie and wait
 constexpr std::size_t kMostCourses = 16;                  // in one packet
 
-// What is only a flying thing and a bang: launchers' grenades, rockets and what they split into, grenades thrown by hand. Not those that stay and wait for a signal, nor
-// what carries cargo, calls a BT or belongs to the story.
+// What is only a flying thing and a bang: launchers' grenades, rockets and what they split into, grenades thrown by hand, and those that lie and wait for a signal
+// (216 to 218). Not what carries cargo, calls a BT or belongs to the story.
 constexpr bool Rod(u16 projectile) { return projectile >= 232 && projectile <= 246; }
-constexpr bool Shared(u16 projectile) { return (projectile >= 138 && projectile <= 201) || (projectile >= 202 && projectile <= 212) || projectile == 215 || Rod(projectile) || projectile == 264; }
+constexpr bool Shared(u16 projectile) { return (projectile >= 138 && projectile <= 201) || (projectile >= 202 && projectile <= 212) || (projectile >= 215 && projectile <= 218) || Rod(projectile) || projectile == 264; }
 
 template <class T> bool Fine(const T* p, int n, double most) { for (int i = 0; i < n; ++i) if (!(std::fabs(p[i]) <= most)) return false; return true; }
 inline bool Sane(const Launch& l) {

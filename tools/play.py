@@ -1,6 +1,7 @@
 """Playing a game of a test run from outside: what tools/ask.py does in words, as functions. Used by tools/longtest.py.
 Places are the game's own (x east, y north, z up, in metres); g is a game's name: host, g1, g2 ..."""
 import ctypes, functools, json, math, os, struct, time
+import turn
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUNS = os.path.join(ROOT, "testenv-runs")
@@ -16,6 +17,7 @@ _pipes = {}
 def ask(g, line, patience=6.0):
     end = time.time() + patience
     while True:
+        turn.check()
         try:
             if g not in _pipes:
                 _pipes[g] = next(p for p in os.listdir(r"\\.\pipe") if p.startswith("st2-") and p.endswith("-" + g))
@@ -44,6 +46,7 @@ def run_dir():
 
 def run_step(step):
     """One more step of the run itself: {"kill": "g1"}, {"quit": ...}, {"start": ...} (docs/testenv.md). True: it went well."""
+    turn.check()
     d = run_dir()
     f = os.path.join(d, "next-step.json")
     with open(f + ".tmp", "w", encoding="utf-8") as o:

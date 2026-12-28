@@ -1,0 +1,34 @@
+{
+ "text": "Host and guest that stay open for tools/testq.py",
+ "user_settings": true,
+ "timeout": 3600,
+ "stagger": 3,
+ "leave_cpus": 4,
+ "games": [
+  {
+   "name": "host",
+   "save": "complete-100",
+   "set": {
+    "game": {
+     "start": "continue"
+    }
+   }
+  },
+  {
+   "name": "g1",
+   "set": {
+    "session": {
+     "model": "tomorrow"
+    },
+    "game": {
+     "start": "join"
+    }
+   }
+  }
+ ],
+ "steps": [
+  {
+   "sleep": 3400
+  }
+ ]
+}

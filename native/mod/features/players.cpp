@@ -13,6 +13,7 @@
 #include "players.hpp"
 #include "players_beside.hpp"
 #include "players_bodies.hpp"
+#include "ride.hpp"
 #include "world_common.hpp"
 
 namespace st2 {
@@ -38,6 +39,7 @@ struct Frame {
     pose::Pose pose;
     float seat[3]{};
     pose::Quat seat_rot;
+    std::int8_t joint = -1;                  // seen from this joint of it, -1: from the thing itself
 };
 Bytes Encode(const Frame& f) {
     Bytes b;
@@ -54,6 +56,7 @@ Bytes Encode(const Frame& f) {
         for (float p : f.seat) w.U16(static_cast<u16>(static_cast<i16>(p * 1000)));
         pose::Pack(f.seat_rot, q);
         w.Raw(q, 6);
+        w.U8(static_cast<u8>(f.joint));
     }
     return b;
 }
@@ -72,6 +75,7 @@ bool Decode(const Bytes& b, Frame& f) {
         q = r.Take(6);
         if (!q) return false;
         f.seat_rot = pose::Unpack(q);
+        f.joint = static_cast<std::int8_t>(r.U8());
     }
     return r.done() && std::isfinite(f.ms);
 }
@@ -107,6 +111,10 @@ struct Remote {
     double last_pos[3]{};
     const u8* ride = nullptr;           // the vehicle he was drawn on, and where that was
     double ride_pos[3]{};
+    float seat[3]{};                    // where on it he belongs in this frame
+    pose::Quat seat_rot;
+    i32 joint = -1;
+    struct Held { int n = 0; double sum = 0, most = 0, speed = 0; } held, drawn;   // how far from there he was before he was put right, and in the picture
     u32 made = 0;
 
     void Add(Frame f, double now) {
@@ -131,6 +139,10 @@ struct Remote {
         out = b;
         for (int i = 0; i < 3; ++i) out.pos[i] = a.pos[i] + (b.pos[i] - a.pos[i]) * t;
         out.rot = pose::Blend(a.rot, b.rot, t);
+        if (a.flags & b.flags & 4 && a.joint == b.joint) {
+            for (int i = 0; i < 3; ++i) out.seat[i] = a.seat[i] + (b.seat[i] - a.seat[i]) * t;
+            out.seat_rot = pose::Blend(a.seat_rot, b.seat_rot, t);
+        }
         out.pose.hips = pose::Blend(a.pose.hips, b.pose.hips, t);
         for (std::size_t j = 0; j < pose::kJoints; ++j) out.pose.rot[j] = pose::Blend(a.pose.rot[j], b.pose.rot[j], t);
         for (std::size_t i = 0; i < pose::kHands.size(); ++i) {
@@ -155,6 +167,7 @@ public:
         TypeInfo l;
         l.players_create = l.dies_with_owner = true;
         l.interval_ms = 250;
+        l.fields = kLookFields;
         session::Define(kLook, "look", l);
     }
     void SessionStart() override {
@@ -169,6 +182,7 @@ public:
     }
 
     void Before(float) override {
+        if (measures_) for (auto& [id, r] : others_) if (VehicleOf(id) == r.ride) Measure(r, r.drawn);   // as the last frame left them
         bodies::Observe(g_world.in ? g_world.entity : nullptr);
         for (const auto& u : session::Updates(kLook)) Look(u);
         for (const auto& u : session::Updates(kBody)) {
@@ -198,6 +212,10 @@ public:
         counters["drawn"] = drawn;
     }
     void After(float) override {
+        for (auto& [id, r] : others_) {
+            if (measures_) Measure(r, r.held);
+            Sit(r, id);
+        }
         if (!session::Up()) return;
         const u64 now = NowMs();
         if (now < next_) return;
@@ -209,7 +227,7 @@ public:
         ++counters["frames_out"];
     }
 
-    // players echo <model>|off      players list
+    // players echo <model>|off      players list      players seats: how the others sat in their vehicles since the last question
     std::string Command(const std::vector<std::string>& a) override {
         if (a.size() == 2 && a[0] == "echo") {
             echo_.reset();
@@ -218,6 +236,18 @@ public:
             echo_ = std::make_unique<Remote>();
             echo_->model = a[1];
             return Ok();
+        }
+        if (a.size() == 1 && a[0] == "seats") {
+            measures_ = true;
+            std::string s;
+            for (auto& [id, r] : others_) {
+                const Remote::Held b = std::exchange(r.held, {}), h = std::exchange(r.drawn, {});
+                if (!h.n) continue;
+                s += (s.empty() ? "" : ",") + Json().Int("who", id).Int("frames", h.n).Num("mean_mm", h.sum / h.n * 1000, 1).Num("most_mm", h.most * 1000, 1).Num("speed", h.speed, 1)
+                    .Num("before_mean_mm", b.n ? b.sum / b.n * 1000 : 0, 1).Num("before_most_mm", b.most * 1000, 1)
+                    .Num("x", r.seat[0], 3).Num("y", r.seat[1], 3).Num("z", r.seat[2], 3).Int("joint", r.joint).Object();
+            }
+            return Ok("\"seats\":[" + s + "]");
         }
         if (a.size() == 1 && a[0] == "list") {
             std::string s;
@@ -229,7 +259,7 @@ public:
             if (echo_) add("echo", *echo_);
             return Ok("\"players\":[" + s + "]");
         }
-        return Fail("echo <model>|off, list");
+        return Fail("echo <model>|off, list, seats");
     }
 
 private:
@@ -263,7 +293,12 @@ private:
         if (lies) { lay_ms_ = f.ms; std::copy(f.pos, f.pos + 3, lay_); }
         if (taken_) f.flags = 0;
         if (bodies::OnFoot()) f.flags |= 2;
-        if (const u8* on = At<u8*>(g_world.entity, 0x80)) ToSeat(f, t, At<Transform>(on, 0xE8));
+        if (u8* on = At<u8*>(g_world.entity, 0x80)) {
+            Transform seat = At<Transform>(on, 0xE8);
+            const i32 joint = VehicleOf(session::Self()) == on ? ride::SeatJoint(on) : -1;
+            if (joint >= 0 && joint < 128 && ride::JointPlace(on, joint, seat.pos, seat.rot)) f.joint = static_cast<std::int8_t>(joint);
+            ToSeat(f, t, seat);
+        }
         if (!bodies::Local(pose_, serial_) && serial_ == 0) return false;
         f.pose = pose_;
         return true;
@@ -278,22 +313,24 @@ private:
         return Put(r, f, id, r.delay);
     }
     // A guest arrives exactly where the host stands. The one with the higher number goes a step aside, at once and only then: who has
-    // moved already is a player who walks, and two of them may stand as close as they like.
+    // moved already is a player who walks, and two of them may stand as close as they like. A scene that they saw together leaves them like that too;
+    // there the others may come out of it later than he.
     void StepAside() {
         if (!g_world.in || !session::GuestRole()) { came_ = 0; return; }
         const u64 now = NowMs();
         const beside::Point own{g_world.pos[0], g_world.pos[1], g_world.pos[2]};
         if (g_world.phase != Phase::world || !Acting() || !session::Up()) return;
-        if (came_ != g_world.serial) { came_ = g_world.serial; came_ms_ = aside_ms_ = now; aside_tries_ = 0; came_at_ = own; }
-        if (aside_tries_ >= 5 || now - came_ms_ > 15000 || now < aside_ms_ || !bodies::OnFoot()) return;
+        if (came_ != g_world.serial) { came_ = g_world.serial; came_ms_ = aside_ms_ = now; came_for_ = 15000; aside_tries_ = 0; came_at_ = own; }
+        if (after_ != g_scene_over) { after_ = g_scene_over; came_ms_ = aside_ms_ = now; came_for_ = 60000; aside_tries_ = 0; came_at_ = own; }
+        if (aside_tries_ >= 5 || now - came_ms_ > came_for_ || now < aside_ms_ || !bodies::OnFoot()) return;
         if (Distance(own.data(), came_at_.data()) > 0.4) { aside_tries_ = 5; return; }
         std::vector<beside::Point> others;
-        bool inside = false;
+        int inside = 0;
         for (const auto& [id, r] : others_) {
             if (r.frames.empty() || !(r.frames.back().flags & 1) || r.frames.back().area != g_world.area) continue;
             const double* p = r.frames.back().pos;
             others.push_back({p[0], p[1], p[2]});
-            inside |= id < session::Self() && Distance(p, own.data()) < beside::kNear;
+            inside += id < session::Self() && Distance(p, own.data()) < beside::kNear;
         }
         if (!inside) return;
         ++aside_tries_;
@@ -309,7 +346,10 @@ private:
             return true;
         };
         beside::Point to;
-        if (!beside::Find(own, std::atan2(t.rot[1], t.rot[0]), others, line, to)) { ++counters["no_room_beside"]; return; }
+        const double right = std::atan2(t.rot[1], t.rot[0]);
+        // The other guests who stand here step aside in this moment too, by the same rule and in the order of their numbers: their places are taken.
+        for (int i = 1; i < inside; ++i) if (beside::Find(own, right, others, line, to)) others.push_back(to);
+        if (!beside::Find(own, right, others, line, to)) { ++counters["no_room_beside"]; return; }
         Log("players: %.1f m aside, not into the one who stands there", Distance(own.data(), to.data()));
         std::copy(to.begin(), to.end(), t.pos);
         TeleportSam(g_world.player, &t, 0, nullptr, 0);
@@ -320,19 +360,52 @@ private:
     static Transform Where(Remote& r, const Frame& f, PlayerId id) {
         Transform t = ToTransform(f);
         const u8* v = f.flags & 4 ? VehicleOf(id) : nullptr;
-        const Transform* on = v ? &At<Transform>(v, 0xE8) : nullptr;
-        if (!on || Distance(on->pos, f.pos) > 15) { r.ride = nullptr; return t; }
-        float seat[9];
-        pose::ToMatrix(f.seat_rot, seat);
-        // Its physics move it once more before the picture is made: as far as last time.
-        const bool same = std::exchange(r.ride, v) == v && Distance(on->pos, r.ride_pos) < 5;
-        for (int i = 0; i < 3; ++i) {
-            t.pos[i] = on->pos[i] + (same ? on->pos[i] - r.ride_pos[i] : 0);
-            for (int k = 0; k < 3; ++k) t.pos[i] += f.seat[k] * on->rot[3 * k + i];
-        }
-        for (int i = 0; i < 3; ++i) for (int k = 0; k < 3; ++k) t.rot[3 * i + k] = seat[3 * i] * on->rot[k] + seat[3 * i + 1] * on->rot[3 + k] + seat[3 * i + 2] * on->rot[6 + k];
-        std::copy(on->pos, on->pos + 3, r.ride_pos);
+        if (!v || Distance(&At<double>(v, 0xE8), f.pos) > 15) { r.ride = nullptr; return t; }
+        r.joint = f.joint;
+        const Transform on = Mount(v, r.joint);
+        std::copy(f.seat, f.seat + 3, r.seat);
+        r.seat_rot = f.seat_rot;
+        InSeat(r, on, t);
+        // Its physics move it once more in this frame: about as far as last time. What is left of that is put right after them.
+        const bool same = std::exchange(r.ride, v) == v && Distance(on.pos, r.ride_pos) < 5;
+        if (same) for (int i = 0; i < 3; ++i) t.pos[i] += on.pos[i] - r.ride_pos[i];
+        std::copy(on.pos, on.pos + 3, r.ride_pos);
         return t;
+    }
+    static Transform Mount(const u8* v, i32 joint) {
+        Transform t = At<Transform>(v, 0xE8);
+        ride::JointPlace(v, joint, t.pos, t.rot);
+        return t;
+    }
+    static void InSeat(const Remote& r, const Transform& on, Transform& t) {
+        float seat[9];
+        pose::ToMatrix(r.seat_rot, seat);
+        for (int i = 0; i < 3; ++i) {
+            t.pos[i] = on.pos[i];
+            for (int k = 0; k < 3; ++k) { t.pos[i] += r.seat[k] * on.rot[3 * k + i]; t.rot[3 * i + k] = seat[3 * i] * on.rot[k] + seat[3 * i + 1] * on.rot[3 + k] + seat[3 * i + 2] * on.rot[6 + k]; }
+        }
+    }
+    // After the game's update, before the picture: into the seat where it is now.
+    static void Sit(Remote& r, PlayerId id) {
+        if (!r.ride || !r.body || !r.body->entity() || VehicleOf(id) != r.ride) return;
+        Transform t = At<Transform>(r.body->entity(), 0xE8);
+        InSeat(r, Mount(r.ride, r.joint), t);
+        r.body->Place(t, false, false);
+    }
+    // Is he in his seat, as both are now?
+    static void Measure(Remote& r, Remote::Held& held) {
+        const u8* e = r.ride && r.body ? r.body->entity() : nullptr;
+        if (!e) return;
+        const Transform on = Mount(r.ride, r.joint), &is = At<Transform>(e, 0xE8);
+        float d[3];
+        double off = 0;
+        for (int i = 0; i < 3; ++i) d[i] = static_cast<float>(is.pos[i] - on.pos[i]);
+        for (int i = 0; i < 3; ++i) off += std::pow(Dot(d, on.rot + 3 * i) - r.seat[i], 2);
+        off = std::sqrt(off);
+        ++held.n;
+        held.sum += off;
+        held.most = std::max(held.most, off);
+        held.speed = std::max(held.speed, static_cast<double>(At<float>(r.ride, 0x518)));
     }
     int Put(Remote& r, const Frame& f, PlayerId id, double late) {
         const bodies::Kind* k = bodies::FindKind(r.model);
@@ -399,11 +472,12 @@ private:
     pose::Pose pose_;
     u32 serial_ = 0;
     u64 next_ = 0;
+    bool measures_ = false;
     double lay_[3]{}, lay_ms_ = 0;      // where the own body lay when it was last looked at; 0: he lives
     bool taken_ = false;                // and it lies there no more
     u32 came_ = 0;                      // the world he stepped aside in
     int aside_tries_ = 0;
-    u64 came_ms_ = 0, aside_ms_ = 0;
+    u64 came_ms_ = 0, came_for_ = 0, after_ = 0, aside_ms_ = 0;      // since when, for how long, after which scene
     beside::Point came_at_{};
 } g_players;
 }  // namespace

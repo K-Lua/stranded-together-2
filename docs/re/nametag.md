@@ -105,7 +105,7 @@ Text fields: +0x188 String style name, +0x3b8 int size, +0x1e0 and +0x1e4 measur
 
 **The measured size and the large text setting.** PROVEN: 0x140788c50 (lay out) sets the layout's size (+0x2b0) to +0x3b8 **plus** the setting's extra and measures with that.
 The draw (0x1407881ca) measures again with the plain size, keeps the factor in +0x3d8 (what vtable +0x60 returns) for drawing, then puts the style it found
-back and marks the layout old (+0x1d0 = 1). So +0x1e0 already contains the setting when +0x1d0 is 0 and +0x2b0 differs from +0x3b8, and only then.
+back and, if the two differ, marks the layout old (+0x1d0 = 1). So +0x1e0 already contains the setting when +0x1d0 is 0 and +0x2b0 differs from +0x3b8, and only then.
 
 ### 2.1 Our look
 
@@ -119,7 +119,9 @@ resized cleanly, so the game's own three parts stay:
 - **Letters:** size 20 (1.3 x 15), white, opacity 1, style `shadow` of the same typeface: black all around the letters. It is what makes the name readable: before a bright sky
   `dropshadow` and `dropshadow_em` are nearly as weak as the game's `highlight_s`, whatever the band. The font has one weight; there is no bolder one.
 - **Place:** the lower edge of the letters lies on the world point at every distance.
-- **Fade-in:** the game's (two blinks, then steady; it ends within 2 s). The letters of a new text can come a frame after the rest, so band and line grow in over ten frames.
+- **Fade-in:** the game's (two blinks, then steady; it ends within 2 s). The first time a new text is drawn, the upper half of its letters is missing, also of letters
+  that were on the screen before. So it is drawn for its first three frames at an opacity of .03 (at .004 or less it is not drawn, and the first visible time is still the first), and band and line grow in over
+  the ten frames after that. LIVE
 - A label that is built in another way than the table says keeps the game's look and only gets the old -80.
 
 Measured in the running game, normal text size:
@@ -131,8 +133,8 @@ Measured in the running game, normal text size:
 | `WanderingPorter_Mia19875` | 352 | 369x53 |
 | 24 x `W` | 641 | 381x53 (limit; the outer letters are readable by their halo) |
 
-Large text setting (the float at 0x14623e358 written as 4 in a test game): a name laid out after that has letters and band 1.2 times as large from the first picture on (`StoneSam` 156x44, band
-183x63). A name that is already there keeps its size until its text is laid out anew.
+Large text setting (the float at 0x14623e358 written as 4 and the byte at 0x14623dcff as 1 in a test game; without the byte the draw and vt+0x60 leave the setting out): letters and band are 1.2 times
+as large (`StoneSam` 156x44, band 183x63), and back again. The game itself takes a new setting only for texts that come after it, so a name on the screen is laid out anew when the factor of vt+0x60 changes. LIVE
 A shared parent has a night opacity of .7 in the data (`TODNightAlpha`): at night the letters are light grey instead of white, and still the clearest thing in the picture.
 
 ## 3. What the HUD does each frame (PROVEN)
@@ -421,10 +423,20 @@ saved, would take one of the five, and would go on arrival. A foreign marker obj
 - The map shows the area `*(i16*)(*(mapData+0x448)+0x20)`, or the present one without a region. Only what is in that area is added.
 - The map takes 256 icons at most, sorted: 0x110, then the own player, then priority 10, 9, the rest. So at most 64 foreign pins; single markers first, then points of routes, the players take turns.
   In the HUD 20: single markers, then the nearest points.
-- After a scan the game keeps the player's own markers in the HUD for a while; others' pins are there only while the scanner is held (the range function 0x1417cddd0 asks the marker). Left so.
-- Jump to Marker (scanner) goes to own markers only, and the compass shows own ones only.
-- With the scanner on a foreign pin the game writes "Remove Marker". It removes nothing: 0x1417e2770 looks for the id among the real markers. Held, the button begins
-  an own route there (seen, with own markers in the same group, too).
+
+**The scanner and the compass.** Three places of the game ask the marker behind an icon, and an icon of ours has none.
+- *After a scan* the player's own markers stay in the HUD until a timer has run out. `D = *(HUD icon widget)`: u32 +0x108 is 1 and float +0x114 runs down. The range function 0x1417cddd0 lets an icon in
+  meanwhile when its marker is of type 3; bit 4 of widget+0x10 lets everything in, and only the scan itself sets it. The mod sets that bit while it adds its pins, and only then. The size
+  0x1417cc0b0(widget, slot) asks the marker again: for the time of the call an icon of ours has one, of type 3.
+- *What is in the middle of the screen*: 0x1417e0a80(hud, tick) works with u16 hud+0x3AD28 (kind of icon), +0x3AD20 (its marker) and float4 +0x3AD30, chosen before among the icons at hud+0x1B0. The words
+  "Remove Marker" and the routes come from there. A friend's pin in the middle is replaced by the player's own marker next to it, or by nothing.
+- *Compass and "Jump to Marker"*: 0x14164b770(compass, float dt) walks the icons of the widget at +0x2450, leaves out those without a marker, and looks each marker up again in the manager's list
+  (pointers at M+0x20 + first*8, first = i32 M+0x75A8, count = i32 M+0x7530, the 100 of type 3). While it runs our icons have a marker of their own, kept for good, and it stands in that list
+  on places that are free. Afterwards both are as before. The table itself (`*(M+0x7620)`), which is what the save holds and what an arrival clears, is never written.
+- *The words of the plate* above the compass come from 0x140c06a00(marker, String* out); for a marker of ours the mod gives the words of the game's own marker with name and letter: "Custom Marker  g1 - B".
+
+Seen on 2026-12-27 in two games: after a scan a friend's marker 700 m away fades in the same moment as the player's own at 2.6 km (after 19 to 20 s), near ones stay as the player's own do; dpad right goes through
+both players' markers, a friend's offers "Place Marker", one's own "Remove Marker"; the tables of both games stayed as they were.
 
 **Routes.** 0x1418806d0(component, float dt) draws the player's own into slots from 0 on and hides the rest of 96. After it each foreign route goes into one free slot with
 0x141881240(component, slot, {count, capacity, {float4 from, to, look}*}). Straight pieces between all points. Hiding and showing a slot again (0x14159ed70, 0x14159ed10) has no fade: seen steady.
@@ -437,6 +449,9 @@ but in the guest's own copy: that one stays on the guest's own map until he remo
 **Places.** By presence, and exactly where a body stands. In a private room, dead, or loading the last place stays. Each player sends it himself (`last_area`, `last_pos`: `presence_rules.hpp`), so
 who joins meanwhile sees it, too. While he loads, or stands in the old world until the host's is fetched once more, it stays 60 s at most. A player in the title menu, in another world,
 or whose line is down has none, and his markers are not shown.
+Seen on 2026-12-27: with the host in the private room (his own place is then 206 m below ground) a guest who joined had him on the map in front of the safehouse. With the guest on the other map each
+kept the other's place and markers with their area; of the other map's nothing was in the HUD, and it was back when both were on one map again. The game itself clears the markers of whoever travels, on each arrival.
 
-Settings `[map] players=1 pins=1 pins_hud=1 lines=1` (`[names] map` is still read for the first). Commands: `map state`, `map players|pins|pins_hud|lines on|off`, `map far <metres>`,
-`map fake <A..E> <points> [metres] [players]`, `map fake off`: icons without another player. Bindings `map`, `map_pins`, `map_lines`: a missing address takes out its part only.
+Settings `[map] players=1 pins=1 pins_hud=1 compass=1 lines=1` (`[names] map` is still read for the first). Commands: `map state`, `map players|pins|pins_hud|compass|lines on|off`, `map far <metres>`,
+`map fake <A..E> <points> [metres] [players]`, `map fake off`: icons without another player. Bindings `map`, `map_pins`, `map_scan`, `map_compass`, `map_lines`: a missing address takes out its part only;
+the compass needs `map_scan`, or the scanner would take a friend's marker there for one's own.

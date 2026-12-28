@@ -1,6 +1,9 @@
 // The mod's own saves of the host's sessions: which file a state goes to, which are left alone, what counts as newest
 // (native/mod/session_save.hpp, session_file.hpp), and when a save is due and done (native/mod/transfer_rules.hpp).
+#include <random>
+
 #include "check.hpp"
+#include "core/delta.hpp"
 #include "mod/session_file.hpp"
 #include "mod/transfer_rules.hpp"
 
@@ -267,6 +270,72 @@ static void LoadedWhileWriting() {
 static void Moments() {
     CHECK(GoodForGuests(0, 0) && GoodForGuests(kNoReason, 0) && GoodForGuests(Reasons({2, 3, 34}), 0));      // none, the firing range; an enemy's area, a drive
     for (const int b : {1, 5, 6, 8, 22, 25, 36}) CHECK(!GoodForGuests(Reasons({b}), 19999) && GoodForGuests(Reasons({b}), 20000));
+    for (const bool together : {false, true}) {
+        CHECK(GoodForOwn(kNoReason, together) && GoodForOwn(Reasons({0, 3}), together) == together && GoodForOwn(Reasons({2, 34}), together) == together);
+        for (int b = 0; b < 44; ++b) if (kBadMoment >> b & 1) CHECK(!GoodForOwn(Reasons({3, b}), together));
+    }
+}
+// What is new in one world for somebody who has another: always the same bytes in the end, and nonsense is refused without a crash.
+static void Deltas() {
+    std::mt19937 rng(5);
+    const auto random = [&](std::size_t n) { Bytes b(n); for (u8& x : b) x = static_cast<u8>(rng() % 7 ? rng() : 0); return b; };
+    const auto same = [](const Bytes& old, const Bytes& now) {
+        const Bytes d = MakeDelta(old, now);
+        Bytes back;
+        CHECK(ApplyDelta(old, d, now.size(), back) && back == now);
+        return d.size();
+    };
+    const Bytes old = random(200000);
+    CHECK(same(old, old) < 20 && same(old, {}) < 20 && same({}, old) < old.size() + 20 && same(random(23), random(24)) < 40 && same({}, {}) == 4);
+    for (int i = 0; i < 60; ++i) {
+        Bytes now = old;
+        for (unsigned k = rng() % 200; k--;) now[rng() % now.size()] ^= 1;
+        for (unsigned k = rng() % 20; k--;) {
+            const std::size_t at = rng() % now.size(), n = std::min<std::size_t>(rng() % 3000, now.size() - at);
+            const Bytes more = random(rng() % 500);
+            if (k & 1) now.erase(now.begin() + static_cast<std::ptrdiff_t>(at), now.begin() + static_cast<std::ptrdiff_t>(at + n));
+            else now.insert(now.begin() + static_cast<std::ptrdiff_t>(at), more.begin(), more.end());
+        }
+        CHECK(same(old, now) < 20000);
+        Bytes d = MakeDelta(old, now), back;
+        for (unsigned k = 1 + rng() % 4; k--;) d[rng() % d.size()] = static_cast<u8>(rng());
+        if (rng() & 1) d.resize(rng() % d.size());
+        if (ApplyDelta(old, d, now.size(), back)) CHECK(back.size() == now.size());       // the sum over it tells
+    }
+}
+static void GameOver() {
+    CHECK(FromLastSave(true, true, 5000, 0) && !FromLastSave(false, true, 5000, 0) && !FromLastSave(true, false, 5000, 0));
+    CHECK(!FromLastSave(true, true, 304999, 5000) && FromLastSave(true, true, 305000, 5000));
+}
+static void Useless() {
+    Pause p{10000};
+    CHECK(!p.on(0) && !p.on(5));
+    u64 now = 1000, last = 0;
+    for (unsigned n = 0; n < 100; ++n) {
+        const u64 ms = p.Failed(now);
+        CHECK(ms == (n < 4 ? 10000ull << n : 120000) && ms >= last && p.on(now) && p.on(now + ms - 1) && !p.on(now + ms));
+        now += last = ms;
+    }
+    p.Failed(now);
+    p.Now();                               // back in the session, or the host plays another world: one try at once, and then as long again
+    CHECK(!p.on(now) && p.Failed(now) == 120000);
+    p.Well();
+    CHECK(!p.on(now) && p.Failed(now) == 10000);
+}
+// A guest's game never writes to a file, whatever is asked for. A flag of the mod's that stood after a fault could once let it through.
+static void WhereSavesGo() {
+    for (int asked = -128; asked < 128; ++asked) {
+        const auto slot = static_cast<std::int8_t>(asked);
+        CHECK(SlotFor(true, false, slot) == kMemory && SlotFor(true, true, slot) == kMemory && SlotFor(false, true, slot) == kMemory);
+        CHECK(SlotFor(false, false, slot) == slot);        // the host's go where the game wants them
+    }
+}
+static void FlagsEnd() {
+    bool flag = false;
+    { const Raised r(flag); CHECK(flag); }
+    CHECK(!flag);
+    try { const Raised r(flag); throw 1; } catch (int) {}
+    CHECK(!flag);
 }
 static void Refused() {
     Disk d;
@@ -285,6 +354,59 @@ static void Refused() {
     CHECK(d.End(243000, 1) && !d.unsaved() && d.saved_ms == 243000);
     d.now = {3};                                               // the next look finds it
     CHECK(d.unsaved() && !d.due(421999) && d.due(422000));
+    d.Begin(422000, d.now, kSaveTogether);
+    CHECK(d.End(422100, 1));
+    d.now = {4};
+    CHECK(!d.due(481999) && d.due(482000));
+}
+// What is played from a spot never reaches a file, whatever is loaded in between, and the sessions stay as they are.
+static void Spots() {
+    Pc p("spots");
+    p.Clear();
+    p.Load(IdOf(7));
+    const int a = p.Save(100);
+    const kept::Id spot = p.last;                              // `save keep`: its number is that of a save of the session
+    const u64 best = p.File(a).head.order;
+    for (int i = 0; i < 2; ++i) {                              // the same one twice
+        p.now.Spot(spot);
+        CHECK(p.now.spot && !p.now.line && !p.now.base);
+        p.Load(spot);                                          // "load the last save", and what the mod sees in the buffer after the load
+        CHECK(p.now.spot && p.Save(500) == -1);
+        const kept::Id later = p.last;
+        CHECK(p.Save(600) == -1);
+        p.Load(later);
+        CHECK(p.now.spot && p.Save(700) == -1);
+    }
+    for (int i = 0; i < 30; ++i) p.Save(1);
+    CHECK(p.Files() == 1 && p.File(a).head.order == best && p.File(a).head.play_s == 100 && !p.game.Find(spot));
+    CHECK_EQ(kept::Newest(kept::List(p.saves, p.owner)), 0);
+    p.PlayFile(a);                                             // his session again: it goes on in its file
+    CHECK(!p.now.spot && p.Save(110) == a);
+    p.now.Spot(spot);
+    p.Load(IdOf(7));                                           // a save of the game's
+    CHECK(!p.now.spot && p.now.line);
+    p.now.Spot(spot);
+    p.Load(IdOf(70));                                          // one nobody knows
+    CHECK(!p.now.spot && p.now.line);
+    p.now.Spot(spot);
+    p.NewGame();
+    CHECK(!p.now.spot && p.Save(1) >= 0);
+    p.now.Spot(spot);
+    p.now.Stored(p.last, {5, 6});                              // the save before was still on its way to its file
+    CHECK(p.now.spot && !p.now.base && p.now.own[p.last].base == 6);
+    p.Clear();
+}
+static void SpotMoments() {
+    CHECK(!NotKept({true, false, true, true}));
+    CHECK(NotKept({false, false, true, true}) && NotKept({true, true, true, true}) && NotKept({true, false, false, false}) && NotKept({true, false, true, false}));
+    const Starting good{.host = true, .there = true};
+    CHECK(!NotFrom(good));
+    const auto no = [&](auto change) { Starting s = good; change(s); return NotFrom(s) != nullptr; };
+    CHECK(no([](Starting& s) { s.host = false; }) && no([](Starting& s) { s.there = false; }) && no([](Starting& s) { s.making = true; }) && no([](Starting& s) { s.busy = true; }));
+    CHECK(no([](Starting& s) { s.coming = true; }) && no([](Starting& s) { s.save_waits = true; }) && !no([](Starting& s) { s.save_waits = s.spot = true; }));
+    CHECK(no([](Starting& s) { s.making = s.spot = true; }));
+    CHECK(After("save keep C:\\a b\\my  spot.st2", 2) == "C:\\a b\\my  spot.st2" && After("  save \t from   D:/x y  ", 2) == "D:/x y");
+    CHECK(After("save keep", 2).empty() && After("save keep  ", 2).empty() && After("", 2).empty() && After("a b", 0) == "a b");
 }
 // Another process writes one state after the other over the same file, and is ended in the middle of it, again and again.
 static int WriteOn(const wchar_t* folder) {
@@ -325,6 +447,6 @@ static void Killed() {
 }
 int wmain(int argc, wchar_t** argv) {
     if (argc == 3 && !wcscmp(argv[1], L"writer")) return WriteOn(argv[2]);
-    OwnLine(); ShortTries(); AcrossRuns(); TwoPcs(); Accounts(); Broken(); OldFiles(); WhichIsAhead(); LessPlayTime(); JournalText(); LoadedWhileWriting(); Killed(); Refused(); Moments();
+    OwnLine(); ShortTries(); AcrossRuns(); TwoPcs(); Accounts(); Broken(); OldFiles(); WhichIsAhead(); LessPlayTime(); JournalText(); LoadedWhileWriting(); Killed(); Refused(); Moments(); Useless(); WhereSavesGo(); FlagsEnd(); Deltas(); GameOver(); Spots(); SpotMoments();
     std::printf("ok\n");
 }

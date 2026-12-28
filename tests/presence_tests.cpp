@@ -1,6 +1,7 @@
 // What a guest knows of the world the host plays, over a lost line: the feature itself, on a session in the made-up network.
 #include "check.hpp"
 #include "mod/feature.hpp"
+#include "mod/title.hpp"
 #include "mod/transfer.hpp"
 #include "simnet.hpp"
 
@@ -19,6 +20,7 @@ u64 NowMs() { return g_sim->net.now; }
 std::vector<Feature*>& Features() { static std::vector<Feature*> v; return v; }
 Feature::Feature(const char* n, int o) : name(n), order(o) { Features().push_back(this); }
 std::string Feature::Fail(const std::string& why) { return why; }
+std::string Feature::Ok(const std::string& fields) { return fields; }
 namespace session {
 bool Up() { return g_sim->games[1].node->state() == Node::State::up; }
 bool Host() { return false; }
@@ -35,7 +37,9 @@ bool Get(ObjKey k, Update& out) {
     for (const Field& f : o->fields) out.data.push_back(f.data);
     return true;
 }
+void Accept(const std::string&) {}
 }  // namespace session
+namespace title { bool NewGame() { return false; } }
 namespace transfer {
 bool InSession() { return true; }
 u64 World() { return 0; }

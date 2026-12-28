@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "../feature.hpp"
+#include "../title.hpp"
 #include "../transfer.hpp"
 #include "presence_rules.hpp"
 
@@ -42,7 +43,7 @@ public:
         PresenceWire w;
         w.area = g_world.area;
         w.phase = static_cast<u8>(g_world.phase);
-        w.flags = transfer::InSession() && g_world.in ? 1 : 0;
+        w.flags = (transfer::InSession() && g_world.in ? kInSession : 0) | (title::NewGame() ? kNewGame : 0);
         for (int i = 0; i < 3; ++i) w.pos[i] = std::round(g_world.pos[i] * 10) / 10;
         w.bits[0] = g_world.bits[0];
         w.bits[1] = g_world.bits[1];
@@ -52,6 +53,12 @@ public:
         if (session::Host()) session::Put(MakeKey(kSession, 0), 0, transfer::World());
         session::Put(MakeKey(kPresence, MadeId(session::Self(), 0)), 0, w);
         counters["players"] = static_cast<i64>(session::Count(kPresence));
+    }
+    // accept <text>: what happens when the player accepts an invitation in Steam, with the text Steam would hand over.
+    std::string Command(const std::vector<std::string>& args) override {
+        if (args.size() < 3 || args[0] != "accept") return Fail("accept +st2_join <code>");
+        session::Accept(args[1] + ' ' + args[2]);
+        return Ok();
     }
 private:
     static void Hear(const session::Update& u) {

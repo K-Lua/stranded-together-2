@@ -4,6 +4,7 @@
 // in his pose (Body::Wear). Gear, cargo and weapons stay the real ones. Sam is hidden only while the other body is there to be seen;
 // whenever something is in doubt the player sees Sam. docs/re/bodies-anim.md, section 10
 #include <array>
+#include <set>
 
 #include "../characters.hpp"
 #include "../feature.hpp"
@@ -64,21 +65,26 @@ bool HideParts(u8* sam, bool hide) {
     }
     return any;
 }
-// By the flag for scenes, which the player's own equipment leaves alone.
-void HidePieces(u8* sam, u8 covers, bool hide) {
+// By the flag for scenes, which the player's own equipment leaves alone. Only what was hidden here is shown again.
+void HidePieces(u8* sam, u8 covers, bool hide, u8 chosen = 0) {
+    static std::set<Guid> hidden;
     std::array<u8*, 128> kids{};
     std::size_t n = 0;
-    AcquireSRWLockShared(&*TreeLock);
-    for (u8* c = At<u8*>(sam, 0x88); c && n < kids.size(); c = At<u8*>(c, 0x90)) kids[n++] = c;
-    ReleaseSRWLockShared(&*TreeLock);
+    {
+        HoldSrw tree(&*TreeLock, HoldSrw::shared);
+        for (u8* c = At<u8*>(sam, 0x88); c && n < kids.size(); c = At<u8*>(c, 0x90)) kids[n++] = c;
+    }
     for (std::size_t i = 0; i < n; ++i) {
         u8* e = kids[i];
         const u64* ref = At<const u64*>(e, 0x68);
         const u8* resource = ref && ref[0] && static_cast<signed char>(ref[1] >> 52) < 0 ? At<const u8*>(reinterpret_cast<u8*>(ref[0]), 0x20) : nullptr;
         if (!resource || !bodies::Usable(e)) continue;
-        const Guid id = At<Guid>(resource, 0x10);
-        if (std::find(std::begin(kSkins), std::end(kSkins), id) == std::end(kSkins) && !players::Covered(id, covers)) continue;
-        if ((At<u64>(e, 0x98) >> 2 & 1) != static_cast<u64>(hide)) SetHidden(e, hide);
+        const Guid id = At<Guid>(resource, 0x10), own = At<Guid>(e, 0x10);
+        const bool to = hide && (std::find(std::begin(kSkins), std::end(kSkins), id) != std::end(kSkins) || players::Covered(id, covers, chosen));
+        if (!to && !hidden.contains(own)) continue;
+        if ((At<u64>(e, 0x98) >> 2 & 1) != static_cast<u64>(to)) SetHidden(e, to);
+        if (to) hidden.insert(own);
+        else hidden.erase(own);
     }
 }
 
@@ -93,7 +99,7 @@ public:
         if (++faults >= 3) { state = FeatureState::failed; Note("stopped after three faults"); }
     }
     // A scene, the camera or photo mode may have taken Sam from the picture, or given him back, in this very update.
-    void After(float) override { if (shown_ && g_world.in && bodies::Usable(g_world.entity)) body_->Display(SamSeen()); }
+    void After(float) override { if (shown_ && Sam()) body_->Display(SamSeen()); }
 
     // self state | as <character>|picked
     std::string Command(const std::vector<std::string>& a) override {
@@ -109,32 +115,42 @@ public:
 private:
     std::string Model() const { return !test_.empty() ? test_ : session::HostRole() || session::GuestRole() ? g_set.model : kHostCharacter; }
     static bool SamSeen() { const u64 f = At<u64>(g_world.entity, 0x98); return (f >> 1 & 1) && !(f >> 2 & 1) && !(f >> 9 & 1); }
+    // His Sam, also while the loading screen is still up: the character is on him when the picture comes, textures and all.
+    static u8* Sam() {
+        if (!bodies::Usable(g_world.entity)) return nullptr;
+        return g_world.in || (game::StateId() == 5 && !game::LoadBusy() && !g_world.bit(24) && !g_world.bit(31) && !g_world.bit(67)) ? g_world.entity : nullptr;
+    }
     // Scenes and private rooms are Sam's.
-    static bool Fits() { return (g_world.phase == Phase::world || g_world.phase == Phase::dead) && !g_world.bit(6) && !g_world.bit(19) && !g_world.bit(20); }
+    static bool Fits() { return (!g_world.in || g_world.phase == Phase::world || g_world.phase == Phase::dead) && !g_world.bit(6) && !g_world.bit(19) && !g_world.bit(20); }
 
     void Step() {
         const bodies::Kind* k = bodies::FindKind(Model());
         const bool own = !k || std::string_view(k->name) == kHostCharacter;
+        u8* sam = Sam();
+        // The same Sam can come out of a moment of darkness in which his body was let go, and into a scene or a private room, which have no other.
+        if (sam && hidden_ && !shown_) { if (sam == hidden_) Uncover(sam); hidden_ = nullptr; }
         if (own && !body_) return;                       // as if none of this was there
-        u8* sam = g_world.in && bodies::Usable(g_world.entity) ? g_world.entity : nullptr;
-        if (body_ && (own || &body_->kind != k || !sam || sam != sam_ || world_ != g_world.serial)) {
+        if (sam && !g_world.in) bodies::Observe(sam);    // his pose: feature players reads it only once the world is in
+        if (body_ && (own || &body_->kind != k || !sam || sam != sam_)) {
             // What Sam had on belongs to the world that is gone, unless he is still there.
-            if (sam && sam == sam_ && world_ == g_world.serial) ShowSam();
+            if (sam && sam == sam_) ShowSam();
             shown_ = false;
             body_.reset();
         }
-        if (own || !sam || bodies::Want(*k) == bodies::Load::failed) { state = own ? FeatureState::off : FeatureState::waiting; return; }
+        // Loaded from the title menu on, so that nobody waits for it in the world.
+        const bodies::Load load = own || g_world.phase == Phase::boot ? bodies::Load::none : bodies::Want(*k);
+        if (own || !sam || load == bodies::Load::failed) { state = own ? FeatureState::off : FeatureState::waiting; return; }
         if (!body_) {
             if (!Fits()) return;
             // An identity is never used twice: the engine ends itself when two entities share one.
             body_ = std::make_unique<bodies::Body>(*k, Guid{0x5354320053454C00ull | (++made_ & 0xFF), NowMs() << 8 | (made_ >> 8 & 0xFF)});
             sam_ = sam;
-            world_ = g_world.serial;
         }
         const bool ready = body_->Wear(sam);
         const u64 now = NowMs();
         if (!ready || !Fits()) { if (shown_) ShowSam(); }
         else if (HideParts(sam, true)) {
+            hidden_ = sam;
             HidePieces(sam, k->covers, true);
             if (now >= next_look_) { players::LikeSam(body_->entity()); next_look_ = now + 200; }
             if (!shown_) { ++counters["shown"]; Log("self: seen as %s", k->name); }
@@ -147,17 +163,28 @@ private:
         if (shown_) { ++counters["back_to_sam"]; Log("self: seen as Sam"); }
         shown_ = false;
         if (body_) body_->Display(false);
-        if (!g_world.in || g_world.entity != sam_ || !bodies::Usable(sam_)) return;
-        HideParts(sam_, false);
-        HidePieces(sam_, bodies::kHat | bodies::kFace, false);
+        if (!sam_ || Sam() != sam_) return;              // Step does it when he is back
+        Uncover(sam_);
+        hidden_ = nullptr;
+    }
+    static void Uncover(u8* sam) {
+        HideParts(sam, false);
+        HidePieces(sam, bodies::kHat | bodies::kFace, false);
     }
 
     std::unique_ptr<bodies::Body> body_;
     std::string test_;
     u8* sam_ = nullptr;                  // the one the body was made for
-    u32 world_ = 0, made_ = 0;
+    u8* hidden_ = nullptr;               // whose parts are hidden
+    u32 made_ = 0;
     u64 next_look_ = 0;
     bool shown_ = false;                 // the body instead of Sam
 } g_self_view;
 }  // namespace
+
+bool players::HideSam(u8* sam, u8 covers, bool hide, u8 chosen) {
+    const bool done = HideParts(sam, hide);
+    HidePieces(sam, covers, hide && done, chosen);
+    return done;
+}
 } // namespace st2

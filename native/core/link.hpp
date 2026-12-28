@@ -10,6 +10,7 @@
 //   * blocks the caller writes at the moment a packet leaves ("fill"), with a cookie that comes back as delivered or lost. State
 //     replication uses these: a lost packet is answered with the newest state, never with the old bytes, so nothing queues up.
 #include <array>
+#include <bitset>
 #include <deque>
 #include <functional>
 #include <map>
@@ -23,6 +24,9 @@ enum class Chan : u8 { control = 0, events = 1, bulk = 2 };
 inline constexpr unsigned kChannels = 3;
 inline constexpr std::size_t kTagSize = 12;
 inline constexpr std::size_t kFragment = 1000;
+// How many packets before the newest one an ack tells about. A packet that comes later than so many others is sent again for nothing.
+inline constexpr unsigned kAckBits = 128;
+using AckBits = std::bitset<kAckBits>;
 
 struct LinkConfig {
     // The least is that of one player's link; for the line of all it is half of that per player: 0.5 Mbit/s of the host's upload with eight.
@@ -169,7 +173,7 @@ private:
 
     void SendPacket(u64 now_ms, bool with_data, bool bulk_first);
     bool PutFragments(Chan chan, Bytes& body, Sent& rec);
-    void OnAck(u32 ack, u64 bits, u64 now_ms);
+    void OnAck(u32 ack, const AckBits& bits, u64 now_ms);
     void Settle(Sent& s, bool delivered, u64 now_ms);
     void OnFragment(Reader& r);
     void Look(u64 now_ms);           // the parts of Line::Tick
@@ -187,7 +191,7 @@ private:
     std::deque<Sent> sent_;
     u32 tx_seq_ = 1;
     u32 rx_high_ = 0;
-    u64 rx_bits_ = 0;  // bit i: rx_high_ - 1 - i arrived
+    AckBits rx_bits_;  // bit i: rx_high_ - 1 - i arrived
     unsigned ack_owed_ = 0;
     u64 ack_since_ms_ = 0;
     u32 acked_high_ = 0;

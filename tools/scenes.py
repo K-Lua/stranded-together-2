@@ -333,7 +333,7 @@ def main():
         pictures.clear()
     say("%d failed" % len(lt.fails))
     if not o.attach:
-        subprocess.run([os.path.join(ROOT, "build", "tools", "st2-testenv.exe"), "stop"])
+        subprocess.run([os.path.join(ROOT, "build", "tools", "st2-testenv.exe"), "stop", os.path.basename(run_dir())])
     sys.exit(1 if lt.fails else 0)
 
 

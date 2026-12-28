@@ -52,7 +52,7 @@ inline bool Synced(u64 id) {
 
 // ---- shared with the hooks, which may run on any thread
 namespace mh {
-struct Ticket { u64 id; u8 op; PlayerId by; u64 until; };
+struct Ticket { u64 id; u8 op; PlayerId by; u64 until; bool counts = true; };      // counts: here its points are given, not in the game that asked
 struct Done { Act a; bool ours; };
 inline std::mutex mx;
 inline std::vector<Ticket> pass, expected;    // requests of ours: the queue lets them through; what they cause is not news
@@ -69,11 +69,14 @@ inline decltype(MissionEnd)::Ptr o_end;
 inline decltype(MissionSucceed)::Ptr o_succeed;
 inline decltype(RequestStart)::Ptr o_request;
 inline decltype(CargoCheck)::Ptr o_check;
+inline std::function<void(bool begun)> follows;      // around the start of an order that this game only follows
+inline std::function<void(u64 id)> starts;           // before the start of any
+inline thread_local bool elsewhere = false;          // the order that succeeds right now gives its points in another game
 
-inline bool Take(std::vector<Ticket>& v, u64 id, u8 op, PlayerId& by) {
+inline bool Take(std::vector<Ticket>& v, u64 id, u8 op, PlayerId& by, bool* counts = nullptr) {
     const u64 now = NowMs();
     std::erase_if(v, [&](const Ticket& t) { return t.until < now; });
-    for (auto i = v.begin(); i != v.end(); ++i) if (i->id == id && i->op == op) { by = i->by; v.erase(i); return true; }
+    for (auto i = v.begin(); i != v.end(); ++i) if (i->id == id && i->op == op) { by = i->by; if (counts) *counts = i->counts; v.erase(i); return true; }
     return false;
 }
 // Read when it matters: the bit and the request to fail often come in the same frame.
@@ -86,9 +89,8 @@ inline bool Dying() {
 inline void OnProcess(u8* ctrl) {
     if ((hold || watch) && At<i32>(ctrl, 0x10) > 0) {
         const bool down = Dying();
-        auto* lock = reinterpret_cast<SRWLOCK*>(ctrl + 0x70);
-        AcquireSRWLockExclusive(lock);
         {
+            const HoldSrw hold_queue(ctrl + 0x70, HoldSrw::exclusive);
             std::lock_guard l(mx);
             const i32 n = At<i32>(ctrl, 0x10);
             u8* e = At<u8*>(ctrl, 0x18);
@@ -114,22 +116,22 @@ inline void OnProcess(u8* ctrl) {
                 At<i32>(e, 0x10) = -1;
             }
         }
-        ReleaseSRWLockExclusive(lock);
     }
     o_process(ctrl);
 }
-inline void Happened(u8* info, u8 op, const u8* req) {
-    if (!live || !info || !Synced(At<u64>(info, 0x28))) return;
+inline bool Happened(u8* info, u8 op, const u8* req, bool* counts = nullptr) {      // did this game only follow the table?
+    if (!live || !info || !Synced(At<u64>(info, 0x28))) return false;
     Done d{};
     d.a.id = At<u64>(info, 0x28);
     d.a.op = op;
     if (req) { d.a.arg = At<u32>(req, 0xC); d.a.arg2 = At<i32>(req, 0x10); }
     std::lock_guard l(mx);
     if (const auto s = sections.find(d.a.id); op == kStart && s != sections.end()) { d.a.section = s->second; sections.erase(s); }
-    d.ours = Take(expected, d.a.id, op, d.a.by);
+    d.ours = Take(expected, d.a.id, op, d.a.by, counts);
     if (op != kStart) shelf.erase(d.a.id);
     else if (d.ours && d.a.by != g_f.self && NowMs() - terminal_ms < 1000) shelf[d.a.id] = NowMs();
     if (done.size() < 512) done.push_back(d);
+    return d.ours;
 }
 // A terminal has the cargo of every order it offers on its shelf. Who heads out leaves there what he did not choose, and that is thrown away: for
 // an order that another player began meanwhile it counted as lost, and the order failed for everybody. Its pieces are in use, by the others.
@@ -145,9 +147,22 @@ inline void OnCargoCheck(u64 x, u8* info, void* out) {
     }
     o_check(x, info, out);
 }
-inline u64 OnStart(u64 x, u8* info, const u8* req) { Happened(info, kStart, req); return o_start(x, info, req); }
+inline u64 OnStart(u64 x, u8* info, const u8* req) {
+    const bool ours = Happened(info, kStart, req) && hold;
+    if (ours) follows(false);
+    if (live && info) starts(At<u64>(info, 0x28));
+    const u64 r = o_start(x, info, req);
+    if (ours) follows(true);
+    return r;
+}
 inline u64 OnEnd(u64 x, u8* info, u8 kind, const u8* req) { Happened(info, kind ? kCancel : kFail, req); return o_end(x, info, kind, req); }
-inline u64 OnSucceed(u64 x, u8* info, const u8* req) { Happened(info, kSuccess, req); return o_succeed(x, info, req); }
+inline u64 OnSucceed(u64 x, u8* info, const u8* req) {
+    bool counts = true;
+    elsewhere = Happened(info, kSuccess, req, &counts) && !counts;
+    const u64 r = o_succeed(x, info, req);
+    elsewhere = false;
+    return r;
+}
 inline bool OnRequestStart(u8* ctrl, u8* info, const u32* args, const Guid* section, u8 when_stable) {
     const u64 id = info ? At<u64>(info, 0x28) : 0;
     const bool named = section && *section && Synced(id);
@@ -187,6 +202,15 @@ public:
         for (auto& [id, r] : rows_) r.tries = 0, r.next = 0, r.odd_since = 0;
     }
 
+    static void Stopped() {      // nobody sends on what the hooks hold: from here on his orders are his own game's again
+        mh::hold = mh::watch = mh::live = mh::dying = false;
+        std::lock_guard l(mh::mx);
+        mh::held.clear();
+        mh::done.clear();
+        mh::pass.clear();
+        mh::expected.clear();
+    }
+
     void Before() {
         for (const auto& u : session::Updates(kMission)) Learn(u);
         mh::live = g_f.acting;
@@ -215,7 +239,10 @@ public:
             Row& r = rows_[d.a.id];
             if (g_f.guest && d.a.op == kFail && !d.ours && g_f.dying) { ++mh::swallowed; continue; }     // the table brings the order back
             if (g_f.host) { ++r.act.seq; r.act.a = d.a; r.act_new = true; if (u8* i = Info(d.a.id)) Publish(i); }
-            else if (!d.ours && (!r.has || Active(r.s.run) != (d.a.op == kStart))) Ask(d.a, "happened here");   // it got past the queue: the host shall follow
+            else if (!d.ours && (!r.has || Active(r.s.run) != (d.a.op == kStart))) {      // it got past the queue: the host shall follow
+                if (d.a.op == kSuccess) d.a.arg |= 1;      // and need not give its points once more
+                Ask(d.a, "happened here");
+            }
         }
         Scan();
     }
@@ -364,9 +391,9 @@ private:
         r.act_new = false;
         Count("missions_published")++;
     }
-    static void Expect(u64 id, u8 op, PlayerId by) {
+    static void Expect(u64 id, u8 op, PlayerId by, bool counts = true) {
         std::lock_guard l(mh::mx);
-        const mh::Ticket t{id, op, by, NowMs() + 3000};
+        const mh::Ticket t{id, op, by, NowMs() + 3000, counts};
         mh::pass.push_back(t);
         mh::expected.push_back(t);
     }
@@ -381,10 +408,10 @@ private:
         if (run == 90) MissionResumeFrom90(0, i);
         if (run == 100) MissionResumeFrom100(0, i);
     }
-    static bool Succeed(u8* c, u8* i, u32 arg, PlayerId by) {
+    static bool Succeed(u8* c, u8* i, u32 arg, PlayerId by, bool counts) {
         const u64 id = At<u64>(i, 0x28);
         Resume(i);
-        Expect(id, kSuccess, by);
+        Expect(id, kSuccess, by, counts);
         if (RequestSuccess(c, i, arg)) return true;
         Unexpect(id, kSuccess);
         return false;
@@ -436,7 +463,7 @@ private:
         if (a.op == kStart) {
             if (w.run != 10 || !Begin(c, i, args, a.section, q.from)) return Verdict::later;
         } else if (a.op == kSuccess) {
-            if (!Succeed(c, i, a.arg & ~1u, q.from)) return Verdict::later;      // bit 0: "from the terminal", which only the asking game stands at
+            if (!Succeed(c, i, a.arg & ~1u, q.from, !(a.arg & 1))) return Verdict::later;      // bit 0: "from the terminal", which only the asking game stands at
         } else {
             Expect(a.id, a.op, q.from);
             if (a.op == kFail) RequestFail(c, i, a.arg); else RequestCancel(c, i, a.arg & ~1u);
@@ -528,7 +555,7 @@ private:
                 const Guid section = own ? p->second.a.section : r.act.a.section;
                 Begin(c, i, args, section, r.act.a.by);
             } else if (r.s.successes > l.successes || (r.s.order == 4 && l.order != 4)) {
-                Succeed(c, i, mine(kSuccess) ? p->second.a.arg : r.act.a.op == kSuccess ? r.act.a.arg & ~1u : 0, r.act.a.by);
+                Succeed(c, i, mine(kSuccess) ? p->second.a.arg : r.act.a.op == kSuccess ? r.act.a.arg & ~1u : 0, r.act.a.by, false);
             } else if (r.act.a.op == kFail || r.act.a.op == kCancel) {
                 Expect(id, r.act.a.op, r.act.a.by);
                 if (r.act.a.op == kFail) RequestFail(c, i, r.act.a.arg); else RequestCancel(c, i, mine(kCancel) ? p->second.a.arg : r.act.a.arg & ~1u);
@@ -541,7 +568,7 @@ private:
             r.next = g_f.now + (++r.tries < 6 ? 1500 : 60000);
             const u32 args[2] = {0, 0xFFFFFFFFu};
             const Guid section;
-            if (Begin(c, i, args, section, r.act.a.by)) Succeed(c, i, r.act.a.arg & ~1u, r.act.a.by);
+            if (Begin(c, i, args, section, r.act.a.by)) Succeed(c, i, r.act.a.arg & ~1u, r.act.a.by, false);
             Count("missions_caught_up")++;
             return;
         }

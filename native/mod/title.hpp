@@ -11,6 +11,7 @@ void Start(const std::string& how);   // as soon as the menu is there
 bool Ready();      // the menu is on the screen
 bool Continue();   // what choosing "Continue" does
 bool Leave();      // what choosing a save does before that save is asked for
+bool NewGame();    // host: he answers the questions of a new game, or watches how it opens
 bool Return();     // from a running world: what System > Return to Title Menu does; false: not possible in this game version
 std::string Describe();   // JSON fields
 }

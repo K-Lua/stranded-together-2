@@ -61,7 +61,8 @@ static_assert(sizeof(List) == 0x48 && offsetof(List, lock) == 0x28 && offsetof(L
 struct Block {                                  // names of our own, shown by one more instance of the game's label logic
     List list;
     Entry* items[kSlots]{};
-    float shown[kSlots + 1]{};                  // how far the band of each slot has grown in, 0 to 1; the last one only fills up the space
+    float shown[kSlots + 1]{};                  // how far the band of each slot has grown in, 0 to 1; up to 0: the letters are not to be seen yet
+    float size[kSlots + 1]{};                   // the player's text size setting as a factor, when each text was laid out
     // The game's scripts hide and show the parts of the HUD by their resource and take the first part that has it. With the same
     // resource as the game's instance, ours would have its count lowered several times: each has a copy, of the same content.
     alignas(16) u8 resource[0xE0]{};
@@ -161,10 +162,13 @@ Parts PartsOf(u8* logic, int i) {
     return child[2] == text ? Parts{p.layer, branch, child[0], child[1], text} : p;
 }
 // Before the HUD's work: a text is laid out in there when its name appears, and is to have its size by then.
-void Letters(const Parts& p) {
+void Letters(const Parts& p, float& factor) {
     if (!p.text) return;
+    // The game takes a new setting only for texts that come after it. Drawing writes the factor.
+    const float now = Virtual<float>(p.text, 0x60);
+    const bool anew = std::exchange(factor, now) != now;
     const i32 size = std::lround(static_cast<float>(At<i32>(At<u8*>(At<u8*>(p.text, 0x120), 0xB8), 0x58)) * g_look.letters);
-    if (At<i32>(p.text, 0x3B8) == size && g_look.style == At<char*>(p.text, 0x188)) return;
+    if (!anew && At<i32>(p.text, 0x3B8) == size && g_look.style == At<char*>(p.text, 0x188)) return;
     At<i32>(p.text, 0x3B8) = size;
     SetString(&At<char*>(p.text, 0x188), g_look.style.data(), static_cast<i32>(g_look.style.size()));
     Virtual<void>(p.text, 0x58);                // lay it out anew
@@ -200,14 +204,16 @@ void Place(u8* logic) {
         const float width = At<float>(p.text, 0x1E0) * scale, line = At<float>(p.text, 0x1E4) * scale;
         // The picture of the glow fades out over a quarter of its length and half of its height. Letters beyond the limit have their black halo.
         const float wide = std::min(width * 0.95f + 34, line * kBandLimit) * g_look.band_width;
-        // The letters of a new text can come a frame after the rest, so band and line grow in over the first ten frames of the fade-in.
+        // The first time a new text is drawn, the upper half of its letters is missing. So for its first frames it is drawn too faint to be
+        // seen (without any opacity it would not be drawn at all), and band and line grow in over the ten frames after that.
         const u8 state = At<u8>(logic, 0x13C + static_cast<std::size_t>(i) * 0x90);
-        float& in = reinterpret_cast<Block*>(At<List*>(logic, 0xC0))->shown[i];
-        in = state == 0 ? 0 : std::min(1.f, in + 0.1f);
+        float& shown = reinterpret_cast<Block*>(At<List*>(logic, 0xC0))->shown[i];
+        shown = state == 0 ? -0.3f : std::min(1.f, shown + 0.1f);
+        const float in = std::max(shown, 0.f);
         Paint(p.band, wide, line * kBandHeight * g_look.band_height, line * kBandMiddle, g_look.blue ? blue : dark, g_look.band * in, g_look.blue);
         Paint(p.line, wide, 6, line * 0.36f, blue, g_look.line * in, true);
         Move(p.text, -line * kMiddle);
-        At<float>(p.text, 0xAC) = g_look.text;
+        At<float>(p.text, 0xAC) = in > 0 ? g_look.text : 0.03f;
         if (state == 2) At<float>(p.branch, 0xAC) = 1;   // the fade-in ends at 0.9
         Move(p.layer, -kTextBelow - line * kBelowMiddle - g_look.up);
     }
@@ -253,7 +259,8 @@ bool Instances(u8* hud) {
     }
     for (u8* logic : ours) {
         Follow(logic, game);
-        for (int i = 0; i < kSlots; ++i) Letters(PartsOf(logic, i));
+        Block* const b = reinterpret_cast<Block*>(At<List*>(logic, 0xC0));
+        for (int i = 0; i < kSlots; ++i) Letters(PartsOf(logic, i), b->size[i]);
     }
     return true;
 }

@@ -4,12 +4,14 @@
 
 #include <mutex>
 #include <set>
+#include <span>
 #include <string_view>
 #include <unordered_map>
 
 #include "../characters.hpp"
 #include "../hook.hpp"
 #include "../world.hpp"
+#include "players_rules.hpp"
 
 namespace st2::bodies {
 namespace {
@@ -22,6 +24,7 @@ bind::Var<u8> EmptyPath{"players", "EmptyPathString"};
 bind::Var<u8*> Entities{"players", "EntityManagerPtr"};
 bind::Fn<void(u8* mgr, void* ref, void* path, const Guid* id)> Register{"players", "StreamingManager_Register"};
 bind::Fn<void(u8* mgr, void* ref, char priority)> LoadRef{"players", "StreamingManager_Load"};
+bind::Fn<void(void* unused, void* ref)> ReleaseRef{"players", "StreamingRef_Release"};
 bind::Fn<bool(u8* sys, const Guid* id)> HasRoot{"players", "StreamingSystem_HasRoot"};
 bind::Fn<u8*(u64 size)> EngineAlloc{"players", "EngineAlloc"};
 bind::Fn<u8*(u8* mem, const Transform* t, u8* resource, const Guid* id)> SpawnInfo{"players", "EntitySpawnInfoCtor"};
@@ -32,6 +35,7 @@ bind::Fn<void(u8* e)> Propagate{"players", "EntityPropagateTransform"};
 bind::Fn<void(u8* e, const Transform* t, bool ground, bool b)> PlaceEntity{"players", "EntityPlace"};
 bind::Fn<void(u8* e, u8 rate)> SetRate{"players", "Entity_SetUpdateFrequency"};
 bind::Fn<void(u8* e, bool a, bool b)> Wake{"players", "EntityRequestWake"};
+bind::Fn<void(u8* e, u8 on)> RunInMenus{"players", "Entity_RunInMenus"};
 bind::Fn<void(u8* e)> RemoveEntity{"players", "EntityRemoveAsync"};
 bind::Fn<void(u8* model, float dt)> Animate{"players", "SkinnedModel_Animate"};
 bind::Fn<void(u8* pose, i32 first, i32 count)> ModelMatrices{"players", "Pose_ModelMatrices"};
@@ -43,7 +47,7 @@ bind::Fn<void(u8* resource)> InitResource{"players", "EntityResource_Init"};
 
 bind::Fn<u8*(void* container, const void* type)> FindComponent{"players", "EntityFindComponent"};
 bind::Fn<u8*(u8* e, u8* resource, u8 replace)> CreateComponent{"players", "Entity_CreateComponent"};
-bind::Fn<void(u8* e, u8* component, u8 a)> RemoveComponent{"players", "Entity_RemoveComponent"};
+bind::Fn<float*(u8* mover, float* out)> MoverMatrix{"players", "PhysicsCharacterMoverRigidBody_GetMatrix"};
 bind::Fn<void(u8* controller, u8 on)> ShowPart{"players", "ArtPartController_SetVisible"};
 bind::Fn<void(u8* child, u8* parent, const Guid* mount, u8 remove_with_parent)> AttachTo{"players", "Entity_SetParentAndAttachToHelperByUUID"};
 bind::Fn<void(u8* e, u8 on, u8 a)> SetCollision{"players", "Entity_SetCollision"};
@@ -72,6 +76,7 @@ Guid Id(const char* s) {
 
 // Where each character of characters.hpp is found: a root the game can load, and the character's description in what comes with it.
 struct Source { const char *key, *root, *resource; u8 covers = 0; };
+constexpr pose::Vec kHerHead{0, 0.012f, 0.025f};       // her eyes are higher than his
 constexpr Source kSources[] = {
     {"sam", "130f2b85-09d9-dc4a-9696-83e765cf4689", "da8898ed-bc1c-1848-a2f7-d78d16ebc156"},
     {"tomorrow", "30527b0a-d974-1a45-b4ca-85785823abbe", "aeec4a27-6e4c-7e48-96f3-f1a4275da35b"},
@@ -125,14 +130,17 @@ constexpr bool SameKeys() {
 static_assert(SameKeys(), "every character the launcher offers has a source, in the same order");
 
 struct Held {
-    bool worn = false;         // the local player had it on: its textures are loaded
     void* ref = nullptr;       // the engine's reference; must not move
     Load state = Load::none;
     u8* resource = nullptr;
     u64 since = 0;
+    players::Slow slow;
+    players::Unused unused{NowMs()};
+    std::vector<std::pair<Guid, u64>> made;   // what was made from it and when it was asked for; until it is gone for certain
     std::string why;
 };
 std::map<const Kind*, std::unique_ptr<Held>> g_held;
+constexpr u64 kPatience = 20000;           // ms: what the engine has not made by then does not come any more
 
 // Bodies let go while the engine was still making them (one frame, but up to a second was seen). Nobody would take them out of the
 // world any more, and they would stand there until the next load.
@@ -141,17 +149,45 @@ std::vector<Orphan> g_orphans;
 void Release(u8* info) {
     if (InterlockedDecrement(reinterpret_cast<long*>(info + 8)) == 0) reinterpret_cast<void (*)(u8*, int)>((*reinterpret_cast<void***>(info))[0])(info, 1);
 }
+// By identity, whatever became of the world meanwhile: a moment of darkness counts as a new world too, and takes nothing out of the old one.
+// An identity is never used twice, so nothing else can be meant.
 void ClearOrphans() {
+    if (!g_world.in) return;
     std::erase_if(g_orphans, [](const Orphan& o) {
-        if (o.world != g_world.serial) return true;       // it went with its world; the request is left alone, it may name things of that world
-        if (!g_world.in) return false;
         u8* e = FindEntity(nullptr, &o.id);
         const bool there = Usable(e);
-        if (!there && !At<u8>(o.info, 0x173) && NowMs() - o.asked_ms < 20000) return false;
-        Release(o.info);
+        if (!there && !At<u8>(o.info, 0x173) && NowMs() - o.asked_ms < kPatience) return false;
+        if (o.world == g_world.serial) Release(o.info);   // else the request is left alone, it may name things of a world that is gone
         if (there) { RemoveEntity(e); Log("bodies: one that nobody wanted any more was taken out"); }
         return true;
     });
+}
+// Bodies whose player is gone, unseen and with their capsule far away, until no wheel can ask for it any more.
+struct Leaving { Guid id; solid::Parting parting; };
+std::vector<Leaving> g_leaving;
+void ClearLeaving() {
+    if (!g_world.in) return;                          // as above
+    const u64 now = NowMs();
+    std::erase_if(g_leaving, [&](Leaving& l) {
+        if (!l.parting.Over(now)) return false;
+        if (u8* e = FindEntity(nullptr, &l.id); e && Usable(e)) RemoveEntity(e);
+        return true;
+    });
+}
+// Loaded again when somebody wants him.
+void ReleaseUnused() {
+    static u64 next = 0;
+    const u64 now = NowMs();
+    if (now < next) return;
+    next = now + 1000;
+    for (auto it = g_held.begin(); it != g_held.end();) {
+        Held& h = *it->second;
+        if (*Entities) std::erase_if(h.made, [&](const auto& m) { return now - m.second > kPatience && !FindEntity(nullptr, &m.first); });
+        if (!h.unused.Over(now, !g_world.in || !h.made.empty())) { ++it; continue; }
+        if (h.ref) ReleaseRef(nullptr, &h.ref);
+        Log("bodies: %s given back, nobody uses it", it->first->name);
+        it = g_held.erase(it);
+    }
 }
 
 void* TypeOf(u8* object) {
@@ -203,7 +239,8 @@ u8* FindResource(const Kind& k, std::string& why) {
     u8* plain = Is(source, TResource) ? source : FindObject(nullptr, &backpack);
     if (!Is(plain, TResource)) return nullptr;
     why = "no memory";
-    return Describe(plain, {k.resource.a ^ 0x5354320000000002ull, k.resource.b}, keep);
+    static u64 copies = 0;                            // a character that comes back gets another one: the first names things that are gone
+    return Describe(plain, {k.resource.a ^ (0x5354320000000002ull + (++copies << 8)), k.resource.b}, keep);
 }
 
 // The game has one capsule description, the player's. The bodies get a copy of it in the layer that blocks people.
@@ -232,14 +269,20 @@ std::atomic<u8*> g_models[kMost];
 SRWLOCK g_table = SRWLOCK_INIT;            // shared while a pose is written, exclusive while a body goes
 std::unordered_map<u8*, PosedPiece*> g_pieces;   // with the same lock
 std::atomic<std::size_t> g_piece_count{0};
-std::atomic<u8*> g_local{nullptr};
-SRWLOCK g_local_lock = SRWLOCK_INIT;
-pose::Pose g_local_pose;
-std::vector<Joint> g_local_rest;           // his rest pose, with the same lock
-std::atomic<u32> g_local_serial{0};
-Body* g_worn = nullptr;                    // the body the local player sees as himself, with g_table
-std::array<Joint, kJoints> g_fitted[2];    // what each of the two poses of Sam's own model was given for it; only his animation uses these two
-bool g_was_fitted = false;
+std::vector<Joint> g_local_rest;           // Sam's rest pose; game thread
+// A Sam who can have another body in his place: [0] the local player's, [1] the second one, whom the game shows in its menus.
+}  // namespace
+struct Wearer {
+    std::atomic<u8*> model{nullptr};
+    SRWLOCK lock = SRWLOCK_INIT;           // pose
+    pose::Pose pose;
+    std::atomic<u32> serial{0};
+    Body* worn = nullptr;                  // with g_table
+    std::array<Joint, kJoints> fitted[2];  // what each of the two poses of his own model was given for it; only his animation uses these two
+    bool was_fitted = false;
+};
+namespace {
+Wearer g_sams[2];
 
 u8* CurrentPose(u8* model) {
     u8* p = model + 0xD0 + (At<u32>(model, 0x230) & 1) * 0xB0;
@@ -254,30 +297,31 @@ u8* PiecePoseOf(u8* model, u32& joints) {
     joints = skeleton ? At<u32>(skeleton, 0x20) : 0;
     return joints && joints < 256 && At<u8*>(p, 0x30) && At<u8*>(p, 0x38) - At<u8*>(p, 0x30) == joints * static_cast<std::ptrdiff_t>(sizeof(Joint)) ? p : nullptr;
 }
-void ReadLocal(u8* model) {
+void ReadLocal(Wearer& s, u8* model) {
     u8* p = CurrentPose(model);
     if (!p) return;
     const Joint* j = At<Joint*>(p, 0x30);
     // Nothing moved him in this update, and what is there is our own work of an earlier one: the pose we have still holds.
-    if (g_was_fitted) for (const auto& f : g_fitted) if (!std::memcmp(j + 1, f.data() + 1, (kJoints - 1) * sizeof(Joint))) return;
+    if (s.was_fitted) for (const auto& f : s.fitted) if (!std::memcmp(j + 1, f.data() + 1, (kJoints - 1) * sizeof(Joint))) return;
     const Joint* rest = At<Joint*>(At<u8*>(p, 0x20), 0x28);
-    AcquireSRWLockExclusive(&g_local_lock);
-    for (int i = 0; i < kJoints; ++i) g_local_pose.rot[static_cast<std::size_t>(i)] = j[i].rot;
-    g_local_pose.hips = j[1].pos;
-    g_local_pose.hands = 0;
+    HoldSrw hold(&s.lock, HoldSrw::exclusive);
+    for (int i = 0; i < kJoints; ++i) s.pose.rot[static_cast<std::size_t>(i)] = j[i].rot;
+    s.pose.hips = j[1].pos;
+    s.pose.hands = 0;
     for (std::size_t i = 0; i < pose::kHands.size(); ++i) {
         const int k = pose::kHands[i];
-        g_local_pose.hand[i] = j[k].pos;
-        if (pose::Differ(j[k], rest[k])) g_local_pose.hands |= static_cast<u8>(1u << i);
+        s.pose.hand[i] = j[k].pos;
+        if (pose::Differ(j[k], rest[k])) s.pose.hands |= static_cast<u8>(1u << i);
     }
-    if (g_local_rest.empty() && rest) g_local_rest.assign(rest, rest + kJoints);
-    ReleaseSRWLockExclusive(&g_local_lock);
-    ++g_local_serial;
+    ++s.serial;
 }
-void WritePose(u8* model, const pose::Pose& from, const pose::Fit& fit) {
+void WritePose(u8* model, const pose::Pose& from, const pose::Fit& fit, const pose::Vec& head = {}) {
     u8* p = CurrentPose(model);
     if (!p) return;
-    fit.Apply(from, At<Joint*>(p, 0x30));
+    Joint* j = At<Joint*>(p, 0x30);
+    fit.Apply(from, j);
+    const pose::Vec way = pose::Rotate(j[pose::kHead].rot, head);
+    j[pose::kHead].pos = {j[pose::kHead].pos.x + way.x, j[pose::kHead].pos.y + way.y, j[pose::kHead].pos.z + way.z};
     ModelMatrices(p, 0, kJoints);
     At<u32>(p, 0x28) = 3;
     if (At<u32>(model, 0x358)) Bounds(p, model + 0x328, model + 0x300);
@@ -285,42 +329,42 @@ void WritePose(u8* model, const pose::Pose& from, const pose::Fit& fit) {
 }  // namespace
 
 void Animated(u8* model, bool& mine) {
-    AcquireSRWLockShared(&g_table);
+    HoldSrw table(&g_table, HoldSrw::shared);
     for (std::size_t i = 0; i < kMost; ++i) {
         if (g_models[i].load(std::memory_order_relaxed) != model) continue;
         if (Body* b = g_bodies[i].load(std::memory_order_acquire)) {
             mine = true;
             pose::Pose p;
-            SRWLOCK* const lock = b->worn_ ? &g_local_lock : &b->lock_;
-            AcquireSRWLockShared(lock);
-            const bool has = b->worn_ ? g_local_serial != 0 : b->has_pose_;
-            if (has) p = b->worn_ ? g_local_pose : b->pose_;
-            ReleaseSRWLockShared(lock);
+            Wearer* const sam = b->worn_ < 0 ? nullptr : &g_sams[b->worn_];
+            bool has;
+            {
+                HoldSrw hold(sam ? &sam->lock : &b->lock_, HoldSrw::shared);
+                has = sam ? sam->serial != 0 : b->has_pose_;
+                if (has) p = sam ? sam->pose : b->pose_;
+            }
             if (has) { WritePose(model, p, *b->fit_); ++b->animated; }
         }
         break;
     }
-    ReleaseSRWLockShared(&g_table);
 }
 
-// The local Sam. While another body is seen in his place, his own, unseen one gets its proportions: his gear hangs on these joints.
-void OwnAnimated(u8* model) {
-    ReadLocal(model);
-    g_was_fitted = false;
-    AcquireSRWLockShared(&g_table);
-    u8* p = g_worn && g_worn->seen_ && !g_worn->fit_->Same() ? CurrentPose(model) : nullptr;
+// While another body is seen in his place, his own, unseen one gets its proportions: his gear hangs on these joints, caps and masks on the head.
+void OwnAnimated(Wearer& s, u8* model) {
+    ReadLocal(s, model);
+    s.was_fitted = false;
+    HoldSrw table(&g_table, HoldSrw::shared);
+    u8* p = s.worn && s.worn->seen_ && !s.worn->fit_->Same() ? CurrentPose(model) : nullptr;
     if (p) {
-        WritePose(model, g_local_pose, *g_worn->fit_);
-        std::copy_n(At<Joint*>(p, 0x30), kJoints, g_fitted[At<u32>(model, 0x230) & 1].begin());
-        g_was_fitted = true;
+        WritePose(model, s.pose, *s.worn->fit_, s.worn->head_);
+        std::copy_n(At<Joint*>(p, 0x30), kJoints, s.fitted[At<u32>(model, 0x230) & 1].begin());
+        s.was_fitted = true;
     }
-    ReleaseSRWLockShared(&g_table);
 }
 
 void PosedPiece::Write(u8* model, float dt) {
     u32 n = 0;
     u8* p = PiecePoseOf(model, n);
-    AcquireSRWLockExclusive(&lock_);
+    HoldSrw hold(&lock_, HoldSrw::exclusive);
     if (p && n == want_.joints) {
         Joint* j = At<Joint*>(p, 0x30);
         const Joint* rest = At<Joint*>(At<u8*>(p, 0x20), 0x28);
@@ -339,31 +383,43 @@ void PosedPiece::Write(u8* model, float dt) {
         At<u32>(p, 0x28) = 3;
         if (At<u32>(model, 0x358)) Bounds(p, model + 0x328, model + 0x300);
     }
-    ReleaseSRWLockExclusive(&lock_);
+}
+// The one it hangs on was animated before it, in this same update.
+void PosedPiece::Follow(u8* model) {
+    u32 n = 0;
+    u8* p = PiecePoseOf(model, n);
+    u8* on = At<u8*>(At<u8*>(model, 0x48), 0x80);             // asked every time: gone with its entity
+    u8* body = on ? At<u8*>(on, 0xC8) : nullptr;
+    u8* from = p && body && At<u8*>(body, 0) == ModelTable.at ? CurrentPose(body) : nullptr;
+    if (!from) return;
+    Joint* j = At<Joint*>(p, 0x30);
+    const Joint* its = At<Joint*>(from, 0x30);
+    if (map_.empty()) { if (n == kJoints) std::copy_n(its, kJoints, j); }
+    else for (const auto& [to, k] : map_) if (to < n && k < kJoints) j[to] = its[k];
+    ModelMatrices(p, 0, static_cast<i32>(n));
+    At<u32>(p, 0x28) = 3;
+    if (At<u32>(model, 0x358)) Bounds(p, model + 0x328, model + 0x300);
 }
 void AnimatedPiece(u8* model, float dt) {
     if (!g_piece_count.load(std::memory_order_relaxed)) return;
-    AcquireSRWLockShared(&g_table);
-    if (const auto it = g_pieces.find(model); it != g_pieces.end()) it->second->Write(model, dt);
-    ReleaseSRWLockShared(&g_table);
+    HoldSrw table(&g_table, HoldSrw::shared);
+    if (const auto it = g_pieces.find(model); it != g_pieces.end()) { if (it->second->follows_) it->second->Follow(model); else it->second->Write(model, dt); }
 }
-PosedPiece::PosedPiece(u8* model) : model_(model) {
-    AcquireSRWLockExclusive(&g_table);
+PosedPiece::PosedPiece(u8* model, const std::vector<JointPair>* from_body) : model_(model), follows_(from_body != nullptr) {
+    if (from_body) map_ = *from_body;
+    HoldSrw table(&g_table, HoldSrw::exclusive);
     g_pieces[model] = this;
     g_piece_count = g_pieces.size();
-    ReleaseSRWLockExclusive(&g_table);
 }
 PosedPiece::~PosedPiece() {
-    AcquireSRWLockExclusive(&g_table);
+    HoldSrw table(&g_table, HoldSrw::exclusive);
     if (const auto it = g_pieces.find(model_); it != g_pieces.end() && it->second == this) g_pieces.erase(it);
     g_piece_count = g_pieces.size();
-    ReleaseSRWLockExclusive(&g_table);
 }
 void PosedPiece::Set(pose::PiecePose p) {
-    AcquireSRWLockExclusive(&lock_);
+    HoldSrw hold(&lock_, HoldSrw::exclusive);
     if (p.empty()) p.joints = want_.joints;      // back to rest
     want_ = std::move(p);
-    ReleaseSRWLockExclusive(&lock_);
 }
 u8* SkeletonOf(u8* model) {
     if (u8* whole = At<u8*>(model, 0x2F8)) return whole;
@@ -391,17 +447,19 @@ bool JointsOf(u8* model, std::vector<Joint>& now, const Joint*& rest) {
 namespace {
 void OnAnimate(u8* model, float dt) {
     o_animate(model, dt);
-    if (model == g_local.load(std::memory_order_relaxed)) { OwnAnimated(model); return; }
+    for (Wearer& s : g_sams) if (model == s.model.load(std::memory_order_relaxed)) { OwnAnimated(s, model); return; }
     bool mine = false;
     Animated(model, mine);
-    if (!mine) AnimatedPiece(model, dt);
+    if (mine) return;
+    AnimatedPiece(model, dt);
+    if (const auto others = g_on_animated.load(std::memory_order_relaxed)) others(model);
 }
 }  // namespace
 
 const std::vector<Kind>& Kinds() {
     static const std::vector<Kind> kinds = [] {
         std::vector<Kind> v;
-        for (const Source& s : kSources) v.push_back({s.key, Id(s.root), Id(s.resource), s.covers});
+        for (const Source& s : kSources) v.push_back({s.key, Id(s.root), Id(s.resource), s.covers, std::string_view(s.key).starts_with("tomorrow") ? kHerHead : pose::Vec{}});
         return v;
     }();
     return kinds;
@@ -414,6 +472,7 @@ const Kind* FindKind(const std::string& name) {
 Load Want(const Kind& k) {
     auto& h = g_held[&k];
     if (!h) h = std::make_unique<Held>();
+    h->unused.Use(NowMs());
     if (h->state == Load::ready || h->state == Load::failed) return h->state;
     u8* mgr = *Streaming;
     if (!mgr) return Load::none;
@@ -422,8 +481,9 @@ Load Want(const Kind& k) {
         if (!sys || !HasRoot(sys, &k.root)) { h->why = "this game has no such character"; LogError("bodies: %s: %s", k.name, h->why.c_str()); return h->state = Load::failed; }
         Register(mgr, &h->ref, EmptyPath.at, &k.root);
         LoadRef(mgr, &h->ref, 7);
-        h->since = NowMs();
-        return h->state = Load::loading;
+        if (!h->since) h->since = NowMs();
+        h->slow.Asked(NowMs());
+        h->state = Load::loading;
     }
     const u64* box = static_cast<const u64*>(h->ref);
     if (box && static_cast<signed char>(box[1] >> 52) < 0) {
@@ -431,13 +491,16 @@ Load Want(const Kind& k) {
         if (proxy && At<u8*>(proxy, 0x20)) {
             h->resource = FindResource(k, h->why);
             h->state = h->resource ? Load::ready : Load::failed;
+            h->slow.There();
             if (h->resource) { h->why.clear(); Log("bodies: %s loaded in %llu ms", k.name, NowMs() - h->since); }
             else LogError("bodies: %s: %s", k.name, h->why.c_str());
             return h->state;
         }
     }
-    if (NowMs() - h->since > 60000) { h->why = "it does not load"; LogError("bodies: %s: %s", k.name, h->why.c_str()); h->state = Load::failed; }
-    return h->state;
+    if (!h->slow.Late(NowMs())) return h->state;
+    if (h->why.empty()) { h->why = "it does not load"; LogError("bodies: %s: %s, asked for again every %llu s", k.name, h->why.c_str(), players::Slow::kAgain / 1000); }
+    if (h->slow.Again(NowMs())) { ReleaseRef(nullptr, &h->ref); h->ref = nullptr; h->state = Load::none; }
+    return Load::failed;
 }
 std::string Why(const Kind& k) { const auto it = g_held.find(&k); return it == g_held.end() ? "" : it->second->why; }
 
@@ -487,24 +550,29 @@ bool Body::Adopt(u8* e) {
         return false;
     }
     if (!fit_) fit_ = std::make_unique<pose::Fit>(rest_.data(), At<Joint*>(At<u8*>(CurrentPose(model), 0x20), 0x28));
+    head_ = pose::FromHead(At<Joint*>(At<u8*>(CurrentPose(model), 0x20), 0x28), kind.head);
     SetRate(e, 6);
     Wake(e, true, true);
     if (std::string_view(kind.name) == kRecommendedCharacter) PutOnGloves(e);
-    AcquireSRWLockExclusive(&g_table);
-    if (worn_) g_worn = this;
-    for (std::size_t i = 0; i < kMost; ++i) {
-        if (g_bodies[i]) continue;
-        g_bodies[i] = this;
-        g_models[i] = model;
-        break;
+    {
+        HoldSrw table(&g_table, HoldSrw::exclusive);
+        if (worn_ >= 0) g_sams[worn_].worn = this;
+        for (std::size_t i = 0; i < kMost; ++i) {
+            if (g_bodies[i]) continue;
+            g_bodies[i] = this;
+            g_models[i] = model;
+            break;
+        }
     }
-    ReleaseSRWLockExclusive(&g_table);
     model_ = model;
     entity_ = e;
     static u32 serials = 0;
     serial_ = ++serials;
     there_ms_ = NowMs();
     fades_ = false;
+    animated = 0;
+    hidden_.clear();
+    if (has_pose_) WritePose(model, pose_, *fit_);   // out of sight it is not animated, and it has to come up with a pose
     Log("bodies: %s is there after %llu ms", kind.name, NowMs() - asked_ms_);
     return true;
 }
@@ -519,11 +587,8 @@ void Body::Solid(const Transform& t, bool may) {
     l.speed = std::max(speed_.Step(now, t.pos), g_local_speed);
     // Lying, sitting and crouching have no upright capsule: the head joint of someone who stands is 1.6 m up.
     l.fit = may && g_world.phase == Phase::world && OnFoot() && Head(head) && head[2] - t.pos[2] > 1.3;
-    if (!rule_.Step(now, l)) {
-        if (capsule_) RemoveComponent(entity_, capsule_, 1);
-        capsule_ = nullptr;
-        return;
-    }
+    if (!rule_.Step(now, l)) { PutAway(); return; }
+    put_away_ = false;
     if (!capsule_) {
         if (solid_tries_ >= 3) return;
         u8* resource = CapsuleResource();
@@ -531,6 +596,9 @@ void Body::Solid(const Transform& t, bool may) {
         capsule_ = CreateComponent(entity_, resource, 0);
         if (!capsule_) { ++solid_tries_; LogError("bodies: %s gets no capsule", kind.name); return; }
     }
+    MoveCapsule(t);
+}
+void Body::MoveCapsule(const Transform& t) {
     u8* mover = At<u8*>(capsule_, 0x60);
     if (!mover || !At<u8>(capsule_, 0x5C)) return;
     void** table = At<void**>(mover, 0);
@@ -538,15 +606,44 @@ void Body::Solid(const Transform& t, bool may) {
     reinterpret_cast<void (*)(u8*, const Transform*, u8, u8)>(table[0x48 / 8])(mover, &t, 0, 0);
     reinterpret_cast<void (*)(u8*, const float*)>(table[0x100 / 8])(mover, still);    // or it falls
 }
+// Never deleted while the body lives (solid::Parting says why), but far below everything. Held there in every frame: it would fall, and
+// the engine puts it back to the body when that is placed anew.
+void Body::PutAway() {
+    if (!capsule_) return;
+    if (!std::exchange(put_away_, true)) { away_ = At<Transform>(entity_, 0xE8); away_.pos[2] -= 1000; }
+    MoveCapsule(away_);
+}
+static std::size_t Children(u8* e, std::span<u8*> out) {
+    HoldSrw tree(&*TreeLock, HoldSrw::shared);
+    std::size_t n = 0;
+    for (u8* c = At<u8*>(e, 0x88); c && n < out.size(); c = At<u8*>(c, 0x90)) out[n++] = c;
+    return n;
+}
+// An entity of its own that is drawn one update before the rest of him comes up: not to be seen until he moves.
+void Body::Face(bool on) {
+    if (on && hidden_.empty()) return;
+    std::array<u8*, 8> kids{};
+    const std::size_t n = Children(entity_, kids);
+    for (std::size_t i = 0; i < n; ++i) {
+        const Guid& own = At<Guid>(kids[i], 0x10);
+        if (on ? std::erase(hidden_, own) == 0 : !(At<u64>(kids[i], 0x98) >> 1 & 1)) continue;
+        if (!on) hidden_.push_back(own);
+        SetVisible(kids[i], on);
+    }
+    if (on) hidden_.clear();
+}
 bool Body::Place(const Transform& t, bool jump, bool on_foot) {
     if (entity_) {
         // Looked up again: the world may have dropped it without asking.
         if (FindEntity(nullptr, &id) != entity_ || !Usable(entity_)) { Log("bodies: %s is gone", kind.name); Remove(); return false; }
-        if (jump) PlaceEntity(entity_, &t, false, false);
-        else { SetTransform(entity_, &t); Propagate(entity_); }
         if (At<u64>(entity_, 0x98) >> 9 & 1) Wake(entity_, true, true);
+        const bool up = std::exchange(below_, false);
+        if (up) Face(false);
+        else if (animated >= 2) Face(true);
+        if (jump || up) PlaceEntity(entity_, &t, false, false);
+        else { SetTransform(entity_, &t); Propagate(entity_); }
         Solid(t, on_foot && !jump);
-        return true;
+        return animated >= 6 || NowMs() - there_ms_ > 500;   // or a hat and a mask would be there a moment before him
     }
     return Make(t);
 }
@@ -563,30 +660,31 @@ bool Body::HangOn(u8* sam) {
 // what belongs to it, its head.
 void Body::Fade(u8* sam) {
     std::array<u8*, 16> all{entity_};
-    std::size_t n = 1;
-    AcquireSRWLockShared(&*TreeLock);
-    for (u8* c = At<u8*>(entity_, 0x88); c && n < all.size(); c = At<u8*>(c, 0x90)) all[n++] = c;
-    ReleaseSRWLockShared(&*TreeLock);
+    const std::size_t n = 1 + Children(entity_, std::span(all).subspan(1));
     u8* fades = FindComponent(sam + 0xA0, TMeshAlpha.at);
     for (std::size_t i = 0; i < n; ++i)
         if (!fades || (!FindComponent(all[i] + 0xA0, TMeshAlpha.at) && !CreateComponent(all[i], At<u8*>(fades, 0x30), 0))) LogError("bodies: %s does not fade near the camera", kind.name);
 }
-bool Body::Wear(u8* sam) {
-    worn_ = true;
+bool Body::Wear(u8* sam, bool menu) {
+    worn_ = menu ? 1 : 0;
+    Wearer& s = g_sams[worn_];
+    if (menu) {
+        u8* model = At<u8*>(sam, 0xC8);
+        s.model = model && At<u8*>(model, 0) == ModelTable.at ? model : nullptr;
+    }
     if (!entity_) {
         if (!Make(At<Transform>(sam, 0xE8))) return false;
         if (!HangOn(sam)) { LogError("bodies: %s cannot be worn", kind.name); Remove(); tries_ = 3; }
         return false;
     }
     if (FindEntity(nullptr, &id) != entity_ || !Usable(entity_) || At<u8*>(entity_, 0x80) != sam) { Log("bodies: %s is gone", kind.name); Remove(); return false; }
+    if (menu && !(At<u64>(entity_, 0x98) >> 40 & 1)) RunInMenus(entity_, 1);      // the world stands still meanwhile
     if (At<u64>(entity_, 0x98) >> 9 & 1) Wake(entity_, true, true);
-    // Its textures come after it. And should it ever stand still while Sam moves, he is the one to be seen.
-    if (const u32 n = animated; n != followed_) { followed_ = n; followed_sam_ = g_local_serial; }
-    bool& known = g_held[&kind]->worn;            // after a load they are still there
-    if (animated < 3 || (!known && NowMs() - there_ms_ < 700)) return false;
-    known = true;
-    if (!fades_) { fades_ = true; Fade(sam); }
-    return g_local_serial - followed_sam_ < 10;
+    // Should it ever stand still while Sam moves, he is the one to be seen.
+    if (const u32 n = animated; n != followed_) { followed_ = n; followed_sam_ = s.serial; }
+    if (animated < 2) return false;
+    if (!fades_ && !menu) { fades_ = true; Fade(sam); }
+    return s.serial - followed_sam_ < 10;
 }
 void Body::Display(bool on) {
     seen_ = on;
@@ -596,7 +694,7 @@ bool Body::Make(const Transform& t) {
     if (info_) {
         u8* e = FindEntity(nullptr, &id);
         const bool failed = At<u8>(info_, 0x173) != 0;
-        if (!(e && Usable(e)) && !failed && NowMs() - asked_ms_ < 20000) return false;
+        if (!(e && Usable(e)) && !failed && NowMs() - asked_ms_ < kPatience) return false;
         Release(info_);
         info_ = nullptr;
         if (e && Usable(e)) {
@@ -608,30 +706,33 @@ bool Body::Make(const Transform& t) {
         return false;
     }
     if (tries_ >= 3 || Want(kind) != Load::ready) return false;
-    AcquireSRWLockShared(&g_local_lock);
     rest_ = g_local_rest;
-    ReleaseSRWLockShared(&g_local_lock);
     if (rest_.empty()) return false;                  // all poses are Sam's: his own proportions are needed to fit them
     if (FindEntity(nullptr, &id)) return false;       // the engine ends itself when an identity exists twice
     u8* mem = EngineAlloc(0x200);
     if (!mem) return false;
-    info_ = SpawnInfo(mem, &t, g_held[&kind]->resource, &id);
+    // It comes with its arms spread and is seen before anything can be done about it: so below the ground, and it comes up with one.
+    Transform out = t;
+    below_ = worn_ < 0;
+    if (below_) out.pos[2] -= 30;
+    info_ = SpawnInfo(mem, &out, g_held[&kind]->resource, &id);
     At<u8>(info_, 0x99) = 0;                          // not onto the ground: the place is known
     InterlockedIncrement(reinterpret_cast<long*>(info_ + 8));
     asked_ms_ = NowMs();
     asked_world_ = g_world.serial;
+    g_held[&kind]->made.push_back({id, asked_ms_});
     SpawnStart(info_, nullptr);
     return false;
 }
 void Body::Show(const pose::Pose& p) {
-    AcquireSRWLockExclusive(&lock_);
+    HoldSrw hold(&lock_, HoldSrw::exclusive);
     pose_ = p;
     has_pose_ = true;
-    ReleaseSRWLockExclusive(&lock_);
 }
 void Body::Remove() {
     AcquireSRWLockExclusive(&g_table);
-    if (g_worn == this) g_worn = nullptr;
+    for (Wearer& s : g_sams) if (s.worn == this) s.worn = nullptr;
+    if (worn_ == 1) g_sams[1].model = nullptr;
     for (std::size_t i = 0; i < kMost; ++i) if (g_bodies[i] == this) { g_models[i] = nullptr; g_bodies[i] = nullptr; }
     ReleaseSRWLockExclusive(&g_table);
     model_ = nullptr;
@@ -642,9 +743,15 @@ void Body::Remove() {
     }
     // By identity: what the world has dropped already must not be touched.
     u8* e = *Entities ? FindEntity(nullptr, &id) : nullptr;
-    if (e && Usable(e)) RemoveEntity(e);
+    if (e && Usable(e)) {
+        if (capsule_ && e == entity_) {
+            PutAway();
+            SetVisible(e, 0);
+            g_leaving.push_back({id, {}});
+        } else RemoveEntity(e);
+    }
     entity_ = capsule_ = nullptr;
-    seen_ = false;
+    put_away_ = seen_ = false;
 }
 bool Body::Head(double out[3]) const {
     u8* p = entity_ && model_ ? CurrentPose(model_) : nullptr;
@@ -657,25 +764,43 @@ bool Body::Head(double out[3]) const {
 }
 std::string Body::Describe() const {
     if (!entity_) return info_ ? "being made" : tries_ >= 3 ? "cannot be made" : "waiting";
-    return Fmt("in the world, %u poses%s", animated.load(), capsule_ ? ", solid" : "");
+    return Fmt("in the world, %u poses%s", animated.load(), !capsule_ ? "" : put_away_ ? ", let through" : ", solid");
 }
-void Forget() {}
-
-bool Setup() { return hook::Install(Animate, &OnAnimate, &o_animate); }
+// A wheel asks the mover it touched last where that is, also in the moment in which the mover has left the world and is not yet deleted.
+// The game does not look, and crashes. On the threads of the physics: any place will do, the wheel looks for its ground right after.
+float* (*o_mover_matrix)(u8*, float*) = nullptr;
+std::atomic<unsigned> g_asked_gone{0};
+float* OnMoverMatrix(u8* mover, float* out) {
+    if (At<u8*>(mover, 0xD8)) return o_mover_matrix(mover, out);
+    for (int i = 0; i < 16; ++i) out[i] = i % 5 ? 0.f : 1.f;
+    ++g_asked_gone;
+    return out;
+}
+bool Setup() {
+    hook::Install(MoverMatrix, &OnMoverMatrix, &o_mover_matrix);   // a net only: bodies do without it
+    return hook::Install(Animate, &OnAnimate, &o_animate);
+}
 void Observe(u8* e) {
     ClearOrphans();
+    ClearLeaving();
+    if (const unsigned n = g_asked_gone.exchange(0)) Log("bodies: a wheel asked %u times for something that is gone", n);
+    ReleaseUnused();
     g_local_entity = Usable(e) ? e : nullptr;
     static solid::Speed speed;
     if (e) g_local_speed = speed.Step(NowMs(), g_world.pos);
     u8* model = Usable(e) ? At<u8*>(e, 0xC8) : nullptr;
-    g_local = model && At<u8*>(model, 0) == ModelTable.at ? model : nullptr;
+    if (model && At<u8*>(model, 0) != ModelTable.at) model = nullptr;
+    // Before he moves for the first time, so that a body can be made for him while it is still dark.
+    if (const u8* p = model && g_local_rest.empty() ? CurrentPose(model) : nullptr)
+        if (const Joint* rest = At<const Joint*>(At<u8*>(p, 0x20), 0x28)) g_local_rest.assign(rest, rest + kJoints);
+    g_sams[0].model = model;
 }
 bool Local(pose::Pose& out, u32& serial) {
-    const u32 now = g_local_serial;
-    if (now == serial || !g_local.load()) return false;
-    AcquireSRWLockShared(&g_local_lock);
-    out = g_local_pose;
-    ReleaseSRWLockShared(&g_local_lock);
+    Wearer& s = g_sams[0];
+    const u32 now = s.serial;
+    if (now == serial || !s.model.load()) return false;
+    HoldSrw hold(&s.lock, HoldSrw::shared);
+    out = s.pose;
     serial = now;
     return true;
 }

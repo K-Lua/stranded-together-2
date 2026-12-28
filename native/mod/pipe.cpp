@@ -17,6 +17,7 @@
 #include "title.hpp"
 #include "status.hpp"
 #include "transfer.hpp"
+#include "transfer_rules.hpp"
 #include "world.hpp"
 
 namespace st2::pipe {
@@ -120,7 +121,11 @@ std::string Run(const std::string& line) {
         return Feature::Ok();
     }
     if (c == "save") {
-        if (a.size() > 1 && a[1] == "load") { std::string why; return transfer::Load(why) ? Feature::Ok() : Feature::Fail(why); }
+        std::string why;
+        if (a.size() == 2 && a[1] == "load") return transfer::Load(why) ? Feature::Ok() : Feature::Fail(why);
+        if (a.size() > 2 && a[1] == "keep") return transfer::Keep(std::string(transfer::After(line, 2)), why) ? Feature::Ok() : Feature::Fail(why);
+        if (a.size() > 2 && a[1] == "from") return transfer::From(std::string(transfer::After(line, 2)), why) ? Feature::Ok() : Feature::Fail(why);
+        if (a.size() > 1) return Feature::Fail("save | save load | save keep <absolute path> | save from <absolute path>");
         return transfer::Snapshot() ? Feature::Ok() : Feature::Fail("busy");
     }
     if (c == "quit") { session::Stop(); platform::Quit(); return Feature::Ok(); }

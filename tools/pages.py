@@ -1,7 +1,9 @@
 """Compares the menu page objects of two games that run (host, g1)."""
 import json, os, sys
+import turn
 def pipe(g): return [p for p in os.listdir(r"\\.\pipe") if p.startswith("st2-") and p.endswith("-" + g)][0]
 def ask(g, line):
+    turn.check()
     with open(r"\\.\pipe\%s" % pipe(g), "r+b", buffering=0) as f:
         f.write((line + "\n").encode()); b = b""
         while not b.endswith(b"\n"): b += f.read(1 << 20)

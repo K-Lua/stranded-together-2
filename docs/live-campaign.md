@@ -23,6 +23,13 @@ facilities meanwhile. `campaign busy 0` ends it.
   - do: Hand in a main order at a terminal; `campaign state` in both
   - expect: Kind 1 is shared even there. If it is kind 0, only the player at the terminal sees it.
 
+- **A game that stands still among eight**
+  - do: Six `st2_phantoms`, a scene that both real games watch, all wish to skip but one phantom, that one `watch <n> 22`
+  - expect: The skip comes about 10 s later. Seen with one real guest whose game was stopped, not with more players.
+- **Several guests after one scene**
+  - do: Three real games in one scene, nobody walks
+  - expect: After 4 s the guests stand on two places beside the host. Seen with one guest, in a narrow room.
+
 ## Known gaps
 
 - An order that somebody ends goes on for a player who has its cargo on a terminal's pages, until he has left the terminal: the game crashes when the pieces vanish
@@ -30,17 +37,21 @@ facilities meanwhile. `campaign busy 0` ends it.
 - A scene that waits in the dark for its place because the story leads there of itself (not stepped by a command) was seen only on the same map. The way out of the dark (docs/re/missions.md, 6.3)
   was proven with networks stepped there by hand.
 - The private room was entered by stepping its network, not through a terminal. The guest was not drawn into the scene; his picture was black before the scene began, from that kind of entry.
-- Not shared: messages of a mission's steps between start and success, sections that scripts switch on after the start, full-screen movies, in-game cutscenes
-  (state bit 20), corpus and tips, Vec3 and WorldPosition facts. Floats only with campaign.floats=1.
-- Orders with ids of one machine (lost cargo, aid requests, online) stay each player's own.
-- Nobody waits for a player whose game shows another scene, or none, for longer than 8 s, in the dark 15 s: skip and end go on without him. He finishes his own.
-- One shared scene at a time; a second one stays with the player who sees it.
+- The messages of an order's steps are not sent: each game begins and ends the same steps (sections) and says them by itself. A step that begins while
+  somebody is in a scene, a menu or a terminal begins for him after it; one that is over by then does not begin for him any more. An order that begins a finished step a second time does so
+  for everybody, but a player whose own script never came to it the first time cannot be the one who begins it, for 10 s.
+- A full-screen movie that a place starts plays only for who walks in. One that belongs to an order's start, end or step should play for everybody, since every game runs that itself: read in the code, no run
+  has shown one. In-game cutscenes (state bit 20) follow their networks and are not started for others.
+- Vec3 and WorldPosition facts are not shared, floats only with campaign.floats=1.
+- What is new or read in the corpus is each player's own; that an entry is open is shared. The host opens what guests found only while he stands in the world.
+- Orders with ids of one machine (lost cargo, aid requests, online) stay each player's own: their numbers come from a counter of that machine, so the same number is another order elsewhere, or none.
+  The points they earn count for all.
+- Nobody waits for a player whose game shows another scene, or none, for longer than 8 s, in the dark 15 s, or whose game stands still for 10 s: skip and end go on without him. He finishes his own,
+  and sees the next one from its start afterwards.
+- One shared scene at a time; a second one stays with the player who sees it. What it changes (orders, facts) is everybody's all the same.
 - What to say in a scene each player chooses for himself. The game of who is done first goes on, and he waits for nobody.
-- Two players who deliver to the same facility while one of them is still on his results screen: the higher total counts, a part of the other's points
-  can be lost.
 - Fact changes between a load and the first look (10 s on a guest, 3 s on the host) are measured against what the save says and are told late, not lost. Where the
   table already has the fact, a guest takes the table's value. One fact, 83bd28c200f44aa0a24b62e0e3e2e67e, is written by the game itself at every load of a save, so it is told as well; it is the same for all.
 - Two players who raise the same number by the same amount before the host has answered: it counts once.
 - If the host's own game reloads after his death, the world goes back for everybody.
-- FactShardLocks has no signature: after a game update fact sync stays off until it is bound again.
 - The run states 90 and 100 were never seen in a run.

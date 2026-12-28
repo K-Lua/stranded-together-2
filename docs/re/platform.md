@@ -1,6 +1,6 @@
 # Platform and boot in Death Stranding 2
 
-DS2.exe build 23923251, preferred image base 0x140000000 (the image is relocatable: always add the real base). Static analysis plus
+DS2.exe build 23923251 (FileVersion 1.10.89.0; two players' games are compared by that and the PE time stamp), preferred image base 0x140000000 (the image is relocatable: always add the real base). Static analysis plus
 one existing game log; nothing here has been run live by the mod.
 Marks: **P** = proven (code read), **L** = likely, **G** = guess. Unmarked table rows are P.
 Bindings: `tools/re/bindings/platform.json`.
@@ -167,6 +167,8 @@ steam_appid.txt into the game folder.
 
 ## 8. Window, graphics, frame presentation
 
+The texts' language is `WrittenLanguage` (a number, title.md) in `HKCU\Software\KOJIMA PRODUCTIONS\DEATH STRANDING 2 - ON THE BEACH`. Written there before the start it has no effect (tried, also with
+`UserStoreLanguage`, which holds the store's): the game goes by Steam's. For a test write 0x1441C1960 + 0x98 in the running game: the mod's lines follow at once, the page's own texts do not.
 Settings are in the registry: `HKCU\Software\KOJIMA PRODUCTIONS\DEATH STRANDING 2 - ON THE BEACH\Graphics`, loaded by 0x140cff620 into the
 display settings struct (NxApp+0x808, also returned by NxApp slot 36 0x140d0f110). The value `Version` must be 6 or the values are ignored.
 Offsets in that struct, from the table built in 0x140cff9c0:

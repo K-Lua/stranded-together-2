@@ -1,6 +1,7 @@
 // Places and craters without a game (native/mod/features/world_rules.hpp).
 #include "check.hpp"
 #include "mod/features/enemies_rules.hpp"
+#include "mod/features/ride_rules.hpp"
 #include "mod/features/vehicle_rules.hpp"
 #include "mod/features/world_rules.hpp"
 
@@ -56,6 +57,25 @@ static void TwoAtOnce() {
     CHECK(!MakeAlike(table, false, angle, birth));             // once
     angle = 3;
     CHECK(!MakeAlike(table, true, angle, birth) && angle == 3);   // the hole is there already
+}
+
+static void Tracks() {
+    const auto what = [](Track here, Track last, Track want, bool waiting = false) { return GuestTrack(here, last, want, waiting); };
+    const Track gone{false, 0}, full{true, 100}, worn{true, 70};
+    CHECK(what(gone, gone, gone) == TrackDo::nothing && what(full, full, full) == TrackDo::nothing);
+    CHECK(what(full, gone, gone) == TrackDo::tell_done);       // this player finished it
+    CHECK(what(full, full, gone, true) == TrackDo::nothing);   // told, and the table is not up to date yet
+    CHECK(what(full, gone, full) == TrackDo::nothing);         // the host told it: no word back
+    CHECK(what(full, full, gone) == TrackDo::take_back);       // the host's is gone
+    CHECK(what(gone, gone, full) == TrackDo::finish);
+    CHECK(what(worn, worn, full) == TrackDo::wear && what(full, worn, worn) == TrackDo::tell_mended);
+    CHECK(what(full, worn, worn, true) == TrackDo::tell_mended);      // mended twice in a row: each time is told
+    CHECK(what({true, 99.5f}, full, full) == TrackDo::nothing);       // his own rain, too little to matter
+    CHECK(what({true, 98.5f}, full, full) == TrackDo::wear);
+    CHECK(what(gone, full, full) == TrackDo::finish);          // his rain took it away, the host's did not
+
+    CHECK(!TrackMoved({true, 99}, full) && TrackMoved({true, 98}, full) && TrackMoved(gone, worn) && !TrackMoved({false, 5}, gone));
+    CHECK(Mended(70, 20) == 90 && Mended(70, 50) == 100 && Mended(10, -20) == 0);
 }
 
 static void Structures() {
@@ -117,4 +137,49 @@ static void Creators() {
     CHECK_EQ(CreatorOf(3, true, 0), 3);
     CHECK_EQ(CreatorOf(0, false, 0), 0);                       // the host's, while his copy is away
 }
-int main() { Creators(); Hits(); Areas(); ComingBack(); TwoAtOnce(); Structures(); OnAVehicle(); std::printf("ok\n"); }
+// Two in one truck: what the driver does arrives, and the way to the other seat is smooth.
+static void SavedBeside() {
+    static ride::PlayerRecord r{};
+    r.vehicle = 0x0D00000000001234;
+    const double truck[3] = {100, 200, 50};
+    const float turned[9] = {0, -1, 0, 0.96f, 0, 0.28f, -0.28f, 0, 0.96f};      // it looks along +x, uphill
+    CHECK(ride::InVehicle(r));
+    ride::OnFoot(r, truck, turned);
+    CHECK(!ride::InVehicle(r) && r.vehicle == ~0ull);
+    CHECK(std::fabs(r.pos[0] - 100.96) < 1e-5 && std::fabs(r.pos[1] - 202.1) < 1e-5 && std::fabs(r.pos[2] - 50.58) < 1e-5);
+    CHECK(r.axes[3] == 1 && r.axes[4] == 0 && r.axes[1] == -1 && r.axes[8] == 1 && r.axes[5] == 0);
+    r.vehicle = 0x0300000000000001;
+    CHECK(!ride::InVehicle(r));
+}
+static void Together() {
+    const ride::Controls c{0.5f, -0.25f, -1.f, 1.5f, 0.8f, 0x100}, d = ride::Unpack(ride::Pack(c));
+    CHECK(std::fabs(d.accel - c.accel) < 0.01f && std::fabs(d.lean - c.lean) < 0.01f && d.steer == -1 && std::fabs(d.scale - 1.5f) < 0.02f && std::fabs(d.throttle - 0.8f) < 0.01f && d.flags == 0x100);
+    CHECK(ride::Unpack(ride::Pack({})).scale == 1 && ride::Pack({NAN, 9, -9, NAN, 0, 0x101}).lean == 127);
+    CHECK(!ride::Differ(ride::Pack(c), ride::Pack(d)) && ride::Differ(ride::Pack(c), ride::Pack({})));
+    CHECK(ride::SeatFree(true, false, 0) && !ride::SeatFree(false, false, 0) && !ride::SeatFree(true, true, 0) && !ride::SeatFree(true, false, 5));
+    float before = 0;
+    for (std::uint64_t ms = 0; ms <= 3000; ms += 16) {
+        const float now = ride::Eased(ms, ride::kInFrom, ride::kInTo);
+        CHECK(now >= before && now - before < 0.03f);
+        before = now;
+    }
+    CHECK(before == 1 && ride::Eased(ride::kInFrom, ride::kInFrom, ride::kInTo) == 0);
+}
+// A bike that slid a metre on a slope is put back, but not for ever.
+static void Resting() {
+    CHECK(RestAgain(true, 0.5, 0, 0, 0) && RestAgain(true, 0, 0.2f, 0, 0) && !RestAgain(true, 0.2, 0, 0, 0));
+    CHECK(!RestAgain(false, 1, 0, 1000, 0) && RestAgain(false, 1, 0, 5000, 2) && !RestAgain(false, 1, 0, 5000, 3) && !RestAgain(false, 0.2, 0, 60000, 0));
+    CHECK(!RestAgain(false, 9, 0, 5000, 0) && RestAgain(false, 9, 0, 31000, 3));
+}
+// On the roof of a truck that drives and turns.
+static void OnTheRoof() {
+    const double at[3] = {10, 20, 5}, to[3] = {13, 24, 5.5};
+    const float straight[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, left[9] = {0, 1, 0, -1, 0, 0, 0, 0, 1};      // a quarter turn to the left
+    double p[3] = {10.5, 21, 7.6};
+    CHECK(Aboard(p, at, straight));
+    Along(at, straight, to, left, p);
+    CHECK(std::fabs(p[0] - 12) < 1e-9 && std::fabs(p[1] - 24.5) < 1e-9 && std::fabs(p[2] - 8.1) < 1e-9 && Aboard(p, to, left));
+    const double beside[3] = {12, 20, 7}, ground[3] = {10, 20, 5.1};
+    CHECK(!Aboard(beside, at, straight) && !Aboard(ground, at, straight));
+}
+int main() { SavedBeside(); OnTheRoof(); Resting(); Together(); Creators(); Hits(); Areas(); ComingBack(); TwoAtOnce(); Structures(); Tracks(); OnAVehicle(); std::printf("ok\n"); }

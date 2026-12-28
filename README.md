@@ -69,6 +69,8 @@ files yourself](#build-it-yourself), or wait for a signed version. The launcher 
 - **Join:** paste the code, press **Join the game**. Your game waits in its main menu for the host and then loads the host's world by itself. You need no save of your own, and your own
   saves are never opened or changed.
 - **Character:** Sam and Tomorrow are the recommended ones. All the others can be picked too. Cutscenes always show Sam.
+- **Suit:** Tomorrow wears what your Sam wears, in her own cut: suit, colours, cap, mask and glasses. Change it where the game lets you, with **Customize Look** at a delivery terminal. Everybody sees it.
+- **Two in one truck:** while a friend sits at the wheel and the truck stands still, walk up to it and press the button the game shows. The same button gets you off.
 - **Session page:** who is there, their ping, and what to do about problems.
 
 You can join at any time. After a lost connection you get what changed while you were away.
@@ -94,8 +96,11 @@ You can join at any time. After a lost connection you get what changed while you
 |---|---|
 | Joining, loading the host's world, reconnecting, the host loading a save | works in the real game |
 | Seeing each other: movement, gear, carried cargo, names, vehicles | works in the real game |
-| Shots, muzzle flashes, tracers, grenades and rockets, of players and bandits | works in the real game, new in 0.3.0. Nobody is hurt by a friend's shots or grenades. Not shown yet: grenades that wait for a signal, beams, water and fire, empty shells |
-| Every player on the map, with name; everybody's markers and routes on everybody's map | works in the real game, new in 0.3.0 |
+| Shots, muzzle flashes, tracers, grenades and rockets, of players and bandits | works in the real game, grenades that wait for a signal since 0.4.0. Nobody is hurt by a friend's shots or grenades. Not shown yet: water, fire, gas and electricity from weapons |
+| Every player on the map, with name; everybody's markers and routes on everybody's map | works in the real game |
+| Two players in one truck | works in the real game at rest and at normal speed, new in 0.4.0. Getting off at speed and a crash of the truck were not tested |
+| Cargo that a friend throws flies as smoothly as your own | works in the real game, new in 0.4.0 |
+| Tomorrow's suit follows the look chosen in the game's menus | works in the real game, new in 0.4.0. A few suits are only close in colour |
 | Cargo, orders, deliveries, facilities, story progress | works in the real game, with [known gaps](https://github.com/TrollTaylor/stranded-together-2/issues) |
 | Structures, roads, ropes and ladders, vehicles, weather, voidout craters | works in the real game, with known gaps |
 | Bandits, ghost mechs, BTs, boss areas | works in the real game, with known gaps |
@@ -104,7 +109,7 @@ You can join at any time. After a lost connection you get what changed while you
 | Four to eight players | tested with two real games and six simulated players |
 | Steam connection between two PCs | in, but our own tests ran over the local network of one PC. [Tell us how it goes](https://github.com/TrollTaylor/stranded-together-2/issues/new) |
 
-For 0.3.0 the long test with two real games and six simulated players ran in two parts, 14 minutes and 6 minutes, without a failure: the PC ran out of memory in between. Some small fixes came between the two; the second part ran with the released files.
+0.4.0 was released without the long test and without a last run of its final files in the real game. The parts above were each seen working while it was made; some late fixes only passed the automated tests. The long test with two real games and six simulated players was last done for 0.3.0, in two parts of 14 and 6 minutes, without a failure.
 
 ## Report a problem
 

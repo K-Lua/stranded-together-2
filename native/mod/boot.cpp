@@ -38,12 +38,17 @@ double Now() {
     return static_cast<double>(c.QuadPart) * f;
 }
 
-// Any feature that faults is out at once; three faults and it stays out. The others go on.
+// Any feature that faults is out at once; three faults in a short time and it stays out. The others go on.
 template <class F> void Do(Feature& f, F&& what) {
     if (f.state == FeatureState::failed || f.state == FeatureState::off) return;
     if (Guarded(f.name, what)) return;
-    if (++f.faults >= 3) { f.state = FeatureState::failed; f.Note("stopped after three faults"); }
-    else f.state = FeatureState::degraded;
+    const u64 now = NowMs();
+    if (now - f.fault_ms > 600000) f.faults = 0;
+    f.fault_ms = now;
+    if (++f.faults < 3) { f.state = FeatureState::degraded; return; }
+    f.state = FeatureState::failed;
+    f.Note("stopped after three faults");
+    Guarded(f.name, [&] { f.Stopped(); });
 }
 
 void SetupFeatures() {
@@ -107,7 +112,7 @@ void Before() {
     if (session::Up() && g_epoch != session::Epoch()) {
         g_epoch = session::Epoch();
         Log("session %u: this is player %u of %zu", g_epoch, session::Self(), session::Players().size());
-        for (Feature* f : Features()) Do(*f, [&] { f->SessionStart(); });
+        for (Feature* f : Features()) { f->faults = 0; Do(*f, [&] { f->SessionStart(); }); }
     }
     for (Feature* f : Features()) Do(*f, [&] { f->Before(dt); });
     g_before_ms = Now() - t;

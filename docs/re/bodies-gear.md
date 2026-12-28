@@ -260,7 +260,8 @@ If probe 1 fails, these cutscene actors have the same parts and no player compon
 Fragile: no mounts found. So the fallback (joint index + F from the sender) is needed for all bodies but Sam's. Offsets differ a little by body: the backpack on
 joint C_B_004_Spine is at (0, .022, -.141) on Sam and (0, -.004, -.125) on Tomorrow. Prefer the body's own name when it exists.
 **Hats on other heads**: Head is the joint C_B_008_Head with a half turn (-1 0 0)(0 0 1)(0 1 0) and no offset; the hat was made for Sam's head. It fits
-the others well enough. Characters who wear something on the head themselves (`covers` in `kSources`) do not get Sam's hats, and with a mask of their own not his masks and glasses either. Looked at on all
+the others well enough, Tomorrow excepted: her hair came through the caps and the glasses sat below her eyes. On her everything for head and face is moved 12 mm forward and 25 mm up (`kHerHead` in
+`players_bodies.cpp`), on her own body, on hers in the other games and in the menu. Characters who wear something on the head themselves (`covers` in `kSources`) do not get Sam's hats, and with a mask of their own not his masks and glasses either. Looked at on all
 characters of the list, from the front and from behind, with the araneae and the mask. LIVE
 
 ## 7. Parts of the body: exoskeleton, hood, boots, gloves
@@ -277,16 +278,20 @@ ArtPartsDataComponent; the name list includes the parts of its cover models. PRO
 Colour and level: one of 12 variations, `SkeletonApv` of DSPlayerModelControlComponentResource `5f042f8f-8c16-2442-908a-d775e9c330fd` (+0xC8 array). In order: `6e097dd8-4b88-8d4d-9644-9cb59fb981c5`,
 `5884a398-d87c-3646-86a3-76e8bac8fbf4`, `6c272d3d-2d93-b841-b819-8fe540794f79`, `0af84b34-cd8c-0348-ac53-ae44b66c96b3`, `80c2b670-63b2-3045-9cca-a194da184f2e`, `c9d6ed90-c89d-9d49-917a-2cc49e337ebc`,
 `2ee8bc0e-0dd5-a34b-bb29-71c9a2237682`, `a1983bea-c03e-a641-a69c-d7aad56bf880`, `853bbd90-e1b8-af44-91d6-8b19868a29c5`, `4718ea30-42b9-e04e-8771-f6ab70b5209e`, `a4d26851-e8e4-db43-b1ef-b10b0df5ad9f`,
-`fda2ac8c-84ba-ab47-a3ed-21b82f55017c`. Send the visible hashes and the variation UUID read from Sam. **No other body has exoskeleton parts**: on Tomorrow, Fragile and the porter it can not be shown
-this way. Drawing Sam's exoskeleton as a separate model on another body is possible in theory (same joints), not researched.
+`fda2ac8c-84ba-ab47-a3ed-21b82f55017c`. Send the visible hashes and the variation UUID read from Sam. **No other body has exoskeleton parts**: on those the mod hangs a
+second copy of Sam's suit with nothing but the exoskeleton to be seen, moved with the joints of the body (`Exoskeleton` in `players_gear.cpp`, `bodies-anim.md`). They hang under the part 0x0C496803 with the rest of the suit: with that one off nothing is seen, whatever
+their own flags say. LIVE on Tomorrow and Fragile. Its lights stay off on the copy; on the own Sam the game switches them on.
 
-**Hoods on Sam's body**: oxygen hood on 0x57D3A347, off 0x4F151DC6; plain hood down 0x506236FC (default); hood on 0x0FE66545, 0x353A946A, 0x6ACECBDF; otter 0x77BF415E,
+**Hoods on Sam's body**: oxygen hood on 0x57D3A347, off 0x4F151DC6; plain hood down 0x506236FC (default), and 0x6ACECBDF, down as well, with the Nousagi hat (LIVE); hood on 0x0FE66545, 0x353A946A; otter 0x77BF415E,
 0x27596D87, 0x4B51236D, 0x1A7A61E0; camel 0x6EBDA870, 0x2B855E97, 0x3CC45148. Other bodies: ignore unknown hashes.
-**Tomorrow has one hood**: down 0x506236FC (default), up 0x353A946A. When Sam has any of his hoods up, hers is up, else down (`ShowBody`). Seen for the three plain ones. LIVE
+**Tomorrow has one hood**: down 0x506236FC (default), up 0x353A946A. When Sam has any of his hoods up, hers is up, else down (`ShowBody`). Seen with the plain one, in the rain, and with the hat. LIVE
 
 **Tomorrow's gloves** are the part 0x37D113D0, hidden by default; her bare hands are 0x01DD9D3E. The mod swaps the two when her body is made, whatever Sam wears. LIVE
 Her other parts: hair 0x14E3A140, body and face 0x6D95B8DD, chest straps 0x1C7790F8, belt pouch 0x5F9B021C, boots 0x4ECB5641 and 0x72ED2E09, canteen 0x618906A6 (stays hidden: Sam's
 own one hangs there as a piece), leg pouches 0x464ED570 and 0x34255673 (hidden by default).
+The suit of hers takes the colours and patterns of Sam's: `suit.md`.
+**Her loose hair and necklace are for scenes only.** Both are entities of their own (`213d4f43-c118-ed46-8f2e-bb755ea75457`, `899c1804-e6d1-ba4f-af28-6d8961bb0b33`). Hung on her with her joints, the hair is
+the same bob as part 0x14E3A140, a little flatter, and the necklace entity shows a pair of hands lying at her feet. The mod leaves both out. LIVE
 
 **Boots and gloves**: the bodies already wear some: Sam's porter actor boots 0x4ECB5641, 0x72ED2E09 and gloves 0x5F5CE2D4, 0x637A9A9C. **First version: leave it at that.** To show the real ones:
 spawn passive copies of the Boots / glove entity, parent to the body without a mover, hide the built-in parts, and in the Animate detour of the *piece* write each joint's
@@ -329,6 +334,8 @@ So the mover of each carried entity holds the whole answer, and section 3 reads 
 - **Pieces of the table without a field** (more than 22, or a player without a game) are drawn after 1.5 s from the table alone: the kind gives the model (0x1411DCB00), the slot
   gives the mount. On the back the table's offset from an upright Sam is used, set off against the rest pose of body and backpack. Without an offset they are stacked by volume, 6 cm per unit (GUESS).
   The arms, hips and hands use the bare mount.
+- **On a vehicle** the game takes the visible flag from the cases on the hips with what is in them, the holster and the Dollman, and moves the backpack to the vehicle (LIVE); the cases on the arms stay. The table still has all of
+  it, so nothing is drawn from the table alone for a player who rides.
 - HLP_Cc01 sits at (0, -0.118, -0.162) m from the backpack's hips joint, with the axes of the body: y forward, z up. PROVEN from data
 - **The backpack must be a piece of the same resource**, then its helper names exist and the stacks fit. If the remote backpack is missing, do not show back cargo.
 - **The stack sways.** 0x141196670 smooths every stack towards its target each frame: stack+0x10 is the target, stack+0x50 the current place, so mover+0x60 changes a little while
@@ -397,7 +404,7 @@ Saves: entities made this way have no save component, so they are not written (L
 |---|---|
 | Original EntityResource of a player piece | DSBackpack + DSBaggageCarrier register a second backpack carrier and overwrite manager+0x24290; the arm, pod and BB components follow the local player |
 | A second DSPlayerEquipmentManageComponent | works on the player state |
-| `EquipItem`, `SetVisible`, `ToggleBBPodCover` and all DSPlayerSystem exports, setters 0x140D94DC0, 0x140D94ED0 | act on player 0 |
+| `EquipItem`, `SetVisible`, `ToggleBBPodCover` and all DSPlayerSystem exports, setters 0x140D94DC0 (model type), 0x140D94ED0 (pattern of the suit) | act on player 0 |
 | `Carrier::Add`, `Slot::MoveHere` to show cargo | changes real records, saves and missions |
 | CreateEntity on a DSBaggageResource's EntityResource as it is | a realized piece without a record |
 | `DSPlayerTakeOverState` | copies the look of the local Sam |

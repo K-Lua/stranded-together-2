@@ -6,6 +6,7 @@
 #include <set>
 
 #include "campaign.hpp"
+#include "campaign_missions.hpp"
 
 namespace st2::campaign {
 
@@ -17,11 +18,42 @@ inline bind::Var<u8*> HouseholdManager{"campaign", "g_HouseholdManager"};
 inline bind::Fn<u64(void*, u8* household)> HouseholdLevelUp{"campaign", "HouseholdLevelUp"};               // at once, with the notice
 inline bind::Fn<u64(u8* manager, u8* household, u8 results)> HouseholdRaise{"campaign", "HouseholdRaise"};   // as the results screen does
 
+inline bind::Fn<u64(void* x, const u8* request)> HouseholdAddPoints{"campaign", "HouseholdAddFriendship"};      // the only place that adds any
+inline bind::Fn<void(u8* graph, const u8* delivery)> OrderPoints{"campaign", "MissionPlainPoints"};
+
+// An order that is done gives its points in one game: that of the player who handed it in, else the host's. The amount goes by what lies on the
+// terminal there, and by what is empty in the others. All that is given here, now or at the terminal's results, is told as this player's.
+namespace ph {
+inline std::mutex mx;
+inline std::map<u32, i32> earned;             // by facility, not told yet
+inline thread_local bool elsewhere = false;
+inline decltype(HouseholdAddPoints)::Ptr o_add;
+inline decltype(OrderPoints)::Ptr o_order;
+inline i32 Points(u32 id);
+
+inline u64 OnAdd(void* x, const u8* request) {
+    if (elsewhere) return 1;
+    const u8* h = request ? At<u8*>(request, 8) : nullptr;
+    const u32 id = h ? At<u32>(h, 0x28) : 0;
+    const i32 before = Points(id);
+    const u64 r = o_add(x, request);
+    if (!h) return r;
+    const i32 more = Points(id) - before;
+    if (more) { std::lock_guard l(mx); earned[id] += more; }
+    return r;
+}
+inline void OnOrder(u8* graph, const u8* delivery) {
+    elsewhere = mh::elsewhere;
+    o_order(graph, delivery);
+    elsewhere = false;
+}
+} // namespace ph
+
 #pragma pack(push, 1)
 struct QpidWire { u8 state = 0, bandwidth = 0; bool operator==(const QpidWire&) const = default; };
 struct PointsWire { i32 points = 0, level = 0; bool operator==(const PointsWire&) const = default; };
 struct QpidAsk { u32 no = 0, id = 0; QpidWire w; };
-struct PointsAsk { u32 no = 0, id = 0; i32 add = 0, least = 0, level = 0; };     // earned; or after an order: what it came to
+struct PointsAsk { u32 no = 0, id = 0; i32 add = 0, level = 0; };     // what this player alone earned, and the level it brought here
 #pragma pack(pop)
 
 template <class W> struct Place {
@@ -33,6 +65,8 @@ template <class W> struct Place {
 
 class Places {
 public:
+    bool Setup() { return hook::Install(HouseholdAddPoints, ph::OnAdd, &ph::o_add) && hook::Install(OrderPoints, ph::OnOrder, &ph::o_order); }
+    static i32 PointsOf(u32 id) { const u8* r = Record(id); return r ? At<i32>(r, 8) : 0; }
     void SessionStart() {
         for (auto& [id, p] : qpids_) p.has = p.made = false;
         for (auto& [id, p] : homes_) p.has = p.made = false;
@@ -52,13 +86,15 @@ public:
         qpid_asks_.clear();
         point_asks_.clear();
         served_.clear();
+        std::lock_guard l(ph::mx);
+        ph::earned.clear();
     }
-    void MissionsMoved(u64 at) { mission_at_ = at; }
     void OnAsk(PlayerId from, const QpidAsk& q) { if (Fresh(from, q.no)) qpid_asks_.push_back({from, q}); }
     void OnAsk(PlayerId from, const PointsAsk& q) {
+        if (!SaneEarned(q.add)) { Count("places_refused")++; Tell(from, kAnswerPlace, Answer{q.no, 0}); return; }
         if (!Fresh(from, q.no)) return;
         point_asks_.push_back({from, q});
-        Log("campaign: %s earned %d with %08x, at least %d, level %d", session::Name(from).c_str(), q.add, q.id, q.least, q.level);
+        Log("campaign: %s earned %d with %08x, level %d", session::Name(from).c_str(), q.add, q.id, q.level);
     }
     void OnAnswer(const Answer& w) {
         const auto one = [&](auto& open, auto& places) {
@@ -92,7 +128,7 @@ public:
             Count("qpids_applied")++;
         }
         for (auto& [id, p] : homes_) {
-            if (!Behind(p, points_open_, id) || g_f.now - p.odd_since < 4000) continue;     // the points of an order both games finish come in both by themselves
+            if (!Behind(p, points_open_, id) || (!Granted(p.table, p.here) && g_f.now - p.odd_since < 4000)) continue;
             u8* r = Record(id);
             if (!r || !(Points(r) == p.here)) continue;
             i32& level = At<i32>(r, 0xC);
@@ -110,9 +146,9 @@ public:
         // After a load the host's table shows the world that is gone until this has looked once: that waits for no scene to end.
         if (!g_f.acting || !g_f.settled || !(g_f.quiet || (g_f.host && !last_scan_)) || g_f.now < next_scan_) return;
         next_scan_ = g_f.now + 500;
-        // What came in since the last look, and that may be a whole results screen ago, comes from an order if one ended since shortly
-        // before it. Every game adds the plain points by itself, but the ones for a good delivery only come at the terminal, with the level.
-        const bool by_order = !last_scan_ || mission_at_ + 10000 > last_scan_;
+        // What he alone earned is told as such, whatever others earn there meanwhile: a total of his would swallow theirs.
+        std::map<u32, i32> earned;
+        { std::lock_guard l(ph::mx); earned.swap(ph::earned); }
         last_scan_ = g_f.now;
         EachQpid([&](u32 id, const QpidWire& w) {
             auto& p = qpids_[id];
@@ -126,8 +162,10 @@ public:
         });
         EachHome([&](u32 id, const PointsWire& w) {
             auto& p = homes_[id];
-            if (const i32 more = p.seen ? w.points - p.here.points : 0; g_f.guest && p.seen && (more > 0 || w.level > p.here.level) && !(by_order && p.has && Granted(p.table, w))) {
-                Ask(kAskPoints, points_open_, by_order ? PointsAsk{0, id, 0, w.points, w.level} : PointsAsk{0, id, std::max(0, more), 0, w.level});
+            const auto e = earned.find(id);
+            const i32 more = e == earned.end() ? 0 : e->second;
+            if (g_f.guest && (more || (p.seen && w.level > p.here.level && !(p.has && Granted(p.table, w))))) {
+                Ask(kAskPoints, points_open_, PointsAsk{0, id, more, w.level});
                 Count("points_asked")++;
             }
             p.top = p.seen ? std::max(p.top, w.level) : w.level;
@@ -173,7 +211,13 @@ public:
         if (bandwidth >= 0) QpidSetBandwidth(q, id, static_cast<u8>(bandwidth));
         return {};
     }
-    std::string PressPoints(u32 id, i32 add) { return Add(id, add) ? "" : "no such facility"; }
+    std::string PressPoints(u32 id, i32 add) {      // as this player would earn them
+        const i32 before = PointsOf(id);
+        if (!Add(id, add)) return "no such facility";
+        std::lock_guard l(ph::mx);
+        ph::earned[id] += PointsOf(id) - before;
+        return {};
+    }
 
 private:
     template <class Q> struct Asked { PlayerId from; Q q; };
@@ -220,7 +264,7 @@ private:
         u8 *r = Record(id), *h = Household(id);
         if (!r || !h) return false;
         const i32 lo = At<i32>(h, 0x60), hi = At<i32>(h, 0x40);
-        At<i32>(r, 8) = std::min(std::max(At<i32>(r, 8) + add, lo), std::max(lo, hi));
+        At<i32>(r, 8) = static_cast<i32>(std::min<i64>(std::max<i64>(i64{At<i32>(r, 8)} + add, lo), std::max(lo, hi)));
         if (At<u8>(h, 0x5A)) HouseholdLevelUp(nullptr, h);
         return true;
     }
@@ -290,8 +334,7 @@ private:
             point_asks_.pop_front();
             const u8* r = Record(a.id);
             if (!r) { Tell(from, kAnswerPlace, Answer{a.no, 0}); continue; }
-            const i32 add = a.least ? a.least - At<i32>(r, 8) : a.add;
-            if (add > 0 && Add(a.id, add)) Count("points_taken")++;
+            if (a.add && Add(a.id, a.add)) Count("points_taken")++;
             if (a.level > At<i32>(r, 0xC)) { Raise(a.id); Count("levels_taken")++; }
             Served(from, a.no, kHousehold, a.id, homes_, Points(r));
         }
@@ -305,7 +348,8 @@ private:
     std::deque<Asked<PointsAsk>> point_asks_;
     std::set<u32> served_;                            // host: the questions carried out in this world
     u32 ask_no_ = 0;
-    u64 next_apply_ = 0, next_scan_ = 0, last_scan_ = 0, mission_at_ = 0;
+    u64 next_apply_ = 0, next_scan_ = 0, last_scan_ = 0;
 };
+inline i32 ph::Points(u32 id) { return Places::PointsOf(id); }
 
 } // namespace st2::campaign

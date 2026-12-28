@@ -7,13 +7,18 @@
 // still hits things and carries its load. The host gives the seat; who comes second gets off the way the game takes a player off.
 // Rows are matched to this game's vehicles by the level's locator, by the number the host's save gave them (everybody loaded that save),
 // or, for a new one, by the player and count of who built it. A row that nothing here matches is spawned.
+// The seat beside the driver of a truck is given by the host too, as an object of its own: ride.hpp.
 // Vehicles of enemies (origin 3, or a driver who is not a player) belong to the enemies.
 #include <array>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
 #include "../transfer.hpp"
+#include "ride.hpp"
+#include "ride_engine.hpp"
 #include "world_common.hpp"
+#include "vehicle_lock.hpp"
 #include "vehicle_rules.hpp"
 #include "world_rules.hpp"
 
@@ -26,6 +31,8 @@ bind::Var<u8> EmptyString{"vehicles", "EmptyStringText"};
 bind::Var<u8*> Resources{"vehicles", "VehicleResourceTablePtr"};
 bind::Fn<void(u8* mgr, const void* record)> QueueSpawn{"vehicles", "Vehicle_QueueSpawn"};
 bind::Fn<u64(u8* mgr, u8* reader)> LoadSave{"vehicles", "Vehicle_LoadSave"};
+bind::Fn<u64(u8* mgr, u8* writer)> WriteSave{"vehicles", "Vehicle_WriteSave"};
+bind::Fn<void(void* system, ride::PlayerRecord* record)> PlayerWriteSave{"vehicles", "Player_WriteSave"}, PlayerLoadSave{"vehicles", "Player_LoadSave"};
 bind::Fn<u8*(u8* mgr, int kind)> PickEviction{"vehicles", "Vehicle_PickEviction"};
 bind::Fn<void(u8* own, u8* v, u8 quiet)> KeepOwn{"vehicles", "Vehicle_KeepOwn"};
 bind::Fn<void(u8* v, float dt)> UpdateInput{"vehicles", "Vehicle_UpdateInput"};
@@ -36,6 +43,7 @@ bind::Fn<void()> RideOff{"vehicles", "RideOffVehicleForcibly"};
 bind::Fn<u8(u8* v, u8* marker, const double* camera)> FillMarker{"vehicles", "Vehicle_FillMarker"};
 bind::Fn<u8(u8* listener, const u8* contact)> CapsuleContact{"vehicles", "Capsule_ContactValidate"};
 bind::Fn<u8(u8* fall)> LosesFooting{"vehicles", "PlayerFall_LosesFooting"};
+bind::Fn<void(u8* e, const void* transform, bool ground, bool b)> PlaceEntity{"players", "EntityPlace"};
 bind::Fn<u8*(const u8* ref)> CollisionInstance{"vehicles", "PhysicsCollisionInstance_FromRef"};
 
 struct Transform { double pos[3]; float r[9]; float pad; };
@@ -54,11 +62,13 @@ struct PoseWire {
     i16 r0[3]{}, r1[3]{};
     u16 area = 0;
     u8 driver = kNobody, moving = 0;
+    ride::ControlsWire controls;     // of the driver
 };
-struct CareWire { float life = 0, repair = 0, battery = 0; };
+struct CareWire { float life = 0, repair = 0, battery = 0, down = 0; };   // down: seconds until a battery that ran out or was shorted works again
 #pragma pack(pop)
 enum Field : unsigned { kIdent, kPose, kCare, kFields };
-enum Ask : u8 { kBuilt = 1, kSeat, kLeft, kRefused, kRemoved };
+enum Ask : u8 { kBuilt = 1, kSeat, kLeft, kRefused, kRemoved, kBeside, kLeftBeside, kLooks, kCamp };
+constexpr u8 kTruck = 1;
 constexpr const char* kKinds[] = {"none", "truck", "bike", "coffin"};
 
 struct Row {
@@ -74,19 +84,24 @@ struct Row {
     u8 tries = 0;
     double rest_ms = 0;              // the resting place already applied
     u64 rest_tp_ms = 0, sent_ms = 0, care_ms = 0;
+    u8 rest_tries = 0;               // how often it was put back there
     u64 away_ms = 0;                 // host: since when its driver is in no world
     u64 granted_ms = 0;              // host: when the seat was given, until the first word from it
     bool used = false;               // guest: this player sat in it, and where it is now has not been told: the host has not given it to him yet
     bool given_back = false;         // host: its driver left the game
     double last[3]{};                // where the copy was last seen, and on which of the two maps: places on both have the same coordinates
     u16 last_area = 0;
+    struct Looks { u32 parts = 0, colour = 0; bool operator==(const Looks&) const = default; };
+    std::optional<Looks> had, given;               // what the copy had on when last looked at, and what it was given last
+    u64 looks_ms = 0;
 };
 struct Follow { u8* v; bool push, stands; double pos[3]; float vel[3]; Transform at; };   // pos: where it is by now
 
 // ---- shared with the detours, which may run on job threads
 SRWLOCK g_lock = SRWLOCK_INIT;
 std::vector<Follow> g_follow;                  // copies somebody else moves
-std::vector<u8*> g_taken;                      // copies with another player in the seat
+struct Occupied { const u8* v; bool beside; };
+std::vector<Occupied> g_taken;                 // copies with another player in the seat; beside: there is a place next to him
 struct Friend { u16 area; double pos[3]; };
 std::vector<Friend> g_friends;                 // where the others are
 std::atomic<bool> g_guest{false}, g_on{false};
@@ -102,6 +117,19 @@ std::atomic<u32> g_hits{0};
 std::atomic<u32> g_loads{0};
 u64 (*o_load)(u8*, u8*) = nullptr;
 u64 OnLoad(u8* mgr, u8* reader) { ++g_loads; return o_load(mgr, reader); }
+u64 (*o_write)(u8*, u8*) = nullptr;
+u64 OnWrite(u8* mgr, u8* writer) { u64 r = 0; ride::Unmanned(ride::Carrier(), [&] { r = o_write(mgr, writer); }); return r; }
+// The game knows him only as somebody at the wheel. A guest gets the host's save, and the host may have sat in a vehicle.
+void (*o_player_write)(void*, ride::PlayerRecord*) = nullptr;
+void OnPlayerWrite(void* system, ride::PlayerRecord* r) {
+    o_player_write(system, r);
+    if (const u8* v = ride::Carrier(); v && ride::InVehicle(*r)) { const auto& at = At<Transform>(v, 0xE8); ride::OnFoot(*r, at.pos, at.r); }
+}
+void (*o_player_load)(void*, ride::PlayerRecord*) = nullptr;
+void OnPlayerLoad(void* system, ride::PlayerRecord* r) {
+    if (session::GuestRole() && ride::InVehicle(*r)) r->vehicle = ~0ull;
+    o_player_load(system, r);
+}
 void (*o_update)(u8*, float) = nullptr;
 u8* (*o_pick)(u8*, int) = nullptr;
 void (*o_keep)(u8*, u8*, u8) = nullptr;
@@ -164,13 +192,13 @@ void OnUpdate(u8* v, float dt) {
         for (int i = 0; i < 6; ++i) t.r[i] += (f.at.r[i] - t.r[i]) * k;
         Orthonormal(t.r);
     }
-    EnterCriticalSection(reinterpret_cast<CRITICAL_SECTION*>(v + 0x2A8));
-    SetBody(At<u8*>(v, 0x348), &t, vel, spin);
-    LeaveCriticalSection(reinterpret_cast<CRITICAL_SECTION*>(v + 0x2A8));
+    LockedVehicle(v, [&] { if (u8* body = At<u8*>(v, 0x348)) SetBody(body, &t, vel, spin); });
 }
-bool Taken(const u8* v) {
+bool Taken(const u8* v, bool* beside = nullptr) {
     Srw l(&g_lock, false);
-    return std::find(g_taken.begin(), g_taken.end(), v) != g_taken.end();
+    const auto t = std::find_if(g_taken.begin(), g_taken.end(), [v](const Occupied& x) { return x.v == v; });
+    if (beside) *beside = t != g_taken.end() && t->beside;
+    return t != g_taken.end();
 }
 u8* OnPick(u8* mgr, int kind) {
     if (g_on && g_guest) return nullptr;       // the host's game decides which vehicle is one too many
@@ -178,7 +206,7 @@ u8* OnPick(u8* mgr, int kind) {
     if (!info || !g_on) return info;
     const u8* v = At<u8*>(info, 0xA0);
     Srw l(&g_lock, false);
-    if (std::find(g_taken.begin(), g_taken.end(), v) != g_taken.end()) return nullptr;
+    if (std::any_of(g_taken.begin(), g_taken.end(), [v](const Occupied& x) { return x.v == v; })) return nullptr;
     for (const Friend& p : g_friends) if (p.area == At<u16>(v, 0x510) && Dist(&At<double>(v, 0xE8), p.pos) < 150) return nullptr;
     return info;
 }
@@ -193,10 +221,11 @@ void OnKeep(u8* own, u8* v, u8 quiet) {
     if (!g_on) return;
     for (int i = 0; i < 9; ++i) if (had[i] && (i < 6 ? i < n : i - 6 < boards)) At<u8>(had[i], 0x504) = 0;
 }
-// The game asks this of the nearest vehicle: is there room to get on? Not when a friend sits there.
+// The game asks this of the nearest vehicle: is there room to get on? When a friend sits there, only beside him.
 u8 OnCanRide(u8* player, u8* v) {
-    const bool taken = g_on && Taken(v);
-    const u8 yes = taken ? u8{0} : o_can_ride(player, v);
+    bool beside = false;
+    const bool taken = g_on && Taken(v, &beside);
+    const u8 yes = taken && !beside ? u8{0} : o_can_ride(player, v);
     g_question = {v, NowMs(), yes, taken};
     return yes;
 }
@@ -264,6 +293,7 @@ bool Ours(const u8* v) {                       // not an enemy's
     const u64 d = DriverOf(v);
     return KindOf(v) >= 1 && KindOf(v) <= 3 && At<i32>(v, 0x498) != 3 && (d == ~0ull || d >> 56 == 0);
 }
+bool Abandoned(const u8* v) { return KindOf(v) >= 1 && KindOf(v) <= 3 && At<i32>(v, 0x498) == 3 && DriverOf(v) == ~0ull; }   // an enemy's, with nobody at the wheel
 const Transform& Of(const u8* v) { return At<Transform>(v, 0xE8); }
 double Off(const u8* v, const PoseWire& p) { return Apart(At<u16>(v, 0x510), Of(v).pos, p.area, p.pos); }
 double Way(const u8* v) { return Apart(At<u16>(v, 0x510), Of(v).pos, g_world.area, g_world.pos); }
@@ -277,6 +307,9 @@ public:
         t.fields = kFields;
         t.interval_ms = 50;
         session::Define(kVehicle, "vehicles", t);
+        TypeInfo b;
+        b.fields = 1;
+        session::Define(kRider, "riders", b);
         session::OnEvent(kEvVehicle, false, [this](PlayerId from, Reader& r) {
             const std::size_t n = r.left();
             const u8* p = r.Take(n);
@@ -285,25 +318,29 @@ public:
     }
     void Setup() override {
         for (Spawned& s : g_spawned) s.vt = g_spawned_vt;
-        ready_ = hook::Install(LoadSave, &OnLoad, &o_load) & hook::Install(UpdateInput, &OnUpdate, &o_update) & hook::Install(PickEviction, &OnPick, &o_pick) &
+        ready_ = hook::Install(LoadSave, &OnLoad, &o_load) & hook::Install(WriteSave, &OnWrite, &o_write) &
+                 hook::Install(PlayerWriteSave, &OnPlayerWrite, &o_player_write) & hook::Install(PlayerLoadSave, &OnPlayerLoad, &o_player_load) & hook::Install(UpdateInput, &OnUpdate, &o_update) & hook::Install(PickEviction, &OnPick, &o_pick) &
                  hook::Install(KeepOwn, &OnKeep, &o_keep) &
                  hook::Install(CanRide, &OnCanRide, &o_can_ride) & hook::Install(FillMarker, &OnFillMarker, &o_marker) &
-                 (CollisionInstance && hook::Install(CapsuleContact, &OnContact, &o_contact)) & hook::Install(LosesFooting, &OnFooting, &o_footing);
+                 (CollisionInstance && hook::Install(CapsuleContact, &OnContact, &o_contact)) & hook::Install(LosesFooting, &OnFooting, &o_footing) & ride::Setup() & ride::SetupEngines();
         if (!ready_) { state = FeatureState::failed; Note("a hook is missing: vehicles stay as each game has them"); }
     }
     void SessionStart() override {
         inbox_.clear();
+        riders_.clear();
         if (session::Host()) {
             for (auto& [k, r] : rows_) { r.owner = kHost; r.given_back = false; r.pose.driver = kNobody; r.pose.moving = 0; WriteAll(k, r); }
             return;
         }
         rows_.clear();                         // was_ still says which vehicle is which, if the world is still the same
         for (const session::Update& u : session::All(kVehicle)) Take(u);
+        for (const session::Update& u : session::All(kRider)) TakeRider(u);
     }
 
     void Before(float) override {
         if (!ready_) return;
         for (const session::Update& u : session::Updates(kVehicle)) Take(u);
+        for (const session::Update& u : session::Updates(kRider)) TakeRider(u);
         u8* m = Mgr ? *Mgr : nullptr;
         if (loads_ != g_loads) {
             loads_ = g_loads;
@@ -311,12 +348,16 @@ public:
             inbox_.clear();                    // of the world before, where the same vehicles have the same keys
             asked_guest_.clear();
             // The host's save is the new truth: its vehicles make the table again.
-            if (session::HostRole()) { for (auto& [k, r] : rows_) session::Remove(MakeKey(kVehicle, k)); rows_.clear(); by_cid_.clear(); }
+            if (session::HostRole()) { for (auto& [k, r] : rows_) session::Remove(MakeKey(kVehicle, k)); rows_.clear(); by_cid_.clear(); while (!riders_.empty()) NoRider(riders_.begin()->first); }
         }
         if (serial_ != g_world.serial) NewWorld();
+        if (m && g_world.in) ride::Step(At<u8*>(m, 0x7AD8)); else ride::Forget();
         if (!Acting() || !m) {
             // The line is down, but he still stands in the session's world, and may drive off.
-            if (session::GuestRole() && m && g_world.in && transfer::World()) if (u8* v = At<u8*>(m, 0x7AD8)) ridden_.insert(v);
+            if (session::GuestRole() && m && g_world.in && transfer::World()) if (u8* v = At<u8*>(m, 0x7AD8); v && v != ride::Carrier()) ridden_.insert(v);
+            if (m && g_world.in) Look(m); else here_.clear();
+            ride::EnginesDone(here_);
+            if (m && g_world.in && ride::Carrier()) GetOff(NowMs());   // the friend's truck goes nowhere now
             Quiet();
             return;
         }
@@ -331,7 +372,10 @@ public:
         for (auto& [from, b] : inbox_) Guarded("vehicle request", [&] { Hear(m, from, b, now); });
         inbox_.clear();
         Seat(m, now);
+        Beside(now);
         Apply(m, now);
+        Carry();
+        Camps(now);
         g_on = true;
     }
     void After(float) override {
@@ -359,7 +403,7 @@ public:
             for (const auto& [k, r] : rows_)
                 s += (s.empty() ? "" : ",") + Json().Raw("key", Hex(k)).Str("kind", kKinds[r.id.kind & 3]).Bool("gone", r.id.gone).Int("owner", r.owner)
                     .Int("driver", r.pose.driver == kNobody ? -1 : r.pose.driver).Int("area", r.pose.area).Num("x", r.pose.pos[0], 1).Num("y", r.pose.pos[1], 1).Num("z", r.pose.pos[2], 1)
-                    .Bool("here", r.v != nullptr).Num("off", r.v && here_.contains(r.v) ? Off(r.v, r.pose) : -1, 2).Num("life", r.care.life, 0).Num("battery", r.care.battery, 0).Object();
+                    .Int("rider", riders_.contains(k) ? riders_.at(k) : -1).Bool("here", r.v != nullptr).Num("off", r.v && here_.contains(r.v) ? Off(r.v, r.pose) : -1, 2).Num("life", r.care.life, 0).Num("battery", r.care.battery, 0).Object();
             return Ok("\"table\":[" + s + "]");
         }
         if (c == "spawn") {                          // spawn <bike|truck|coffin> [metres ahead]: what the garage does
@@ -418,6 +462,8 @@ private:
     }
     void NewWorld() {
         serial_ = g_world.serial;
+        ride::Forget();
+        ride::EnginesDone({});
         Quiet();
         baseline_ = false;
         saved_.clear();
@@ -429,8 +475,10 @@ private:
         asked_.clear();
         stray_.clear();
         ridden_.clear();
+        camps_.clear();
+        stood_.clear();
         { std::lock_guard l(g_made_mutex); g_made.clear(); }
-        for (auto& [k, r] : rows_) { r.v = nullptr; r.lost_ms = 0; r.next_ms = 0; r.tries = 0; r.rest_ms = 0; r.used = false; }
+        for (auto& [k, r] : rows_) { r.v = nullptr; r.lost_ms = 0; r.next_ms = 0; r.tries = 0; r.rest_ms = 0; r.used = false; r.had.reset(); r.given.reset(); }
     }
     void Look(u8* m) {                               // every vehicle of this game, near or far
         here_.clear();
@@ -470,7 +518,7 @@ private:
         for (int i = 0; i < 3; ++i) ok = ok && std::isfinite(p.pos[i]) && std::fabs(p.pos[i]) < 1e6 && std::isfinite(p.vel[i]) && std::fabs(p.vel[i]) < 200;
         return ok;
     }
-    static bool Sane(const CareWire& c) { return std::isfinite(c.life) && std::isfinite(c.battery) && std::isfinite(c.repair); }
+    static bool Sane(const CareWire& c) { return std::isfinite(c.life) && std::isfinite(c.battery) && std::isfinite(c.repair) && std::isfinite(c.down); }
     static Transform Place(const PoseWire& p) {
         Transform t{};
         for (int i = 0; i < 3; ++i) { t.pos[i] = p.pos[i]; t.r[i] = p.r0[i] / 32767.f; t.r[3 + i] = p.r1[i] / 32767.f; }
@@ -489,7 +537,7 @@ private:
         p.area = At<u16>(v, 0x510);
         return p;
     }
-    static CareWire CareOf(const u8* v) { return {std::round(At<float>(v, 0x910)), At<float>(v, 0x91C), std::round(At<float>(v, 0x968))}; }
+    static CareWire CareOf(const u8* v) { return {std::round(At<float>(v, 0x910)), At<float>(v, 0x91C), std::round(At<float>(v, 0x968)), std::ceil(std::max(0.f, At<float>(v, 0x9B4)))}; }
     static IdentWire IdentOf(const u8* v, u64 cid) {
         IdentWire id;
         id.cid = cid;
@@ -544,7 +592,7 @@ private:
         }
         std::unordered_set<u8*> bound;
         for (auto& [k, r] : rows_) {
-            if (r.v && !here_.contains(r.v)) { Lost(k, r, now); r.v = nullptr; r.lost_ms = now; r.used = false; }
+            if (r.v && !here_.contains(r.v)) { Lost(k, r, now); r.v = nullptr; r.lost_ms = now; r.used = false; r.had.reset(); r.given.reset(); }
             if (!r.v) continue;
             bound.insert(r.v);
             // Made again here, it has another number. That is the one in the save the next to join gets.
@@ -613,7 +661,8 @@ private:
             ++counters["built_told"];
         }
     }
-    bool Mine(const u8* v) const { return v == puppet_ || v == At<u8*>(*Mgr, 0x7AD8); }
+    // Does this player drive it? The game thinks so of a passenger as well.
+    bool Mine(const u8* v) const { return v == puppet_ || (v == At<u8*>(*Mgr, 0x7AD8) && v != ride::Carrier()); }
 
     static bool Watched(const Row& r) {                     // some player is near enough to have done it
         if (r.last_area == g_world.area && Dist(r.last, g_world.pos) < 150) return true;
@@ -629,10 +678,7 @@ private:
             session::Put(MakeKey(kVehicle, k), kIdent, r.id);
             ++counters["gone"];
         } else if (r.last_area == g_world.area && Dist(r.last, g_world.pos) < 80) {         // taken down or put away by this player
-            Bytes b;
-            Writer w(b);
-            w.U8(kRemoved); w.U64(k);
-            session::Send(kHost, kEvVehicle, std::move(b));
+            Say(kRemoved, k);
             r.next_ms = now + 15000;
             ++counters["removed_told"];
         } else ++counters["lost_far"];
@@ -668,12 +714,27 @@ private:
             if (Spawn(m, Place(p), id.kind, id.parts, id.colour, ticket, static_cast<i16>(p.area))) ++counters["built_by_guests"];
             return;
         }
+        if (what == kCamp) {
+            if (from != kHost || session::Host()) return;
+            for (int n = r.U8(); n > 0 && r.ok(); --n) {
+                const u64 k = r.U64();
+                const PoseWire p = r.Pod<PoseWire>();
+                if (!r.ok() || !Sane(p)) { ++counters["bad_pose"]; return; }
+                Camp& c = camps_[k];
+                if (Apart(c.pose.area, c.pose.pos, p.area, p.pos) > 0.5) c.tries = 0;
+                c.pose = p;
+                c.told_ms = now;
+            }
+            return;
+        }
         const u64 k = r.U64();
         const auto it = rows_.find(k);
+        Row::Looks looks;
+        if (what == kLooks) { looks.parts = r.U32(); looks.colour = r.U32(); }
         if (!r.done() || it == rows_.end()) { ++counters["bad_request"]; return; }
         Row& x = it->second;
         const ObjKey key = MakeKey(kVehicle, k);
-        if (what == kRefused) { if (from == kHost) { x.used = false; if (x.v && Mine(x.v)) GetOff(now); } return; }
+        if (what == kRefused) { if (from == kHost) { x.used = false; if (x.v && (Mine(x.v) || x.v == ride::Carrier())) GetOff(now); } return; }
         if (!session::Host()) return;
         if (what == kSeat) {
             const bool free = x.owner == from || (x.owner == kHost ? !(x.v && Mine(x.v)) : Vacant(x, now));
@@ -681,11 +742,22 @@ private:
                 if (x.owner != from) { x.owner = from; x.granted_ms = now; session::SetOwner(key, from); ++counters["seats_given"]; }
                 return;
             }
-            Bytes o;
-            Writer w(o);
-            w.U8(kRefused); w.U64(k);
-            session::Send(from, kEvVehicle, std::move(o));
+            Say(kRefused, k, from);
             ++counters["seats_refused"];
+        } else if (what == kBeside) {
+            const auto sits = riders_.find(k);
+            if (sits != riders_.end() && sits->second == from) return;
+            if (sits == riders_.end() && x.id.kind == kTruck && !x.id.gone && x.pose.driver != kNobody && x.pose.driver != from) { SetRider(k, from); return; }
+            Say(kRefused, k, from);
+            ++counters["seats_refused"];
+        } else if (what == kLooks) {
+            if (x.owner != kHost || x.id.gone) return;       // who drives it tells himself what it looks like
+            if (x.v) PutOn(x.v, looks);
+            x.id.parts = looks.parts;
+            x.id.colour = looks.colour;
+            session::Put(key, kIdent, x.id);
+        } else if (what == kLeftBeside) {
+            if (const auto sits = riders_.find(k); sits != riders_.end() && sits->second == from) NoRider(k);
         } else if (what == kLeft) {
             if (x.owner == from) TakeBack(key, x);
         } else if (what == kRemoved && (x.owner == from || x.pose.driver == kNobody)) {
@@ -726,6 +798,7 @@ private:
     void Seat(u8* m, u64 now) {
         if (puppet_ && (now > puppet_until_ || !here_.contains(puppet_))) puppet_ = nullptr;
         u8* v = puppet_ ? puppet_ : At<u8*>(m, 0x7AD8);
+        if (v == ride::Carrier()) v = nullptr;
         const PlayerId self = session::Self();
         for (auto& [k, r] : rows_) {
             const bool in = v && r.v == v;
@@ -736,17 +809,11 @@ private:
                     else GetOff(now);
                 } else if (now - seat_ms_ >= 500) {
                     seat_ms_ = now;
-                    Bytes b;
-                    Writer w(b);
-                    w.U8(kSeat); w.U64(k);
-                    session::Send(kHost, kEvVehicle, std::move(b));
+                    Say(kSeat, k);
                 }
             } else if (!in && r.owner == self && !session::Host() && (!r.v || !r.used) && (!r.v || (!r.pose.moving && r.pose.driver == kNobody)) && now - r.sent_ms > 500) {
                 r.sent_ms = now;                         // left it, and it stands; or it is not in this world any more
-                Bytes b;
-                Writer w(b);
-                w.U8(kLeft); w.U64(k);
-                session::Send(kHost, kEvVehicle, std::move(b));
+                Say(kLeft, k);
             }
             // A driver who left the game: the table gave it back to the host.
             if (!session::Host() || r.owner == self || now < next_owner_) continue;
@@ -758,10 +825,67 @@ private:
         if (now >= next_owner_) next_owner_ = now + 1000;
     }
 
+    // The place beside a friend at the wheel: one for each truck, and it is there only as long as he is.
+    void SetRider(u64 k, PlayerId who) {
+        const ObjKey key = MakeKey(kRider, k);
+        session::Create(key);
+        session::Put(key, 0, who);
+        riders_[k] = who;
+        ++counters["riders"];
+    }
+    void NoRider(u64 k) {
+        session::Remove(MakeKey(kRider, k));
+        riders_.erase(k);
+    }
+    void TakeRider(const session::Update& u) {
+        PlayerId who = kNobody;
+        if (u.removed || u.data.empty() || !Load(u.data[0], who)) riders_.erase(u.id());
+        else riders_[u.id()] = who;
+    }
+    void Beside(u64 now) {
+        const PlayerId self = session::Self();
+        const u8* v = ride::Carrier();
+        const auto in = v ? std::find_if(rows_.begin(), rows_.end(), [v](const auto& x) { return x.second.v == v; }) : rows_.end();
+        const bool ask = now - beside_ms_ >= 500;
+        for (auto it = riders_.begin(); it != riders_.end();) {
+            const auto [k, who] = *it++;
+            const auto r = rows_.find(k);
+            const bool goes = r == rows_.end() || r->second.id.gone || r->second.pose.driver == kNobody;
+            if (who == self && (in == rows_.end() || r != in)) {   // he got off
+                if (session::Host()) NoRider(k);
+                else if (ask) { beside_ms_ = now; Say(kLeftBeside, k); }
+            } else if (session::Host() && who != self && (goes || !Present(who))) {
+                u64& since = rider_away_[k];
+                if (!since) since = now;
+                if (now - since > (goes ? 1000u : 5000u)) { rider_away_.erase(k); NoRider(k); }
+            } else rider_away_.erase(k);
+        }
+        const u8* mine = At<u8*>(*Mgr, 0x7AD8);
+        ride::Company(mine && mine != v && std::any_of(riders_.begin(), riders_.end(), [&](const auto& x) { const auto r = rows_.find(x.first); return r != rows_.end() && r->second.v == mine; }));
+        if (!v) { alone_ms_ = 0; return; }
+        const auto rider = in == rows_.end() ? riders_.end() : riders_.find(in->first);
+        if (in == rows_.end() || in->second.id.gone || in->second.pose.driver == kNobody || in->second.owner == self) {
+            if (!alone_ms_) alone_ms_ = now;
+            if (now - alone_ms_ > 300) GetOff(now);    // the driver got off or is not here any more
+            return;
+        }
+        alone_ms_ = 0;
+        ride::Follow(ride::Unpack(in->second.pose.controls));
+        if (rider != riders_.end() && rider->second != self) GetOff(now);
+        else if (rider == riders_.end() && session::Host()) SetRider(in->first, self);
+        else if (rider == riders_.end() && ask) { beside_ms_ = now; Say(kBeside, in->first); }
+    }
+    static void Say(Ask what, u64 k, PlayerId to = kHost) {
+        Bytes b;
+        Writer w(b);
+        w.U8(what); w.U64(k);
+        session::Send(to, kEvVehicle, std::move(b));
+    }
+
     // The others' vehicles in this game.
     void Apply(u8* m, u64 now) {
         std::vector<Follow> follow;
-        std::vector<u8*> taken;
+        std::vector<Occupied> taken;
         std::vector<Friend> friends;
         const PlayerId self = session::Self();
         for (const PlayerId p : session::Players()) {
@@ -800,13 +924,16 @@ private:
                 if (!Mine(v) && now >= r.next_ms && r.tries < 5) { r.next_ms = now + 5000; ++r.tries; At<u32>(v, 0x4F4) |= 0x20000000; }
                 continue;
             }
+            Look(k, r, now);
             if (!other || Mine(v)) continue;
             // The mark the game gives what its own player has ridden: without it a vehicle found in the world, left more than 150 m away, is not
             // saved. A friend rides it now, perhaps so far off that it is not even loaded here.
             if (u32& marks = At<u32>(v, 0x4EC); r.owner != kHost && (marks & 0x20040) != 0x40) marks = (marks & ~0x20000u) | 0x40;
             if (r.used) continue;                        // it stands where this player left it: the table is behind
-            if (r.pose.driver != kNobody) taken.push_back(v);
+            const bool open = r.pose.driver != kNobody && ride::SeatFree(r.id.kind == kTruck, riders_.contains(k), std::hypot(r.pose.vel[0], r.pose.vel[1], r.pose.vel[2]));
+            if (r.pose.driver != kNobody) taken.push_back({v, open});
             if (r.has_care && now - r.care_ms > 1000) { r.care_ms = now; Care(v, r.care); }
+            if (r.pose.driver != kNobody && Awake(v) && v != ride::Carrier()) ride::Engine(v, ride::Unpack(r.pose.controls), open);
             const Transform at = Place(r.pose);
             if (r.pose.moving && ms - r.pose.ms < 3000) {
                 double p[3];
@@ -828,7 +955,8 @@ private:
             float turn = 0;
             for (int i = 0; i < 6; ++i) turn = std::max(turn, std::fabs(t.r[i] - at.r[i]));
             const bool fresh = r.rest_ms != r.pose.ms;
-            if (fresh ? off > 0.4 || turn > 0.12f : off > 4 && now - r.rest_tp_ms > 30000) { r.rest_tp_ms = now; Teleport(v, at, r.pose.area); }
+            if (fresh) r.rest_tries = 0;
+            if (RestAgain(fresh, off, turn, now - r.rest_tp_ms, r.rest_tries)) { if (!fresh) ++r.rest_tries; r.rest_tp_ms = now; Teleport(v, at, r.pose.area); }
             r.rest_ms = r.pose.ms;
             // Nobody got off it in this game, so on a slope it rolls away before the game parks it. Held until then.
             if (off > 0.1 && off < 6 && Awake(v)) {
@@ -840,11 +968,31 @@ private:
                 follow.push_back(f);
             }
         }
+        ride::EnginesDone(here_);
         g_self = g_world.entity;
         Srw l(&g_lock, true);
         g_follow.swap(follow);
         g_taken.swap(taken);
         g_friends.swap(friends);
+    }
+    // Who stands on a friend's vehicle goes along with it. The game takes the ground under him for still: it would drive away from under his feet.
+    void Carry() {
+        const u8* was = std::exchange(under_, nullptr);
+        u8* e = g_world.entity;
+        if (!e || At<u8*>(e, 0x80) || g_world.phase != Phase::world) return;
+        alignas(32) Transform t = Of(e);
+        for (const Follow& f : g_follow) {
+            if (f.push || f.stands || !Aboard(t.pos, Of(f.v).pos, Of(f.v).r)) continue;
+            const Transform before = under_at_;
+            under_ = f.v;
+            under_at_ = Of(f.v);
+            const double way = Dist(before.pos, under_at_.pos);
+            if (was != f.v || way < 0.002 || way > 2) return;
+            Along(before.pos, before.r, under_at_.pos, under_at_.r, t.pos);
+            PlaceEntity(e, &t, false, false);
+            ++counters["carried"];
+            return;
+        }
     }
     void Teleport(u8* v, const Transform& t, u16 area) {
         alignas(32) Transform x = t;
@@ -855,6 +1003,74 @@ private:
         if (std::fabs(At<float>(v, 0x910) - c.life) >= 1) { At<float>(v, 0x910) = std::clamp(c.life, 0.f, At<float>(v, 0x914)); ++counters["life_set"]; }
         if (std::fabs(At<float>(v, 0x91C) - c.repair) > 0.01f) At<float>(v, 0x91C) = std::clamp(c.repair, 0.f, 1.f);
         if (std::fabs(At<float>(v, 0x968) - c.battery) >= 1) At<float>(v, 0x968) = std::clamp(c.battery, 0.f, 2 * At<float>(v, 0x96C));   // a generator charges it above its maximum
+        if (std::fabs(std::max(0.f, At<float>(v, 0x9B4)) - c.down) > 1.5f) At<float>(v, 0x9B4) = std::clamp(c.down, 0.f, 600.f);
+    }
+    // An enemy's vehicle that nobody drives stays where each game has it, and a camp that starts again puts it back in one of them only. So the
+    // host tells where his stand. Only the place: each game has its own, none is made or taken away here.
+    void Camps(u64 now) {
+        if (now - camps_ms_ < 5000) return;
+        camps_ms_ = now;
+        if (session::Host()) {
+            Bytes b;
+            Writer w(b);
+            std::vector<std::pair<u64, PoseWire>> stand;
+            std::unordered_map<u64, PoseWire> seen;
+            for (const auto& [v, cid] : here_) {
+                if (!Abandoned(v) || cid == ~0ull) continue;
+                const u64 k = KeyOf(cid, reinterpret_cast<const u64*>(v + 0x720));
+                const PoseWire p = PoseOf(v);
+                if (const auto was = stood_.find(k); was != stood_.end() && Apart(was->second.area, was->second.pos, p.area, p.pos) < 0.2 && stand.size() < 16) stand.emplace_back(k, p);
+                seen[k] = p;
+            }
+            stood_ = std::move(seen);
+            if (stand.empty()) return;
+            w.U8(kCamp);
+            w.U8(static_cast<u8>(stand.size()));
+            for (const auto& [k, p] : stand) { w.U64(k); w.Raw(&p, sizeof p); }
+            session::Send(kEverybody, kEvVehicle, std::move(b));
+            return;
+        }
+        for (const auto& [v, cid] : here_) {
+            if (!Abandoned(v) || cid == ~0ull) continue;
+            const auto it = camps_.find(KeyOf(cid, reinterpret_cast<const u64*>(v + 0x720)));
+            if (it == camps_.end() || now - it->second.told_ms > 12000 || it->second.tries >= 3 || Off(v, it->second.pose) < 2) continue;
+            ++it->second.tries;
+            Teleport(v, Place(it->second.pose), it->second.pose.area);
+            ++counters["camp_put"];
+        }
+    }
+    // Parts and colour can be changed long after the vehicle was made, in the garage of any player.
+    static Row::Looks LooksOf(const u8* v) { return {At<u32>(v, 0x494), At<u32>(v, 0x49C)}; }
+    static void PutOn(u8* v, Row::Looks l) {
+        if (At<u32>(v, 0x494) != l.parts) (At<void (**)(u8*, u32, u8)>(v, 0)[0xC0 / 8])(v, l.parts, 0);
+        if (At<u32>(v, 0x49C) == l.colour) return;
+        if (Awake(v)) (At<void (**)(u8*, const u32*)>(v, 0)[0xB8 / 8])(v, &l.colour);
+        else At<u32>(v, 0x49C) = l.colour;
+    }
+    void Look(u64 k, Row& r, u64 now) {
+        if (now - r.looks_ms < 1000) return;
+        r.looks_ms = now;
+        const Row::Looks is = LooksOf(r.v), row{r.id.parts, r.id.colour};
+        const bool changed = r.had && *r.had != is;          // here, by this player
+        r.had = is;
+        if (is == row) return;
+        if (r.owner == session::Self()) {
+            r.id.parts = is.parts;
+            r.id.colour = is.colour;
+            session::Put(MakeKey(kVehicle, k), kIdent, r.id);
+            ++counters["looks_told"];
+        } else if (changed) {
+            Bytes b;
+            Writer w(b);
+            w.U8(kLooks); w.U64(k); w.U32(is.parts); w.U32(is.colour);
+            session::Send(kHost, kEvVehicle, std::move(b));
+            ++counters["looks_told"];
+        } else if (r.given != row) {
+            r.given = row;
+            PutOn(r.v, row);
+            r.had = LooksOf(r.v);
+            ++counters["looks_put_on"];
+        }
     }
     bool Spawn(u8* m, const Transform& t, u8 kind, u32 parts, u32 colour, u64 key, i16 area = -1) {
         const u8* table = Resources ? *Resources : nullptr;
@@ -892,6 +1108,7 @@ private:
         PoseWire p = PoseOf(r.v);
         const double dt = (p.ms - r.pose.ms) / 1000, moved = Dist(p.pos, r.pose.pos);
         p.driver = in ? session::Self() : kNobody;
+        if (in && r.v != puppet_) p.controls = ride::Pack(ride::Own());
         int turn = 0;
         for (int i = 0; i < 3; ++i) turn = std::max({turn, std::abs(p.r0[i] - r.pose.r0[i]), std::abs(p.r1[i] - r.pose.r1[i])});
         if (dt > 0.02 && dt < 1.5 && moved < 60 * dt + 1) for (int i = 0; i < 3; ++i) p.vel[i] = static_cast<float>((p.pos[i] - r.pose.pos[i]) / dt);
@@ -900,7 +1117,7 @@ private:
         if (!p.moving) for (float& f : p.vel) f = 0;
         // With a player in the seat but standing, once a second: the others take a pose for old after three.
         const double speed_change = Dist3(p.vel, r.pose.vel);
-        const bool news = std::exchange(r.used, false) || p.moving != r.pose.moving || p.driver != r.pose.driver || p.area != r.pose.area || moved > (lively ? 0.02 : 0.15) || turn > (lively ? 100 : 1000) ||
+        const bool news = std::exchange(r.used, false) || p.moving != r.pose.moving || p.driver != r.pose.driver || p.area != r.pose.area || ride::Differ(p.controls, r.pose.controls) || moved > (lively ? 0.02 : 0.15) || turn > (lively ? 100 : 1000) ||
                           (p.moving && (speed_change > 0.5 || now - r.sent_ms >= 1000));
         if (news) {
             r.sent_ms = now;
@@ -942,6 +1159,8 @@ private:
                 j.Raw("asked", '{' + a.Fields() + '}');
             }
             if (u8* v = At<u8*>(*Mgr, 0x7AD8)) j.Raw("seat", '{' + Show(v) + '}');
+            j.Int("engines", ride::Engines());
+            j.Raw("ride", '{' + ride::State() + '}');
             worst_off_ = 0;
         }
         return j.Fields();
@@ -962,7 +1181,8 @@ public:
         const u8* m = Mgr ? *Mgr : nullptr;
         if (!m || !g_world.in || serial_ != g_world.serial) return nullptr;
         for (const auto& [k, r] : rows_) {
-            if (!r.v || !r.has_pose || r.pose.driver != driver) continue;
+            if (!r.v || !r.has_pose) continue;
+            if (const auto b = riders_.find(k); r.pose.driver != driver && (b == riders_.end() || b->second != driver)) continue;
             for (i32 i = 0; i < At<i32>(m, 0x7950) && i < 114; ++i) if (At<u8*>(m, 0x30 + i * 0x110 + 0xA0) == r.v) return r.v;   // the rows are a frame old
         }
         return nullptr;
@@ -975,6 +1195,10 @@ private:
     u8* puppet_ = nullptr;                                   // the vehicle the command "drive" moves
     float puppet_vel_[2]{};
     std::map<u64, Row> rows_;
+    struct Camp { PoseWire pose; u64 told_ms = 0; int tries = 0; };
+    std::unordered_map<u64, Camp> camps_;                    // guest: where the host's empty vehicles of enemies stand
+    std::unordered_map<u64, PoseWire> stood_;                // host: where they were at the last look
+    u64 camps_ms_ = 0;
     std::unordered_map<u8*, u64> here_;                      // this game's vehicles and their numbers, of this frame
     std::unordered_map<u8*, u64> saved_;                     // those that came with the save
     std::unordered_map<u8*, std::pair<u64, std::array<double, 3>>> first_;
@@ -985,10 +1209,16 @@ private:
     std::unordered_map<u8*, u64> asked_, stray_;
     std::unordered_set<u8*> ridden_;                         // this player sat in them while the line was down
     std::unordered_map<u64, u64> asked_guest_;
+    std::map<u64, PlayerId> riders_;                         // who sits beside the driver of which row
+    std::unordered_map<u64, u64> rider_away_;                // host: since when he or the driver is not there
+    u64 beside_ms_ = 0, alone_ms_ = 0;
+    const u8* under_ = nullptr;                              // the friend's vehicle he stood on in the last frame, and where it was
+    Transform under_at_{};
     std::vector<std::pair<PlayerId, Bytes>> inbox_;
 } g_vehicles;
 }  // namespace
 
+bool ride::Friends(const u8* v) { return g_on && Taken(v); }
 u8* VehicleOf(PlayerId driver) { return g_vehicles.With(driver); }
 void shared_world::Led(const u8* v, const double* pos, const float* axes, const float* speed) {
     const u64 now = NowMs();

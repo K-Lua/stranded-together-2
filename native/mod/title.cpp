@@ -51,6 +51,7 @@ bind::Fn<void(void* menu)> Title_OnNewGame{"menu", "Title_OnNewGame"};
 bind::Fn<void(void* menu)> Title_OnContinueGame{"menu", "Title_OnContinueGame"};
 bind::Fn<void(void* menu)> Title_OnSelectLoadSlot{"menu", "Title_OnSelectLoadSlot"};
 bind::Fn<void(void* menu)> Title_OnStartSynopsis{"menu", "Title_OnStartSynopsis"};
+bind::Fn<void(void* menu)> Title_OnOpenUpdateInfo{"menu", "Title_OnOpenUpdateInfo"};
 bind::Fn<void(void* menu)> TitleMenu_NotNow{"menu", "TitleMenu_NotNow"};
 bind::Fn<u8*(void* map, void* parent, const u32* key, i32 index)> DataSource_Entry{"menu", "DataSource_Entry"};
 bind::Fn<u64(void* map, void* entry, const bool* v)> DataSource_SetBool{"menu", "DataSource_SetBool"};
@@ -60,14 +61,16 @@ bind::Fn<void(void* unused, bool preload, bool unpause)> ReturnToTitle{"menu", "
 bind::Fn<void(void* string, const char* text, i32 length)> String_AssignBuffer{"menu", "String_AssignBuffer"};
 bind::Fn<void(void* string)> String_Release{"menu", "String_Release"};
 bind::Var<char> EmptyString{"menu", "EmptyStringText"};
+bind::Var<u8> Application{"menu", "g_Application"};
+bind::Fn<i32(void* map, const u8* key)> UI_StateIndex{"menu", "UI_StateIndex"};
 
 constexpr u32 kHasSave = 0x7339FA72, kNewGame = 0x06F2B2AF;             // crc32c of the names the page binds to: "is there a save", the text of New Game
-constexpr u32 kContinue = 0x3774B9F7, kLoadGame = 0x43F7DF2A, kRecap = 0x33647238;     // the texts of the others
+constexpr u32 kContinue = 0x3774B9F7, kLoadGame = 0x43F7DF2A, kRecap = 0x33647238, kUpdates = 0x72AF794D;     // the texts of the others
 constexpr u64 kEntryNewGame = 0x0C70B11DC4FC, kEntryOptions = 0xCCE0A7D86DF6, kEntryQuit = 0x5C71EF57AE2B;     // first six bytes of the GUIDs of the entries in the page's data
 
 decltype(TitleMenuData_Update)::Ptr o_data;
 decltype(TitleMenu_Update)::Ptr o_menu;
-decltype(Title_OnNewGame)::Ptr o_new, o_continue, o_slot, o_recap;
+decltype(Title_OnNewGame)::Ptr o_new, o_continue, o_slot, o_recap, o_updates;
 bool g_ours = false;                    // the hooks are in, and this is a guest
 bool g_host_ours = false;               // the same, a host
 std::mutex g_line_mutex;                // the menu may be updated on another thread than the game
@@ -76,6 +79,7 @@ bool g_line_press = false;              // choosing the line does something
 std::atomic<bool> g_pressed{false};
 std::atomic<int> g_hidden{-1};          // entries taken away; -1: no menu yet, -2: not the menu we know
 
+int Language() { return Application ? At<i32>(Application.at, 0x98) : 1; }
 std::string LineNow() { std::lock_guard l(g_line_mutex); return g_line; }
 
 u8* DataEntry(u8* data, u32 key) { return DataSource_Entry(data + 0x20, data + 0x28, &key, 0); }
@@ -122,23 +126,58 @@ void OnNewGame(void* menu) {
 }
 void OnOther(void* menu) { TitleMenu_NotNow(menu); }      // not in a guest's menu; if an entry shows all the same, it starts nothing
 
+std::atomic<bool> g_tell{false};        // he accepted an invitation that this game cannot follow
+void Declined() {
+    static u32 s_seen = 0;
+    static u64 s_wait = 0, s_until = 0;      // for half a minute once the menu is there, if that is soon
+    const u64 now = NowMs();
+    if (std::exchange(s_seen, session::Declined()) != session::Declined()) s_wait = now + 300000;
+    if (now < s_wait && Ready()) { s_wait = 0; s_until = now + 30000; }
+    g_tell = now < s_until;
+}
+
 // ---- the host's menu, when a session of his is ahead of the game's newest save. The first entry leads there, and the game's own Continue,
-// New Game and Load Game move down by one: the recap makes room for them. Without a save of the game's there is nothing to move.
+// New Game and Load Game move down by one, and the recap to the place behind the options: what the game tells about its updates makes room for
+// it. Without a save of the game's there is nothing to move.
 std::atomic<int> g_offer{0};            // 0 the game's menu, 1 moved, 2 only the first entry is ours
 std::atomic<bool> g_play{false};
+std::atomic<bool> g_new{false};         // he answers the questions of a new game, or it begins
+std::atomic<bool> g_first{false};       // the first entry has appeared under a list that stood on the second one already
+
+// The menu's own state: at +0x38 the step it is in.
+const u8* Flow() {
+    if (!UIManager || !*UIManager || !**UIManager) return nullptr;
+    u8* map = static_cast<u8*>(**UIManager) + 0x19C0;
+    const u8 key = 0x25;
+    const i32 i = UI_StateIndex(map, &key);
+    return i < 0 ? nullptr : At<const u8*>(At<u8*>(map, 0), static_cast<std::size_t>(i) * 0x18);
+}
+void OnHostMenu(u8* menu, float dt) {
+    o_menu(menu, dt);
+    const u8* flow = Flow();
+    if (!flow) return;
+    const u8 step = At<u8>(flow, 0x38);
+    g_new = AsksForNew(step, At<i32>(flow, 0x30));
+    if (step != kMainList) return;
+    if (void* list = At<void*>(menu, 0xF8); list && g_first.exchange(false)) {
+        const auto call = *static_cast<u8***>(list);
+        if (reinterpret_cast<i32 (*)(void*)>(call[0xC8 / 8])(list) == 1) reinterpret_cast<void (*)(void*, i32, i32, i32, i32)>(call[0xC0 / 8])(list, 0, 0, 0, 1);
+    }
+}
 void OnHostData(u8* data) {
     o_data(data);
-    static const u32 keys[4] = {kContinue, kNewGame, kLoadGame, kRecap};
-    static std::string s_own[4], s_ours[4];          // what the game wrote there, in the player's language, and what we did
+    static const u32 keys[] = {kContinue, kNewGame, kLoadGame, kRecap, kUpdates};
+    constexpr int kAll = std::size(keys);
+    static std::string s_own[kAll], s_ours[kAll];          // what the game wrote there, in the player's language, and what we did
     const int offer = g_offer;
-    u8* entries[4];
-    for (int i = 0; i < 4; ++i) {
+    u8* entries[kAll];
+    for (int i = 0; i < kAll; ++i) {
         entries[i] = DataEntry(data, keys[i]);
         if (const std::string now = TextOf(entries[i]); now != s_ours[i]) s_own[i] = now;
     }
     if (offer == 2) { const bool yes = true; DataSource_SetBool(data + 0x20, DataEntry(data, kHasSave), &yes); }
-    for (int i = 0; i < 4; ++i) {
-        const std::string text = offer && !i ? kSessionLine : offer == 1 ? s_own[i - 1] : s_own[i];
+    for (int i = 0; i < kAll; ++i) {
+        const std::string text = i == kAll - 1 && g_tell ? Text(Language(), Said::invitation) : offer && !i ? Text(Language(), Said::session) : offer == 1 ? s_own[i - 1] : s_own[i];
         if (text.empty()) continue;
         Say(data, entries[i], text);
         s_ours[i] = text == s_own[i] ? "" : text;
@@ -148,22 +187,30 @@ void HostPress(void* menu, int place) {
     const Press p = PressOf(place, g_offer, transfer::Searching() && NowMs() - g_shown < 10000);
     if (p == Press::session) g_play = true;          // the game thread does it
     else if (p == Press::wait) TitleMenu_NotNow(menu);
-    else (p == Press::resume ? o_continue : p == Press::new_game ? o_new : p == Press::load ? o_slot : o_recap)(menu);
+    else (p == Press::resume ? o_continue : p == Press::new_game ? o_new : p == Press::load ? o_slot : p == Press::recap ? o_recap : o_updates)(menu);
 }
 void HostFirst(void* menu) { HostPress(menu, 0); }
 void HostSecond(void* menu) { HostPress(menu, 1); }
 void HostThird(void* menu) { HostPress(menu, 2); }
 void HostFourth(void* menu) { HostPress(menu, 3); }
+void HostFifth(void* menu) { HostPress(menu, 4); }
 void Host() {
+    Declined();
     const int offer = !transfer::SessionAhead() ? 0 : transfer::HasGameSave() ? 1 : 2;
-    if (g_offer.exchange(offer) != offer) Log("title: the menu %s", offer ? "offers the session first" : "is the game's own");
+    if (g_offer.exchange(offer) != offer) {
+        Log("title: the menu %s", offer ? "offers the session first" : "is the game's own");
+        g_first = offer == 2;
+    }
+    if (g_world.phase == Phase::world || g_world.phase == Phase::room) g_new = false;
     if (g_play && transfer::PlaySession()) { g_play = false; Log("title: the session goes on"); }
 }
 void SetupHost() {
     if (const auto m = bind::Missing("menu"); !m.empty()) { Log("title: the menu does not offer sessions: %s not found", m[0].c_str()); return; }
     g_host_ours = hook::Install(TitleMenuData_Update, reinterpret_cast<decltype(o_data)>(&OnHostData), &o_data) &&
+                  hook::Install(TitleMenu_Update, reinterpret_cast<decltype(o_menu)>(&OnHostMenu), &o_menu) &&
                   hook::Install(Title_OnContinueGame, &HostFirst, &o_continue) && hook::Install(Title_OnNewGame, &HostSecond, &o_new) &&
-                  hook::Install(Title_OnSelectLoadSlot, &HostThird, &o_slot) && hook::Install(Title_OnStartSynopsis, &HostFourth, &o_recap);
+                  hook::Install(Title_OnSelectLoadSlot, &HostThird, &o_slot) && hook::Install(Title_OnStartSynopsis, &HostFourth, &o_recap) &&
+                  hook::Install(Title_OnOpenUpdateInfo, &HostFifth, &o_updates);
 }
 
 void Guest() {
@@ -175,8 +222,11 @@ void Guest() {
         s_up = now;
         if (std::string n = session::Name(kHost); !n.empty()) s_host = std::move(n);
     }
-    if (g_pressed.exchange(false)) transfer::Rejoin();
+    if (g_pressed.exchange(false) | session::TakeAccepted()) transfer::Rejoin();
+    Declined();
     Situation s;
+    s.language = Language();
+    s.invitation = g_tell;
     s.why = session::Failure();
     s.failed = !s.why.empty();
     s.steam = !std::strcmp(session::StateName(), "waiting");
@@ -186,6 +236,7 @@ void Guest() {
     s.closed = session::HostClosed();
     s.host = s_host;
     s.phase = transfer::HostPhase();
+    s.new_game = transfer::HostBegins();
     s.coming = transfer::Arrival();
     s.percent = session::Arriving();
     s.left = transfer::Left();
@@ -264,12 +315,14 @@ bool Leave() {
     At<u8>(*game::GameModule, kLoadFromTitle) = 1;
     return true;
 }
+bool NewGame() { return g_new; }
 bool Return() {
     if (!ReturnToTitle) return false;
     ReturnToTitle(nullptr, true, false);
     return true;
 }
 std::string Describe() {
-    return Json().Bool("ready", Ready()).Str("line", g_ours ? LineNow() : "").Int("hidden", g_hidden).Int("offer", g_offer).Fields();
+    const bool again = [] { std::lock_guard l(g_line_mutex); return g_line_press; }();
+    return Json().Bool("ready", Ready()).Str("line", g_ours ? LineNow() : "").Bool("again", again).Int("hidden", g_hidden).Int("offer", g_offer).Fields();
 }
 } // namespace st2::title

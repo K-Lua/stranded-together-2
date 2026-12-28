@@ -47,6 +47,7 @@ The instance folder of a normal player is `<game folder>\stranded_together_2`. I
 | `crash\` | mod | minidumps with a small text file |
 | `saves\<account>\session<n>.st2`, `game.txt` | mod, host only | the sessions, one file for each line of play, and which of the game's saves belong to which (docs/re/save-flow.md, section 8). `<account>` is a hash |
 | `saves\session0.st2`, `session1.st2` | 0.1.0 | its last two sessions: read, never written |
+| `cache\world<n>.st2` | mod | the last four worlds sent to guests or got from a host, so that the next copy only needs what is new (below). Can be deleted at any time |
 | `sandbox\Documents`, `sandbox\AppData` | game | redirected user folders when `redirect=1` (or in the folder that `[game] sandbox` names) |
 
 ### st2.ini
@@ -60,7 +61,7 @@ host=7656...         ; guest: the host's SteamID64, or ip:port with udp
 port=27020           ; udp: the host's port
 loopback=0           ; udp: 1 = this PC only
 name=                ; empty: the Steam name
-token=...            ; guest: random 64-bit number (decimal), kept, so a returning player gets the same place
+token=...            ; udp only, guest: random 64-bit number (decimal), kept, so a returning player gets the same place. Over Steam the account is that number
 max_players=8
 model=sam            ; a key of native/mod/characters.hpp
 version=0.1.0
@@ -76,6 +77,8 @@ low=0                ; 1 = lowest graphics in a private settings key; width/heig
 width=1280
 height=720
 fps=0                ; frame cap, 0 = none
+clock=0              ; so many hours this game's clock is ahead: two PCs were not started at the same moment
+game=                ; says it is this version of the game, to be turned away
 pad=0                ; 1 = scripted pad only, the real one is ignored
 pipe=                ; name of a control pipe (\\.\pipe\<name>), empty = none
 shots=               ; folder for screenshots asked for through the pipe
@@ -93,6 +96,25 @@ Everybody's game starts in its main menu, and the session is open from there on 
 - **The host goes back to his menu:** the guests go back to theirs, wait, and come along with the next save. So does a guest whom the host does not take any more (after 5 s), whose host
   said goodbye (10 s) or cannot be reached (60 s without a line).
 - **A guest goes back himself:** he is not fetched into the world again until he chooses the line, which then says "Join <name> again".
+- **The host starts a new game:** as long as he answers its questions the guests' line says so.
+- **An invitation is accepted in Steam while the game runs** (`session::Accept`; test runs: `presence accept +st2_join <code>`): a guest who is in no session joins that host at once, also when his settings lead to nobody. Who is in a
+  session, or is a host, has to quit first: his game's log says so, and the guest's line once he is in his menu.
+- **What the mod says is in the game's language** (`title_text.hpp`), English where the game has a language we have no words for.
+
+### Who is who, and for how long
+
+- **A player is his token**: over Steam the account, over UDP the number in `st2.ini`. He gets his number and his things back when he returns.
+- **His place is taken over only when his line is really gone**: the same address asks again, or nothing came from it for 3 s. A second game with the same token beside a living one gets a number of its
+  own, or no place. So nobody can throw another one out with a copy of his file.
+- **An empty place is kept for two minutes**; only then a full session gives it to somebody new, the one that has been empty longest first.
+- **Both must run the same mod and the same game.** HELLO has both versions; the host turns away who has another one, and says his own. The guest goes on asking.
+- **The session's clock is the host's.** A guest keeps the last difference when his line is down and takes the new one from WELCOME, so `session::Ms()` never jumps to his own PC's clock.
+
+### The world's way to a guest
+
+A copy of the host's world has 13 MB, 2.8 packed. Two of the same campaign are alike in nine parts of ten, also after hours of play. So a guest says with his request which worlds he
+still has, by their MD5 (`cache`), and gets only what is new when the host has one of them too: 0.2 to 0.5 MB (`core/delta.hpp`). The MD5 of the outcome decides; if it is another, he asks for
+all of it at once. A world that is damaged even so is asked for again after 10 s, 20 s, and so on up to two minutes: each one costs everybody's line.
 
 `start=` other than `menu` skips the menu; that is for tests. A guest always has `join`.
 
@@ -115,14 +137,14 @@ loses the front; only that one is heard. What whoever starts the two has to know
 ### status.json
 
 ```json
-{"v":1,"pid":1234,"build":"0.1.0+abc","game":"23923251","t":1735000000000,"uptime":61,
+{"v":1,"pid":1234,"build":"0.1.0+abc","game":"1.10.89.0","t":1735000000000,"uptime":61,
  "role":"host","state":"up","reason":"","self":0,
  "game_state":{"phase":"world","area":200,"pos":[1.0,2.0,3.0],"bits":["PauseMenu"],"fps":60.1,"tick_ms":0.4,"tick_max_ms":2.1,"frame_max_ms":17.2},
  "session":{"players":2,"max":8,"code_ok":true,"stalls":[3,0,0]},
  "players":[{"id":1,"name":"B","state":"here","phase":"world","ping":43,"loss":0.01,"path":"relay","up":31000,"down":9000,"queued":0,
    "synced":true,"behind":0,"heals":0,"area":200,"pos":[1,2,3],
    "types":{"cargo":{"objects":812,"behind":0,"behind_ms":0,"heals":0}}}],
- "title":{"ready":true,"line":"Waiting for B to choose a save","hidden":7},
+ "title":{"ready":true,"line":"Waiting for B to choose a save","again":false,"hidden":7},
  "features":{"cargo":{"state":"ok","note":"","counters":{"applied":10}}},
  "errors":[{"t":1735000000000,"text":"..."}]}
 ```
@@ -130,16 +152,23 @@ loses the front; only that one is heard. What whoever starts the two has to know
 `state`: `off`, `waiting` (for Steam), `joining`, `up`, `rejected` (`reason` says why), `failed`. `phase`: `boot`, `title`, `loading`, `world`,
 `cutscene`, `room`, `dead`. Feature `state`: `ok`, `off`, `waiting`, `degraded`, `failed`. On the host `players` has everybody but itself with
 the link's numbers; on a guest it has the host's line and the others' names. Readers must accept missing and unknown keys.
-`title`: `ready` = the menu is on the screen; `line` = what a guest's says; `hidden` = entries taken out of it (-1 no menu yet, -2 not the menu we know).
-`host_version`: only on a guest that was turned away: the version of the host's mod, when it is known.
+`title`: `ready` = the menu is on the screen; `line` = what a guest's says, in his game's language; `again` = pressing it joins again; `hidden` = entries taken out of it (-1 no menu yet, -2 not the menu we know).
+`host_version`, `host_game`: only on a guest that was turned away: the version of the host's mod and of his game, when they are known. `reason` is `game_version` in the second case.
 `stalls`: how often the network's thread stood still for 50 to 100 ms, 100 to 250 ms, and longer.
 `behind` counts the objects a player has not confirmed yet; a few are normal while things move. `behind_ms`, how long the oldest of them has waited, tells whether it is stuck.
 
 ### Control pipe
 
 Text, one command per line (UTF-8, `\n`), answered by exactly one line of JSON: `{"ok":true,...}` or `{"ok":false,"error":"..."}`. Local clients only.
-Basic commands: `ping`, `status`, `pad a+b <ms>` or `pad <buttons|-> <lx> <ly> <rx> <ry> <lt> <rt> <ms>`, `shot <name>`, `start continue`, `start slot <type> <n>`, `start title` (from the world back to the menu), `quit`, `log <text>`;
+Basic commands: `ping`, `status`, `pad a+b <ms>` or `pad <buttons|-> <lx> <ly> <rx> <ry> <lt> <rt> <ms>`, `shot <name>`, `start continue`, `start slot <type> <n>`, `start title` (from the world back to the menu), `save` (a snapshot, the host's last save too), `save load` (the last save again), `save keep <path>`, `save from <path>` (below), `quit`, `log <text>`;
 features add their own as `<feature> <command> ...`; `help` lists them.
+
+**Spots**, for tests: a named world state in a file, `BlobHead` and the packed world, as in `cache`. Host only; the path is absolute, takes the rest of the line and may have blanks.
+
+- `save keep <path>` writes the newest snapshot, whole or not at all, over nothing but another spot. Before it: `save`, then wait until `transfer.serial` went up and `transfer.make` is `idle`.
+- `save from <path>` checks the file and loads it, out of the world or the title's menu. The guests fetch the host's world after it by the normal way. `transfer.spot` is `coming` until the
+  load begins, then `played`; done is when `game_state.serial` went up and `game_state.in` is true. Refused with a reason while a snapshot is made or the game saves, loads or is about to save: ask again.
+- What is played from a spot stays in memory: no `session<n>.st2`, and the game's own saves go to its memory slot. `spot` is empty again after any other save, or a new game, is loaded.
 
 ## Contract: a test run
 
@@ -174,7 +203,8 @@ publishes in `After`, applies in `Before`, and never sees packets, peers or join
 - **A removed object has no owner any more.** Whose it was is in its key: `MadeBy(key)`.
 - After a reconnect only what differs is reported. A feature that forgets the others in `SessionStart` must read them again with `session::All`.
 - **The host decides** where two players want the same thing. A guest asks with an event, the host answers with state.
-- Pointers into the game are looked up again every frame or checked by handle. A fault is caught, counted and switches off this feature only; that is a net, not a method.
+- Pointers into the game are looked up again every frame or checked by handle. A fault is caught, counted and switches off this feature only (`Stopped()`: its hooks must then leave the game its own way); that is a net, not a method.
+  The game's locks are held by `HoldSrw` and `HoldSection` (common.hpp) only: they are given back after such a fault too (tests/fault_tests.cpp).
 - All game calls on the game's thread, in `Before`/`After` or inside a hook that runs there. A hook that may run elsewhere only queues.
 - Echo: what we apply must not be published as if it had happened here. Compare with the table or set a flag around the call.
 - Counters and `Note` say what it is doing: a test run reads them from `status.json`.

@@ -101,7 +101,7 @@ inline bool WriteWhole(const fs::path& path, std::initializer_list<std::string_v
 // Writes a state: over the file it goes on from, else into a new one. head: bytes, sum and owner are filled in here. The number of the
 // file, or -1.
 inline int Store(const fs::path& saves, u64 owner, const Now& now, Head& head, std::string_view body) {
-    if (!owner) return -1;
+    if (!owner || now.spot) return -1;
     std::error_code ec;
     fs::create_directories(FolderOf(saves, owner), ec);
     head.owner = owner;

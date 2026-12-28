@@ -44,6 +44,23 @@ private:
     u64 fit_since_ = 0, touch_since_ = 0;
 };
 
+// How long a body stays in the world after its capsule was put away. A vehicle remembers what each wheel touched last and asks that once more
+// at the start of its next step, before it looks again. A capsule taken out of the world in between has no answer: the game crashed on
+// that. So it is put far away first and deleted later, after a time and after a number of frames, since one long frame has no step in it.
+inline constexpr u64 kPartMs = 1000;
+inline constexpr unsigned kPartFrames = 30;
+class Parting {
+public:
+    bool Over(u64 now) {
+        if (!frames_) since_ = now;
+        if (frames_ < kPartFrames) ++frames_;
+        return frames_ >= kPartFrames && now - since_ >= kPartMs;
+    }
+private:
+    u64 since_ = 0;
+    unsigned frames_ = 0;
+};
+
 // How fast something is, measured over a tenth of a second.
 class Speed {
 public:

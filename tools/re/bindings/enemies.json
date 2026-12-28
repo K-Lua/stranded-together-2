@@ -574,5 +574,21 @@
   "proto": "void (uint64_t cpId, const uint64_t* cpId)",
   "confidence": "proven",
   "note": "brings the members of a camp back to life and resets it; -1 = every camp; its only caller is CP_ResetAndResurrect"
+ },
+ {
+  "name": "DSNpcGroundMover_vtable",
+  "kind": "vtable",
+  "va": "0x14337d010",
+  "proto": "void*[]",
+  "confidence": "proven",
+  "note": "+0x68 is on; both of its steps (slots 70 and 71) ask it first and do nothing while it is 0"
+ },
+ {
+  "name": "NpcMover_QueueCollision",
+  "kind": "func",
+  "va": "0x141cf8d00",
+  "proto": "void (DSNpcMoverBase*)",
+  "confidence": "proven",
+  "note": "queues the entity's place for its collision body; the game calls it from MsgPostSkinnedModelUpdate while the mover is on. Takes its own lock"
  }
 ]

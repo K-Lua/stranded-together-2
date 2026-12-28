@@ -26,7 +26,9 @@ std::thread& g_thread = *new std::thread;   // never destroyed: the process may 
 std::atomic<bool> g_run{false};
 std::atomic<int> g_state{0};                // 0 off, 1 waiting, 2 joining, 3 up, 4 rejected, 5 failed
 std::atomic<int> g_stalls[3]{};             // how often the network's thread stood still for 50, 100, 250 ms or more. The link takes one below 250 for a full line
-std::string g_reason, g_invite;
+std::string g_reason, g_invite, g_accepted;
+std::atomic<bool> g_wants_in{false};
+std::atomic<u32> g_declined{0};
 std::map<u8, TypeInfo> g_types;
 std::vector<u16> g_host_only;
 std::map<u16, std::vector<Handler>> g_handlers;
@@ -54,6 +56,45 @@ void Fail(const std::string& why) {
     LogError("session: %s", why.c_str());
 }
 
+// The session's clock. [test] clock=<hours>: the host's PC runs since then, so that a feature that mixes it with its own clock shows on one PC.
+u64 Clock() {
+    static const u64 more = [] { const auto it = g_set.all.find("test.clock"); return it == g_set.all.end() ? 0 : std::strtoull(it->second.c_str(), nullptr, 10) * 3600000; }();
+    return NowMs() + more;
+}
+// What both players' games must have in common: the version and the moment the exe was built.
+std::string GameBuild() {
+    if (const auto it = g_set.all.find("test.game"); it != g_set.all.end()) return it->second;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(bind::Base() + reinterpret_cast<const IMAGE_DOS_HEADER*>(bind::Base())->e_lfanew);
+    return GameVersion() + Fmt("-%08lx", nt->FileHeader.TimeDateStamp);
+}
+Addr AddressOf(const JoinCode& c) { return g_steam ? c.steam_id() : c.steam_id() ? 0 : UdpTransport::Parse(c.address); }
+// An invitation that was accepted meanwhile. True: `code` leads to a host this game can reach.
+bool Asked(JoinCode& code) {
+    std::string s = g_steam ? g_steam->TakeJoinRequest() : "";
+    { std::lock_guard l(g_mutex); if (s.empty()) s.swap(g_accepted); }
+    if (s.empty()) return false;
+    if (ParseConnectString(s, code) && AddressOf(code)) return true;
+    ++g_declined;
+    Log("session: an invitation was accepted that this game cannot follow");
+    return false;
+}
+void Follow(NodeConfig& c) {
+    JoinCode code;
+    if (!Asked(code)) return;
+    const Addr to = AddressOf(code);
+    if (!c.host && c.secret == code.secret && c.host_addr == to) Log("session: an invitation to the session this game asks for already");
+    else if (g_node->Join(code.secret, to)) {
+        c.secret = code.secret;
+        c.host_addr = to;
+        Log("session: an invitation was accepted: another host from now on");
+    } else {
+        ++g_declined;
+        Log("session: an invitation was accepted, but this game is in a session: it has to be quit first");
+        return;
+    }
+    g_wants_in = true;
+}
+
 void Loop() {
     SetThreadDescription(GetCurrentThread(), L"st2 net");
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
@@ -64,29 +105,41 @@ void Loop() {
     c.host = host;
     c.secret = s.secret;
     c.build = ST2_VERSION;
+    c.game = GameBuild();
     c.name = s.name;
     c.token = s.token;
     c.max_players = static_cast<unsigned>(std::clamp(s.max_players, 2, 250));
     if (!c.token) Random(reinterpret_cast<u8*>(&c.token), 8);
-    if (c.secret.empty()) { Fail("no session secret in st2.ini"); return; }
+    std::string bad = c.secret.empty() ? "no session secret in st2.ini" : "";
 
     Transport* t = nullptr;
     if (s.transport == "udp") {
         g_udp = std::make_unique<UdpTransport>(host ? static_cast<u16>(s.port) : u16{0}, s.loopback);
         if (!g_udp->ok()) { Fail(Fmt("UDP port %d is in use", s.port)); return; }
-        if (!host && !(c.host_addr = UdpTransport::Parse(s.host))) { Fail("the host's address is not ip:port"); return; }
+        if (!host && !(c.host_addr = UdpTransport::Parse(s.host)) && bad.empty()) bad = "the host's address is not ip:port";
         t = g_udp.get();
     } else {
         g_state = 1;
         c.host_addr = host ? 0 : std::strtoull(s.host.c_str(), nullptr, 10);
-        if (!host && !c.host_addr) { Fail("the host's Steam ID is missing"); return; }
+        if (!host && !c.host_addr && bad.empty()) bad = "the host's Steam ID is missing";
         g_steam = std::make_unique<SteamTransport>([host](Addr) { return host; }, [](const std::string& m) { Log("steam: %s", m.c_str()); });
         for (u64 told = 0; g_run && !g_steam->Start(); Sleep(100))
             if (!told++) Log("session: waiting for Steam %s", g_steam->missing());
         if (!g_run) return;
-        c.self_addr = g_steam->self();
+        c.self_addr = c.token = g_steam->self();     // the account says who he is: not a file that can be copied, or be missing after an invitation
         if (c.name.empty()) c.name = g_steam->name();
         t = g_steam.get();
+    }
+    if (!bad.empty()) {
+        Fail(bad);
+        if (host) return;
+        JoinCode code;                     // an invitation can still help
+        while (!Asked(code)) { if (!g_run) return; Sleep(100); }
+        c.secret = code.secret;
+        c.host_addr = AddressOf(code);
+        std::lock_guard l(g_mutex);
+        g_reason.clear();
+        g_state = 2;
     }
     if (c.name.empty()) c.name = host ? "Host" : "Porter";
     if (host) {
@@ -105,7 +158,8 @@ void Loop() {
     for (u64 last = NowMs(); g_run && !(Quitting && *Quitting);) {
         const u64 now = NowMs(), gap = now - std::exchange(last, now);
         if (gap >= 50) ++g_stalls[gap >= 250 ? 2 : gap >= 100 ? 1 : 0];
-        g_node->Tick(now);
+        g_node->Tick(Clock());
+        Follow(c);
         switch (g_node->state()) {
             case Node::State::up: g_state = 3; break;
             case Node::State::rejected: g_state = 4; break;
@@ -113,7 +167,7 @@ void Loop() {
         }
         Sleep(2);
     }
-    g_node->Close(NowMs());
+    g_node->Close(Clock());
     timeEndPeriod(1);
 }
 
@@ -176,9 +230,14 @@ bool Synced() { return g_up && g_synced; }
 u32 Epoch() { return g_epoch; }
 std::vector<PlayerId> Players() { Node* n = Live(); if (!n) return {}; auto l = n->lock(); return n->Players(); }
 std::string Name(PlayerId id) { Node* n = Live(); if (!n) return {}; auto l = n->lock(); return n->PlayerName(id); }
-double Ms() { Node* n = Live(); if (!n) return static_cast<double>(NowMs()); auto l = n->lock(); return n->SessionMs(NowMs()); }
+double Ms() { Node* n = Live(); if (!n) return static_cast<double>(Clock()); auto l = n->lock(); return n->SessionMs(Clock()); }
 
-void Define(u8 type, const char* name, TypeInfo info) { info.name = name; g_types[type] = std::move(info); }
+void Define(u8 type, const char* name, TypeInfo info) {
+    // Each of two features with one number would get the other's objects, and one of them would be in nobody's table.
+    if (const std::string had = g_types[type].name; !had.empty() && had != name) LogError("session: number %u is taken by both %s and %s", type, had.c_str(), name);
+    info.name = name;
+    g_types[type] = std::move(info);
+}
 const std::vector<Update>& Updates(u8 type) { return g_updates[type]; }
 
 bool Create(ObjKey k, PlayerId owner) { Node* n = Live(); if (!n || !g_up) return false; auto l = n->lock(); return n->replica().Create(k, owner) != nullptr; }
@@ -218,6 +277,22 @@ RejectReason Refused() { Node* n = Live(); if (!n) return RejectReason::none; au
 bool HostClosed() { Node* n = Live(); if (!n) return false; auto l = n->lock(); return n->closed(); }
 std::string Failure() { std::lock_guard l(g_mutex); return g_state == 5 ? g_reason : ""; }
 
+void Accept(const std::string& connect) { std::lock_guard l(g_mutex); g_accepted = connect; }
+bool TakeAccepted() { return g_wants_in.exchange(false); }
+u32 Declined() { return g_declined; }
+const std::string& GameVersion() {
+    static const std::string s = [] {
+        const HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(16) /* RT_VERSION */);
+        const HGLOBAL g = r ? LoadResource(nullptr, r) : nullptr;
+        const u8* d = g ? static_cast<const u8*>(LockResource(g)) : nullptr;
+        const std::size_t head = 40;       // VS_VERSIONINFO: three numbers and its name, then VS_FIXEDFILEINFO
+        if (!d || SizeofResource(nullptr, r) < head + sizeof(VS_FIXEDFILEINFO)) return std::string();
+        const auto& f = At<VS_FIXEDFILEINFO>(d, head);
+        return f.dwSignature != VS_FFI_SIGNATURE ? std::string() : Fmt("%u.%u.%u.%u", HIWORD(f.dwFileVersionMS), LOWORD(f.dwFileVersionMS), HIWORD(f.dwFileVersionLS), LOWORD(f.dwFileVersionLS));
+    }();
+    return s;
+}
+
 const char* StateName() {
     static const char* const names[] = {"off", "waiting", "joining", "up", "rejected", "failed"};
     return names[g_state.load()];
@@ -234,13 +309,19 @@ std::string StatusJson() {
     std::string reason;
     { std::lock_guard l(g_mutex); reason = g_reason; }
     Node* n = Live();
-    std::string host_version;
+    std::string host_version, host_game;
     if (n) {
         auto l = n->lock();
-        if (n->state() == Node::State::rejected) { reason = RejectName(n->reject_reason()); host_version = n->host_build(); }
+        if (n->state() == Node::State::rejected) {
+            const RejectReason why = n->reject_reason();
+            reason = why == RejectReason::game ? "game_version" : RejectName(why);     // the launcher's words for them
+            host_version = n->host_build();
+            host_game = n->host_game().substr(0, n->host_game().find('-'));
+        }
     }
     j.Str("role", g_set.role).Str("state", StateName()).Str("reason", reason);
     if (!host_version.empty()) j.Str("host_version", host_version);
+    if (!host_game.empty()) j.Str("host_game", host_game);
     std::vector<PeerStatus> peers;
     struct Seen { PlayerId id; std::string name; u8 state; PresenceWire at; bool has; };
     std::vector<Seen> seen;

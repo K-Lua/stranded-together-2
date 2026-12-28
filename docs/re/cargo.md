@@ -63,6 +63,7 @@ bikes, trucks, carts, posts, terminals, bandits and hidden storages are all carr
 | +0xe8, +0xec, +0xf0 | u32 | flags, below |
 | +0xf8 | weak ptr | realized entity; stored value is entity + 0x20 |
 | +0x120 | u32 | online user handle; >= 2 = another online player's cargo |
+| +0xd0 | ptr | weapons only: ammunition. Six sorts: +0 kind u8[6], +6 magazine u16[6], +0x12 rest u16[6]. This much is in the saved record too (0x141184650, 0x141184b50) |
 | +0x128 / +0x138 | lock | SRW lock for transform and flags / critical section for the slot link |
 
 Flags worth knowing:
@@ -214,6 +215,22 @@ holder's feet) before a save, or keep guests from writing campaign saves at all.
   wherever they lie by then, and no save holds them (written as a free record). When his place was given up, what he still wears is asked for again.
 - **Porters**: a load that a guest's game made for its own porter is deleted, the host's is put there. A guest never reports a porter's load as gone.
 - **Models**: no piece is created before its model is loaded (section 14).
+- **Pieces on their way** (cargo_flight_rules.hpp): whose game moves a loose piece tells its way, kCargoFlight, one object per throw. It notes place, rotation, speed and spin every 28 ms and tells
+  them every 50 ms or slower (`Pause`: pieces in flight times players who hear of them). Of a free flight few moments are told, more around a hit: those without which the curve through the
+  speeds would be off by 1.5 cm or 3 degrees (`Tale`). Each time goes back to before the last one, for a lost packet; the first has the last swing of the arm. That is 2 to 2.5 kB/s for a piece
+  and receiver. On a full line the bodies and the table go first (priority 0.5). The others take it out of slot 60 at the hand and put entity and physics body on that way in every frame, with its speeds
+  (`Put`), at first as far behind as the thrower's body is drawn, then little by little as far as its news need to be in time (`Behind`): drawn 60 to 70 ms behind, it flew on past what it had hit before that
+  was heard, and came back in a step of a metre. Between two moments the speeds give the curve. When news stay out, the piece's own physics go on, and it glides back (`Glide`). The
+  table hears of the place once it lies still for 0.35 s. Leading the body by its speeds alone was tried: the piece hung on the thrower's double, out of whose hands it comes, and the
+  entity followed its body only 2 to 4 frames after it came out of the slot, in one step of up to 2.7 m.
+  Led pieces take no damage here (`ApplyDamage`): their mover tells the condition.
+- **Whose move**: thrown or put down: his who had it. Pushed or sliding: the host's, or a guest's for 10 s after he touched it. Caught or picked up on its way: the catcher's.
+- **Vehicles on the move**: the state of a load says who drives (`State::driver`), and the vehicle he drives here is the one (`VehicleOf`), however far it is by now.
+- **While the line is down** a guest's game notes what changes in his hands or within 20 m (`Watch`). Back in the session he tells it, unless the table has moved the piece since. The same
+  for what he picked up between his load and the first complete table.
+- **Records on the host**: a piece that a guest's game made gets a record in slot 60 of the host's game at once, so a save made while he carries it holds it. Not his copies of the equipment.
+- **Ammunition** is field 2 of a piece that has some. What a player shoots is told at most every 2 s. His own weapon is never written while he has it: the game writes
+  its block from the live weapon all the time, and what was put in is gone at once (V).
 - **Saving**: a parked piece is written as lying next to its carrier, so a save never swallows cargo.
 - **Loading**: on the host his world counts, except for what others carry. A guest drops all bindings and follows the table.
 - **Leaving**: what a player carried lies in a ring where he was last seen. A crashed player keeps it for the 5 minutes in which he may come back.
@@ -221,6 +238,8 @@ holder's feet) before a save, or keep guests from writing campaign saves at all.
 - **8 players**: every rule is per PlayerId. Another player costs parked records, and they count towards the limits per category (+0x2434a).
 
 ## 12. Pitfalls
+
+- A parked piece can still have its entity (V): what stands at the end of bag+0xf8 is no proof that it is in the world.
 
 - Slot index in the id is reused with a new serial. Always resolve by full id each time; never cache `DSBaggage*` across frames.
 - `Carrier::Add` fails silently if the piece is still in a slot, delete-pending or ec bit1.
@@ -306,3 +325,21 @@ Still open:
   List item by name: 0x140b6f010 `(unused, u32 name)`, 0 for an unknown one.
 - **Free saved record**: the builder is called for free records too. Id and name code all ones: 0x141184b50 looks for no item, and 0x1411e1850 enters only records whose id is
   not all ones. What a free record holds is what 0x14122e360 (reset) leaves: state 0, area 0xffff.
+
+## 15. How a piece moves
+
+P unless marked.
+- **Body**: entity +0xC0 = `PhysicsMover` (vtable 0x14311ee60, RTTI 0x1441d82c0, V on real pieces in both games); +0x61 = active. Its table: +0xB0 impulse 0x14018ff80, +0xC8 `SetVelocity` 0x1401901d0
+  (wakes the body, Jolt's BodyInterface 0x1427be060), +0xD0 `GetVelocity` 0x1401902e0 `(mover, float4* out)`, +0xD8 `SetSpin` 0x1401903f0, +0xE0 `GetSpin` 0x140190500. The two for the spin look too much
+  alike for a signature and are called through the table. Entity +0xC8 = collision component (bodies +0x58 count, +0x60 array, stride 0x140, body at +0xC0).
+- **SetTransform** 0x141231fc0 with notify = 1 sends MsgDsBaggageEvent of type 0x48d0c36a; its handler 0x1411b3090 sets the entity's transform and sends MsgEntityTeleported: a jump, by design.
+- **Throw**: `DSPlayerBaggagePunchState` (vtable 0x143263b38; can enter 0x14109c910, enter 0x14109ca10, update 0x14109d7e0 and 0x14109ddb0, release 0x14109e710). The piece in the hand is swung; attack
+  (bit 0x2e of pad +0x7378) again after 0.4 s while the hand's trigger is no longer held (0x140e400b0 `(pad, -0x4a / -0x49)` < 0.95) sets bit 0x20 of +0x1d4, and the piece leaves the slot (0x141193040) with the speed of the swing. `Baggage_Throw_Speed_Modifier` (animation) and
+  `DSPlayerBaggageThrowConfig` (0x140da21b0) shape it. `DSPlayerAirCatchBaggageState` catches one in the air.
+- **Left alone by its thrower**: MsgDsBaggageEvent of type 0x697b90e5 (+0x70 entity + 0x20, +0x9c on or off, +0x18 centre) lets a piece ignore an entity for a while. 0x141231760 `(bag, on)` sends it when a piece
+  leaves or enters a slot, except of the carrier types 7, 8, 9, 12, 16, 17, 18, 26. A piece that comes out of slot 60 has no such rest.
+- **By pad (V)**: hold RT (right hand, slot 8; LT = left hand, slot 9), B swings the piece, let go of RT, B again within the swing: it leaves the slot 0.35 s later at 19 to 28 m/s and flies about 30 m.
+  A piece that is put into slot 8 or 9 while the trigger is not held falls to the ground at once.
+- **In a hand (V)** the piece has another mover at entity +0xC0; the `PhysicsMover` is there only some frames after it left the slot. Until then its speeds come from the difference of two places.
+- **Collision instance** (vtable 0x143414330): +0x40 GetTransform 0x1424394f0, +0x48 SetTransform without speeds 0x14243bb50, +0x108 GetVelocity; with speeds 0x14243bf40 `(instance, transform, velocity4,
+  spin4)`. In the component's array: flags +0x138 (4 = has an instance, 0x10 = its local matrix is the identity), instance +0xC0, the local 4x4 matrix at the start: body = local * entity.

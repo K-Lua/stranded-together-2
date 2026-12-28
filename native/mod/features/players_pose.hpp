@@ -80,6 +80,15 @@ private:
     bool same_ = true;
 };
 
+// A way in the model (right, forward, up) when the head is upright, seen from the head joint. Any joints in between are left as they are.
+Vec FromHead(const Joint* rest, const Vec& way);
+
+// The hands of one who sits, out of the air and onto the thighs: as far as weight says, from 0 to 1. The rest pose gives them open fingers.
+void RestHands(Joint* joints, const Joint* rest, float weight);
+
+// Where a joint is in the world. joint: its model matrix, 3 rows of 4; pos and axes: the entity's place and its right, forward and up.
+void OnJoint(const float* joint, const double* pos, const float* axes, double* out_pos, float* out_axes);
+
 // 48 bits per rotation: the largest part is left out and found again from the length.
 void Pack(const Quat& q, u8 out[6]);
 Quat Unpack(const u8 in[6]);

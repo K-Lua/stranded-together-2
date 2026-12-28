@@ -57,8 +57,41 @@ extern Settings g_set;
 void LoadSettings();
 
 // ---- guarded calls
-// Runs f; a crash inside is caught, logged with its place and returned as false. Destructors run (/EHa).
+// Runs f; a crash inside is caught, logged with its place and returned as false. Destructors run on the way (/EHa, tests/fault_tests.cpp).
 bool Guarded(const char* what, const std::function<void()>& f);
+// A lock that the game holds while it calls out to others, for as long as the game runs. If f faults in such a call, the game's own code never gets to
+// leave it: Guarded leaves it as often as f entered it. Null: none yet.
+extern std::atomic<CRITICAL_SECTION* (*)()> g_held_by_the_game;
+
+// ---- the game's locks
+// Always by one of these: after a fault that Guarded catches the lock is given back too, or the game stands still for ever, some frames later.
+class HoldSrw {
+public:
+    enum How { shared, exclusive, try_shared };      // try_shared: may fail, ask with if (hold)
+    HoldSrw(void* lock, How how) : l_(static_cast<SRWLOCK*>(lock)), exclusive_(how == exclusive) {
+        if (how == exclusive) AcquireSRWLockExclusive(l_);
+        else if (how == shared) AcquireSRWLockShared(l_);
+        else if (!TryAcquireSRWLockShared(l_)) l_ = nullptr;
+    }
+    ~HoldSrw() { if (l_) exclusive_ ? ReleaseSRWLockExclusive(l_) : ReleaseSRWLockShared(l_); }
+    HoldSrw(const HoldSrw&) = delete;
+    HoldSrw& operator=(const HoldSrw&) = delete;
+    explicit operator bool() const { return l_ != nullptr; }
+
+private:
+    SRWLOCK* l_;
+    bool exclusive_;
+};
+class HoldSection {
+public:
+    explicit HoldSection(void* section) : c_(static_cast<CRITICAL_SECTION*>(section)) { EnterCriticalSection(c_); }
+    ~HoldSection() { LeaveCriticalSection(c_); }
+    HoldSection(const HoldSection&) = delete;
+    HoldSection& operator=(const HoldSection&) = delete;
+
+private:
+    CRITICAL_SECTION* c_;
+};
 
 // ---- the game's memory
 template <class T> T& At(void* p, std::size_t off) { return *reinterpret_cast<T*>(static_cast<u8*>(p) + off); }

@@ -93,9 +93,17 @@ static void TestJoinCode() {
     std::string low = "hey, join me:\n  ";
     for (char c : s) low += static_cast<char>(std::tolower(c));
     CHECK(ParseCode(low + "\r\n", b) == CodeStatus::ok && b.secret == a.secret);
-    std::string wrong = s;
-    wrong[6] = wrong[6] == 'A' ? 'B' : 'A';
-    CHECK(ParseCode(wrong, b) == CodeStatus::bad_check);
+    // One wrong letter: the two check characters miss about one in a thousand, so many codes are counted instead of one random one tried.
+    int missed = 0;
+    for (int i = 0; i < 5000; ++i) {
+        std::string wrong = FormatCode({NewSecret(Random), "76561198000000000", "0.1.0"});
+        wrong[6] = wrong[6] == 'A' ? 'B' : 'A';
+        const CodeStatus c = ParseCode(wrong, b);
+        CHECK(c == CodeStatus::bad_check || c == CodeStatus::ok);
+        if (c == CodeStatus::ok) ++missed;
+    }
+    std::printf("one wrong letter not noticed: %d of 5000\n", missed);
+    CHECK(missed < 25);
     CHECK(ParseCode("", b) == CodeStatus::empty);
     CHECK(ParseCode("DST1-AAAAA-AAAAA-AAAAA-AAAAA-AA@76561198000000000", b) == CodeStatus::other_game);
     CHECK(ParseCode(s.substr(0, 20), b) == CodeStatus::bad_length);

@@ -156,6 +156,33 @@ question that is repeated after a lost line is known by its number and is not ca
 A whole-number fact that both games raised from the same value takes the higher one. Two equal raises count once, because the same script often
 runs in every game.
 
+### 2.8 Sections: the steps of an order
+
+Only orders of types 1, 2, 8 and 12 have sections. `DSMissionSectionManager` [0x14623EB40]: map at +8 {entries*, count, capacity}, entry 0x20 {GUID, section* +0x10,
+hash +0x18}. A section (resource): GUID +0x10, mission id +0x20, order i32 +0x28, parent +0x30, children +0x38/+0x40, graph for its start +0x48 and its end +0x50,
+**BooleanFact +0x88** (its GUID at fact+0x10), "done" fact +0x90, first section of its order +0xAA. The order's own list hangs at info+0x18: all sections +0x18/+0x20,
+the ones under way +0x28/+0x30 (element +0x10 = resource).
+
+- `SectionSetActive` 0x1413BDAD0 (manager, section, on) needs a running order (run 20 to 0x59, or a queued start) and the parent's fact. It runs the graph of the step, which
+  shows the messages, the goals and the movies of that step.
+- With the parent's fact off, a switch to on does nothing at all.
+- `SectionRun` 0x1413BB280 (own instance, on, info, done): every switch ends here. It returns 0 **without running the graph if the fact already has the value**. An end sets the "done" fact. A section's
+  fact that comes from the table and is written raw therefore keeps that step from ever beginning in the other game.
+- **A switch can be put off.** 0x1413BD8D0 (no arguments, a byte) says why: 0 not at all; 1 state bits 10, 14, 15 or 41; 2, 3, 4 busy gates 0x1413CD470; 6 page 5 or 0x10 is open; 7 a flag of the player.
+  Then 0x1413BE130 appends it to a queue: manager+0x38 count, +0x40 entries of 0x20 {info*, section* +8, time +0x10, reason +0x14, on +0x18}, unless section+0xA9 is set. It does not look for the same
+  one, nor later whether it still holds. The game's update (0x140713410 to 0x1407134DB) carries the whole queue out as soon as there is no reason. The end of an order (0x1413BDE10) strikes its entries.
+- The mod (`StepWait`, `StepOnce` in campaign_rules.hpp) begins and ends steps itself, but never lets one be queued: it asks 0x1413BD8D0 and the parent's fact first. It writes the bare fact only when the
+  order runs on neither side, or after 15 s in which the game could have done it, and two tries. Time in a scene, a menu or a terminal does not count.
+- Every game runs the scripts of an order, so a slower player's script (or his queue) comes to a step that the others have finished. The table counts how often a step was switched on. The hook on
+  `SectionRun` refuses the script's begin once if the others had that begin already and it is over; a question that reaches the host too late in the same way gets "over" for an answer. When the script
+  comes to it again after 10 s it is a second begin of the step, for everybody. The queue and these rules are read in the code and unit-tested, no run has shown them yet.
+- A step's graph may count on something that Sam only has then: step 7549486d of order 000001010000000a, begun by command in a finished save, reads a part that he lacks (DS2.exe+0xF0BD0E). The mod catches
+  such a fault and keeps the fact. LIVE: both games ran on, the next step ended the order in both.
+- LIVE, in a finished save with orders 0000010100000014, ...3C, ...46 and ...DC started by command: a step begun or ended by guest or host was under way, or over, in both games within 5 s. A step that
+  steps a scene holds the news back until its player is out of the scene.
+- Messages (0x1413A9110) are not sent to anybody: every game says its own when its step begins.
+- An order start that a guest only follows sets its first section's facts anew. These writes are not questions for the host (`Echo`, campaign_facts.hpp): the table's values stand.
+
 ## 3. Facts
 
 ### 3.1 Layout
@@ -224,14 +251,22 @@ covers only facts marked replicated. Use it as a pattern, not as transport.
 | Chiral network | 0x140C72FF0 (impl, id, state; 2 = connected); impl = *[0x14623E698] | u32 qpid id |
 | Bandwidth level | 0x140C73350 (impl, id, level) | u32 qpid id |
 | Facility likes | manager 0x14623E4D8, record +8 i32 points, +0xC i32 level 0..5 (4.1) | u32 household id |
-| Corpus, tips | manager 0x14623E568, open 0x140B7BE60 | resource id, not fully read |
-| Sections | 0x1413BDAD0 (manager, section, 1) | section GUID |
+| Corpus, tips | manager 0x14623E568 (4.3) | the entry's number, data+0x58 |
+| Sections | 0x1413BDAD0 (manager, section, 1) (2.8) | section GUID |
 | Results screen | notify start 0x141398BC0, end 0x141398CA0 | local screen, do not sync |
 | Tutorial telops | not read; let each game show its own | |
 
-Send household points as absolute values. 0x141E14C20 adds points, so replaying it after a lost or repeated message
-drifts. LIVE: a success adds the plain points in every game by itself. The points for a good delivery and the level only come on the
-results screen of the player at the terminal (one order: 130 everywhere, 520 at the terminal). He has to tell the others what it came to.
+`HouseholdAddFriendship` 0x141E14C20 (unused, request*) is the one place that adds points: request {i32 points, household* +8, i16 kind +0x10, u8 notice +0x12}. Two ways lead to it:
+
+- `MissionPlainPoints` 0x14141C350 (graph instance, delivery*), called inside the success in every game whose order succeeds. First the virtual +0xD0 (graph, delivery*): points by the delivered pieces
+  (delivery: count +8, array +0x10 of 0x20 each), which are none in a game that only follows. Then the order's fixed points (resource +0x2C). **It passes the second argument on in its register**: a hook
+  that declares only the first one ends the game (it did, DS2.exe+0x1430FE3).
+- the results screen of the terminal (state 0x1413DABA0): the points for a good delivery, only at the player who delivers. LIVE: they come when he leaves the screen;
+  the success of an order of type 3 gave none.
+
+So one game gives the points of an order: that of the player who handed it in at a terminal, else the host's. A game that only follows gives none (`mh::elsewhere`). A guest tells the host **what he earned**
+(an amount, with a number that is carried out once), not his total: a total would swallow what another player earned at the same facility while this one stood on his results screen. The table holds totals. LIVE: a guest (702) and the host (114) at the same facility, both on their results
+screens at the same time: 8700 became 9516 in both games.
 
 ### 4.1 Tables
 
@@ -254,6 +289,12 @@ Sequence: frame +0x34C, length +0x33C, skip not allowed +0x338.
 
 The update makes no skip of any kind unless 0x1403F2BD0 (sequence) says yes: a delegate of the sequence at +0x588, none = yes. Whoever calls
 Execute itself has to ask it too.
+
+### 4.3 Corpus and tips
+
+Manager [0x14623E568]: entries from +0x1918, 0x18 each {group*, data* +8, u16 flags +0x10 (1 shown, 2 new, 4 opened once), u16 order +0x12}, count +0x6418 (at most 800), enabled +0x31A92,
+lock +0x31A88. The number at data+0x58 is the same in every game. `CorpusUnlock` 0x140B7BC60 (manager, entry, unused, flags) opens one with the game's notice; `CorpusOpen` 0x140B7BE60 (manager,
+GUID*) is the script's way in. Entries only ever open, so the mod shares one row of bits. New and read stay each player's own.
 
 ## 5. Recommended campaign sync
 
@@ -376,9 +417,15 @@ Several instances can share one resource GUID, and 0x1404990D0 returns the first
 - LIVE: when everybody agrees, calling 0x14046B380 from the event's update skips in both games within a tenth of a second.
 - Short scenes have no pause menu, so nothing to skip.
 - A seek exists (0x1403F8F00 (sequence, frame, 0), LIKELY), but it fires or drops events. Let the late one run.
+- **Who still counts.** Every player raises a number every 2 s while he waits for or watches the shared scene. If it stands still for 10 s his game does, and skip and end go on without him. LIVE: a game was
+  stopped in a scene, the other player's wish took effect 8.4 s later (the last sign of life came up to 2 s before the stop), and the stopped game went on as the same player and saw the next scene from its first
+  node. A picture that goes dark for less than 15 s on the same map (the ground at the scene's place loads) changes nothing: a wish was held until the player who was fetched from 1100 m away wished it too. LIVE
+- **A slow player.** While he is in one scene the others may begin and end the next one: after 8 s they no longer wait for him. His own game goes on to that scene when he is done with his, from its first node. LIVE: a
+  guest stood at a choice while the host chose, skipped the next scene (51c2aabe) and was in the one after it; 26 s after the host the guest saw 51c2aabe from the same first node. The order that began meanwhile
+  waited until he was out of his scenes. Only a scene that his game cannot show because its place is out of reach is passed over (`Missed`, campaign_rules.hpp).
 - **Orders inside a scene.** A scene can go round in a loop until its order has succeeded (65d509fa: 16 frames, order 000001010000000a). A guest's game must therefore take that success from the table while it
   shows the scene, or it never ends. All other changes wait for the end: an order that began because the host was further on tore the guest out of his choice and left the wheel on his screen. LIVE
-- **Choices** (`SequenceNetworkDSDemoChoiceNode`) branch the network. Each player chooses for himself and goes on when he is done; the branches meet again, and orders and facts were equal at the end. LIVE
+- **Choices** (`SequenceNetworkDSDemoChoiceNode`) branch the network. The wheel is chosen from by holding a direction of the d-pad (1.8 s; a short press, a stick or a face button does nothing). Each player chooses for himself and goes on when he is done; the branches meet again, and orders and facts were equal at the end. LIVE
 - **An agreed skip outlives the scene**: the first game that skips begins the next scene, which must not wipe out the other's wish. Both were out within 35 ms. LIVE
   The wish is about that one sequence: the next can begin before the mod's own step has seen it, and once was skipped 50 ms after it began, so the skip event compares its sequence (+0x40) with the agreed one.
 - **A scene that the mod started here and whose picture stands still for 30 s** (frame +0x34C, not paused) is left. LIVE with 9e3e9375145a4ad38f5ff108d1c97ae6, a waiting picture inside a facility. A scene that waits for
@@ -391,6 +438,8 @@ Several instances can share one resource GUID, and 0x1404990D0 returns the first
 flag from resource+0x48. Observe by hooking both. Send the resource GUID (at +0x10, LIKELY). A guest needs that
 resource loaded; there is no by-GUID movie start here. Some movies are sequence events (`KJPGameMovieEvent*`) and
 simply follow their network.
+Both play functions are only registered as script exports (0x140746860): the engine itself never plays one, the compiled graphs of orders, steps and places do. A movie of an order's start, end or
+step therefore plays in every game whose order takes that step (2.8). One that a place starts belongs to who walks in.
 
 ### 6.6 Private room and Magellan
 
@@ -436,6 +485,9 @@ last kind a guest who cannot follow should get the facts and a message, not a fo
 - **The first scenes of a new game** (start (1948, 2125, 377), home (1931, 952, 191), they begin on foot at about (1936, 988); the way there: (1893, 1650), (1900, 1500), (1915, 1300), (1930, 1120), (1940, 1010)): seen by both from beginning to end, with both near, with the guest 1100 m away and with
   the host 1100 m away. Afterwards orders, facts and network were equal, each went through the map's lesson by himself, the next scene began for both, and then both walked on.
 - **A small scene** seen by both, then a load of the host: started again by the guest, both saw it again.
+- **After a scene that several saw** all stand on the same spot. 4 s after it, when no other follows, the guests who have not walked go a step aside, by the same rule as on arrival (players_beside.hpp): 1.3 m,
+  inside a narrow room. The host stays. With more guests each takes the lower numbers' places into account; seen with one guest only.
+- **Corpus**: an entry opened by the guest and one by the host: 584, 585, 586 open in both within 4 s each.
 - **Points**: a guest keeps his points and level while the host is busy (36 s) and gets the reward once, also when the table was ahead of the next level. With the guest's process
   stopped for 15 s meanwhile he came back as the same player and the points counted once.
 - **Two raise one int fact** (host 5 to 6, guest 5 to 7): 7 in both, with a line in the host's log.
@@ -447,5 +499,5 @@ last kind a guest who cannot follow should get the facts and a message, not a fo
 
 ## 9. Not read
 
-Op 2, the meaning of the two DSGameState masks, the results screen flow, tutorial telops, corpus arguments, the enum
+Op 2, the meaning of the two DSGameState masks, the results screen flow, tutorial telops, the enum
 fact value type (GUID is LIKELY), online mission controller, bink playback inside the movie page.

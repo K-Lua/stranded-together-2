@@ -11,6 +11,7 @@ constexpr u8 kHello = 1, kWelcome = 2, kReject = 3, kData = 4;
 constexpr char kMagic[4] = {'S', 'T', '2', 'L'};
 constexpr std::size_t kHelloSize = 400;  // larger than any answer to it: the host is no amplifier
 constexpr std::size_t kMac = 16;
+constexpr u64 kSilent = 3000;            // a line that says nothing for so long is gone: a living one speaks five times a second
 constexpr u16 kEvBaselineDone = 1, kEvDigest = 2, kEvKicked = 3;
 
 void AddMac(Bytes& b, const HmacKey& key) {
@@ -23,6 +24,12 @@ bool MacOk(const u8* d, std::size_t n, const HmacKey& key) {
     u8 tag[kSha256Size];
     Hmac(key, d, n - kMac, tag);
     return ConstantTimeEqual(tag, d + n - kMac, kMac);
+}
+HmacKey Psk(const std::string& secret) {
+    const std::string key = "stranded-together-2/psk/" + secret;
+    HmacKey k;
+    HmacKeyInit(k, key.data(), key.size());
+    return k;
 }
 LinkKeys Keys(const HmacKey& psk, const u8* ng, const u8* nh, bool host) {
     u8 ctx[32], g2h[kSha256Size], h2g[kSha256Size], sid[kSha256Size];
@@ -47,6 +54,7 @@ const char* RejectName(RejectReason r) {
     case RejectReason::full: return "the session is full";
     case RejectReason::banned: return "removed by the host";
     case RejectReason::closed: return "the host closed the session";
+    case RejectReason::game: return "different game version";
     }
     return "?";
 }
@@ -54,8 +62,7 @@ const char* RejectName(RejectReason r) {
 Node::Node(Transport& transport, NodeConfig config, Random random, Log log)
     : transport_(transport), config_(std::move(config)), random_(std::move(random)), log_(std::move(log)) {
     config_.max_players = std::clamp(config_.max_players, 2u, 250u);
-    const std::string key = "stranded-together-2/psk/" + config_.secret;
-    HmacKeyInit(psk_, key.data(), key.size());
+    psk_ = Psk(config_.secret);
     TypeInfo t;
     t.name = "player";
     t.fields = kPfFields;
@@ -120,6 +127,7 @@ void Node::SendHello(u64 now_ms) {
     w.Str(config_.build.substr(0, 40));
     w.U64(config_.token);
     w.Str(config_.name.substr(0, 64));
+    w.Str(config_.game.substr(0, 40));
     b.resize(kHelloSize - kMac, 0);
     AddMac(b, psk_);
     transport_.Send(config_.host_addr, b.data(), b.size());
@@ -136,6 +144,7 @@ void Node::Reject(Addr to, RejectReason why, const u8* ng) {
     w.U8(static_cast<u8>(why));
     w.Raw(ng, 16);
     w.Str(config_.build.substr(0, 40));
+    w.Str(config_.game.substr(0, 40));
     AddMac(b, psk_);
     transport_.Send(to, b.data(), b.size());
 }
@@ -161,16 +170,21 @@ void Node::OnHello(Addr from, const u8* data, std::size_t size, u64 now_ms) {
     if (!MacOk(data, size, psk_)) { Reject(from, RejectReason::bad_code, ng); return; }
     const std::string build = r.Str(40);
     const u64 token = r.U64();
-    const std::string name = r.Str(64);
+    const std::string name = r.Str(64), game = r.Str(40);
     if (!r.ok()) return;
     if (proto != kProtocol || build != config_.build) {
         log_("refused " + name + ": mod version " + build + ", ours is " + config_.build);
         Reject(from, RejectReason::version, ng);
         return;
     }
+    if (game != config_.game) {
+        log_("refused " + name + ": game version " + game + ", ours is " + config_.game);
+        Reject(from, RejectReason::game, ng);
+        return;
+    }
     if (std::find(banned_.begin(), banned_.end(), token) != banned_.end()) { Reject(from, RejectReason::banned, ng); return; }
     for (Pending& p : pending_) {
-        if (p.addr == from && std::memcmp(p.ng, ng, 16) == 0) { transport_.Send(from, p.welcome.data(), p.welcome.size()); return; }
+        if (p.addr == from && std::memcmp(p.ng, ng, 16) == 0) { SendWelcome(p, now_ms); return; }
     }
     Pending p;
     p.addr = from;
@@ -179,29 +193,51 @@ void Node::OnHello(Addr from, const u8* data, std::size_t size, u64 now_ms) {
     p.name = name;
     p.at_ms = now_ms;
     p.id = kNobody;
-    for (auto& [id, peer] : peers_) if (peer.token == token) p.id = id;
-    pending_.erase(std::remove_if(pending_.begin(), pending_.end(), [&](const Pending& q) { return q.token == token; }), pending_.end());
+    // A returning player gets his place back. But a player may have been given a used copy of the mod's folder, and the token with it: he is
+    // not the one who is in already, whose line lives on. Which of the two it is shows within three seconds; he asks again until then.
+    bool wait = false;
+    for (auto& [id, peer] : peers_) {
+        if (peer.token != token) continue;
+        if (Gone(peer, from, now_ms)) {
+            if (p.id == kNobody || peer.addr == from) p.id = id;
+            continue;
+        }
+        if (now_ms > peer.rival_last_ms + 5000) peer.rival_ms = now_ms;
+        peer.rival_last_ms = now_ms;
+        if (peer.link->last_rx_ms() < peer.rival_ms + 1000) wait = true;
+    }
+    if (p.id == kNobody && wait) return;
+    pending_.erase(std::remove_if(pending_.begin(), pending_.end(), [&](const Pending& q) { return q.token == token && q.addr == from; }), pending_.end());
     if (p.id == kNobody) p.id = FreeId();
     if (p.id == kNobody) {
-        // Full: a place that is only kept for somebody who is away goes to somebody who is here.
+        // Full: a place that is only kept for somebody who has been away for a while goes to somebody who is here.
         const Peer* oldest = nullptr;
-        for (auto& [id, peer] : peers_) if (!peer.link && (!oldest || peer.lost_ms < oldest->lost_ms)) oldest = &peer;
+        for (auto& [id, peer] : peers_) if (!peer.link && now_ms > peer.lost_ms + config_.give_place_ms && (!oldest || peer.lost_ms < oldest->lost_ms)) oldest = &peer;
         if (oldest) { const PlayerId id = oldest->id; Leave(id, "the place was needed"); p.id = id; }
     }
     if (p.id == kNobody || pending_.size() > 64) { Reject(from, RejectReason::full, ng); return; }
-    u8 nh[16];
-    random_(nh, 16);
-    p.keys = Keys(psk_, ng, nh, true);
-    Writer w(p.welcome);
+    random_(p.nh, 16);
+    p.keys = Keys(psk_, ng, p.nh, true);
+    SendWelcome(p, now_ms);
+    pending_.push_back(std::move(p));
+}
+// The line of this player is no more: he may have his place back at this address.
+bool Node::Gone(const Peer& p, Addr now_at, u64 now_ms) const {
+    return !p.link || p.addr == now_at || now_ms > std::max(p.link->last_rx_ms(), stood_ms_) + kSilent;
+}
+
+void Node::SendWelcome(const Pending& p, u64 now_ms) {
+    Bytes b;
+    Writer w(b);
     w.U8(kWelcome);
     w.Raw(kMagic, 4);
-    w.Raw(ng, 16);
-    w.Raw(nh, 16);
+    w.Raw(p.ng, 16);
+    w.Raw(p.nh, 16);
     w.U8(p.id);
     w.U64(epoch_);
-    AddMac(p.welcome, psk_);
-    transport_.Send(from, p.welcome.data(), p.welcome.size());
-    pending_.push_back(std::move(p));
+    w.U64(now_ms);
+    AddMac(b, psk_);
+    transport_.Send(p.addr, b.data(), b.size());
 }
 
 void Node::OnWelcome(Addr from, const u8* data, std::size_t size, u64 now_ms) {
@@ -210,10 +246,11 @@ void Node::OnWelcome(Addr from, const u8* data, std::size_t size, u64 now_ms) {
     r.Take(4);
     const u8 *ng = r.Take(16), *nh = r.Take(16);
     const PlayerId id = r.U8();
-    const u64 epoch = r.U64();
+    const u64 epoch = r.U64(), clock = r.U64();
     if (!r.ok() || std::memcmp(ng, ng_, 16) != 0) return;
     // Another session of the host's (he restarted), or another number: nothing of the old one counts.
     if (epoch_ && epoch != epoch_) replica_.SetSelf(kNobody);
+    if (epoch != epoch_) clock_ms_ = static_cast<double>(clock) - static_cast<double>(now_ms);   // good enough until the first round trip
     epoch_ = epoch;
     self_ = id;
     replica_.SetSelf(id);
@@ -244,9 +281,10 @@ void Node::OnReject(Addr from, const u8* data, std::size_t size, u64 now_ms) {
     if (std::memcmp(ng, ng_, 16) != 0 || state_ == State::up) return;
     // With another secret the host cannot prove itself; believed for showing only: asking goes on, slower.
     if (!MacOk(data, size, psk_) && why != RejectReason::bad_code) return;
-    const std::string build = r.Str(40);
-    if (reject_ != why) log_(std::string("the host refused: ") + RejectName(why) + " (his version " + build + ")");
+    const std::string build = r.Str(40), game = r.Str(40);
+    if (reject_ != why) log_(std::string("the host refused: ") + RejectName(why) + " (his version " + build + ", game " + game + ")");
     host_build_ = why == RejectReason::version ? build : "";
+    host_game_ = why == RejectReason::game ? game : "";
     reject_ = why;
     reject_at_ms_ = now_ms;
     state_ = State::rejected;
@@ -254,14 +292,14 @@ void Node::OnReject(Addr from, const u8* data, std::size_t size, u64 now_ms) {
 
 void Node::Commit(Pending& p, u64 now_ms) {
     auto it = peers_.find(p.id);
-    const bool back = it != peers_.end() && it->second.token == p.token;
+    const bool back = it != peers_.end() && it->second.token == p.token && Gone(it->second, p.addr, now_ms);
     if (it != peers_.end() && !back) return;
     Peer& peer = peers_[p.id];
     peer.id = p.id;
     peer.token = p.token;
     peer.name = p.name;
     peer.addr = p.addr;
-    peer.lost_ms = 0;
+    peer.lost_ms = peer.rival_last_ms = 0;
     peer.synced = false;
     peer.link = MakeLink(p.id, p.addr, p.keys, now_ms);
     PublishPlayer(p.id, p.name, p.addr, PlayerState::joining);
@@ -363,11 +401,6 @@ int Node::BulkArriving() const {
     auto it = peers_.find(kHost);
     return it == peers_.end() || !it->second.link ? -1 : it->second.link->arriving(Chan::bulk);
 }
-double Node::SessionMs(u64 now_ms) const {
-    if (config_.host) return static_cast<double>(now_ms);
-    auto it = peers_.find(kHost);
-    return static_cast<double>(now_ms) + (it != peers_.end() && it->second.link ? it->second.link->clock_offset_ms() : 0.0);
-}
 
 // ------------------------------------------------------------------ the clockwork
 
@@ -404,6 +437,7 @@ void Node::OnDatagram(Addr from, const u8* data, std::size_t size, u64 now_ms) {
 
 void Node::Tick(u64 now_ms) {
     std::lock_guard g(mutex_);
+    if (now_ms > now_ms_ + 1000) stood_ms_ = now_ms;
     now_ms_ = now_ms;
     if (!joining_since_ms_) joining_since_ms_ = now_ms;
     transport_.Receive([&](Addr from, const u8* d, std::size_t n) { OnDatagram(from, d, n, now_ms); });
@@ -411,6 +445,7 @@ void Node::Tick(u64 now_ms) {
         auto it = peers_.find(kHost);
         if (state_ == State::up && it != peers_.end() && it->second.link) {
             Link& l = *it->second.link;
+            if (l.has_clock()) clock_ms_ = l.clock_offset_ms();
             // A stranger can send the hint, so it only counts when the host is silent as well.
             const bool gone = stale_hint_ms_ && now_ms < stale_hint_ms_ + 1000 && now_ms > l.last_rx_ms() + 1500;
             const char* why = l.failed() ? "too much was waiting to be sent" : l.peer_closed() ? "the host closed it"
@@ -463,6 +498,22 @@ void Node::Tick(u64 now_ms) {
         Deliver(kHost, kEvDigest, self_, kHost, d, Chan::control);
     }
     line_.Tick(now_ms);
+}
+
+bool Node::Join(const std::string& secret, Addr host_addr) {
+    std::lock_guard g(mutex_);
+    if (config_.host || state_ == State::up) return false;
+    config_.secret = secret;
+    config_.host_addr = host_addr;
+    psk_ = Psk(secret);
+    peers_.clear();
+    replica_.SetSelf(kNobody);
+    state_ = State::joining;
+    reject_ = RejectReason::none;
+    epoch_ = hello_ms_ = joining_since_ms_ = stale_hint_ms_ = 0;
+    closed_ = false;
+    random_(ng_, 16);
+    return true;
 }
 
 void Node::Close(u64 now_ms) {

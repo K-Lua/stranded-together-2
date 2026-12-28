@@ -22,7 +22,8 @@ public:
     std::map<Addr, bool> cut;
     Weather weather;
     std::mt19937 rng;
-    u64 now = 1000, order = 0, sent = 0, bytes = 0;
+    static constexpr u64 kStart = 400'000'000;
+    u64 now = kStart, order = 0, sent = 0, bytes = 0;
     std::map<Addr, u64> up;            // bytes sent per address
     // A line with a limited rate: what does not fit waits in the router, and what would wait longer than its buffer holds is thrown away.
     // Soft: others use it too, so losses set in gradually from half the buffer on.
@@ -77,6 +78,7 @@ struct Game {
     std::vector<Event> events;
     std::map<ObjKey, int> added, removed;
     bool frozen = false;
+    u64 clock = 0;       // his PC's clock against the host's: hours before or after it
 };
 
 struct World {
@@ -85,23 +87,27 @@ struct World {
     std::string secret = "ABCDEFGHJK";
     unsigned max_players;
     bool verbose = false;
+    u64 give_place_ms = 1000;
+    std::string game = "game-1";
     explicit World(unsigned n, u32 seed = 1, unsigned max = 0) : net(seed), max_players(max ? max : std::max(n, 2u)) {
         games.resize(n);
         for (unsigned i = 0; i < n; ++i) Start(i);
     }
-    void Start(unsigned i, const std::string* code = nullptr, const char* build = "test-1") {
+    void Start(unsigned i, const std::string* code = nullptr, const char* build = "test-1", u64 token = 0) {
         NodeConfig c;
         c.host = i == 0;
         c.secret = code ? *code : secret;
         c.name = "P" + std::to_string(i);
         c.build = build;
+        c.game = game;
         c.host_addr = 100;
         c.self_addr = 100 + i;
-        c.token = 7000 + i;
+        c.token = token ? token : 7000 + i;
         c.max_players = max_players;
-        c.keep_place_ms = 60000;
+        c.give_place_ms = give_place_ms;
         Game& g = games[i];
         g = Game{};
+        g.clock = i % 2 ? i * 5'000'000ull : 0 - i * 5'000'000ull;
         g.port = std::make_unique<Port>(net, 100 + i);
         g.node = std::make_unique<Node>(*g.port, c, [this](u8* p, std::size_t n) { while (n--) *p++ = static_cast<u8>(net.rng()); },
                                         [this, i](const std::string& s) { if (verbose) std::printf("%7llu [%u] %s\n", (unsigned long long)net.now, i, s.c_str()); });
@@ -112,12 +118,13 @@ struct World {
         g.node->replica().Register(kBody, body);
         g.node->replica().Register(kPose, pose);
     }
+    u64 Now(const Game& g) const { return net.now + g.clock; }
     Replica& R(unsigned i) { return games[i].node->replica(); }
     void Run(u64 ms, const std::function<void()>& each = {}) {
         for (const u64 end = net.now + ms; net.now < end; net.now += 4) {
             for (Game& g : games) {
                 if (!g.node || g.frozen) continue;
-                g.node->Tick(net.now);
+                g.node->Tick(Now(g));
                 for (Event& e : g.node->TakeEvents()) g.events.push_back(std::move(e));
                 for (const Change& c : g.node->replica().TakeChanges()) { if (c.added) ++g.added[c.key]; if (c.removed) ++g.removed[c.key]; }
             }

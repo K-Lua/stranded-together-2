@@ -47,4 +47,36 @@ A copy that was stopped in the middle of an attack shoots on (**live**: 71 bulle
 for every kind of weapon, bullets, sound and flash alike: enemies.cpp takes the mark away when another game thinks for who holds it (weapon+0x338, weak). The gun on a bandits' vehicle hangs on the vehicle,
 not on who fires it: his parent (+0x80) is asked as well.
 
-Not shown: empty shells, the turning drum of revolvers, beams, water, fire, gas, the swing of rods and swords.
+## What lasts: beams, water, fire, gas, sparks
+
+**Off in 0.4.0** (`[shots] effects=1` turns it on, in the games of both). It is built, and the charge of the maser pistol was told and begun at the friend once, but no picture shows it, and what
+happens when the shooter leaves while an effect plays was not tried.
+
+They are effects of the weapon that begin and end, so they are not told shot by shot: each game looks every frame at what plays on its player's weapons and on those of the enemies it thinks for, and
+tells the list when it changed (`kEvGlow`), again every so often while something plays. The others begin and end the same on their copy of the weapon. Nothing of it does damage: the attack is
+made by the behaviour of the weapon, which a copy does not have.
+
+A weapon has two tables of effects, both reached through the component c = *(entity+0xD8):
+- the first at c+0xA8: names `*(*(+8)+0x18)` {i32 count, ptr entries}, what plays `*(+0x18)` 16 bytes each {i32 on, ptr one}, `*one` is null when it is over. `0x141DE69E0` begins, `0x141DE6A60(entity, &hash)` ends.
+- the second, a list {i32 count, ptr entries} at c+0xE8, for beams, water and spray. `0x141DE6940(entity, &hash)` adds one as a component of the entity (+0xA0 count, +0xA8 list) with the entry's resource
+  (vt+0x20 of the entry, component+0x30); component+0x50 is set when it is over, `0x140304280(component)` ends it.
+
+Name of an entry: char* at +0x20, its hash (31 bits) 12 bytes before the text. What starts with every shot (`muzzle`, `discharge`) is left to the shots.
+
+An enemy's weapon is looked at from the first sign of an effect on (0x141DE69E0, or 0x1420292C0 of something that does not shoot), and no longer than it shows something.
+
+Not shown: the drops of the water gun (an object of its behaviour, +0x798). The mark a beam leaves where it ends (0x142006130) seems not needed: tools/re/ds2_archive.py finds no weapon with the beam behaviour in the game's files
+(no resource of DSBeamWeaponBehaviorComponent or DSSingleShotBeamWeaponBehaviorComponent; two of the water gun, two flamethrowers, one sprayer, one maser gun).
+
+## Empty shells
+
+`0x142029DF0(behaviour, i32 which, u8 spread, float speed[3])` throws one out: the place is vt+0x180(behaviour, transform*, hole), hole = *(*(behaviour+0x30)+0x44). It puts a record of 0x80 bytes into the list
+of `*(0x14623FA58)`: records at +0x80, count i32 +0x880, 16 at most, spin lock i16 +0x890. Record: u64 kind (ammo+0x28), f32 scale (ammo+0xE4), 4, 4.8, transform +0x18, velocity +0x60, turning +0x70.
+The list is worked off without asking whether an entity was made, so the mod adds only while there is plenty of room for entities, and 8 records at most.
+Told are place and velocity as seen from the weapon, up to 25 m, shown up to 15 m.
+Seen on 2026-12-27 with a pistol, a machine gun and a grenade launcher: as many at the friend as told; revolvers throw none out, as in the shooter's game.
+
+## Drums, magazines, rods and swords
+
+These need nothing here. The rounds to be seen in a drum or a magazine are parts of the weapon (0x141FAB400 hides and shows them), the drum itself is a joint of it, and both come with the weapon (players_gear.cpp).
+A swing is the pose of the body.

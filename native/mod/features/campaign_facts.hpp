@@ -8,11 +8,10 @@
 
 #include "campaign.hpp"
 #include "campaign_rules.hpp"
+#include "campaign_sections.hpp"
 
 namespace st2::campaign {
 
-inline bind::Var<u8*> FactDb{"campaign", "g_FactDatabase"};
-inline bind::Var<Guid> GlobalContext{"campaign", "kGlobalFactContext"};
 inline bind::Var<Guid> GoalsContext{"campaign", "kGoalsFactContext"};
 inline bind::Var<u8> FactLocks{"campaign", "FactShardLocks"};
 inline bind::Fn<u64(u8* db, void* stream)> FactLoad{"campaign", "FactLoad"};     // takes all facts out of a save
@@ -30,8 +29,8 @@ inline constexpr FactLayout kFactLayout[kFactTypes] = {
 #pragma pack(push, 1)
 struct Val { u8 b[16]{}; bool operator==(const Val& o) const { return !std::memcmp(b, o.b, 16); } };
 struct FactName { u8 ctx = 0, type = 0; Guid key; };                             // field 0
-struct FactValue { u8 flags = 0; PlayerId by = kNobody; u32 n = 0; Val v; };     // field 1
-struct FactAsk { FactName name; u8 flags = 0, had = 0; Val v, base; };
+struct FactValue { u8 flags = 0; PlayerId by = kNobody; u32 n = 0; Val v; u32 begins = 0; };     // field 1; begins: of a step, how often it was switched on
+struct FactAsk { FactName name; u8 flags = 0, had = 0; Val v, base; u32 knew = 0; };             // knew: how many of the begins, when the script here began it
 #pragma pack(pop)
 
 class Facts {
@@ -40,15 +39,21 @@ public:
         floats_ = g_set.on("campaign.floats", false);
         if (const auto i = g_set.all.find("campaign.skip"); i != g_set.all.end())
             for (std::size_t p = 0; p < i->second.size(); p += 33) if (Guid g; ParseGuid(i->second.substr(p, 32), g)) skip_.push_back(g);
+        mh::follows = [this](bool begun) { Echo(begun); };
+        mh::starts = [](u64 id) { sh_step::OrderStarts(id); };
+        // The game's setter holds this lock around everything that listens to a fact.
+        g_held_by_the_game = +[]() -> CRITICAL_SECTION* { u8* db = FactDb ? *FactDb : nullptr; return db ? reinterpret_cast<CRITICAL_SECTION*>(db + 0x30) : nullptr; };
         static Facts* self;
         static decltype(FactLoad)::Ptr original;
         self = this;
-        return hook::Install(FactLoad, +[](u8* db, void* stream) -> u64 { const u64 r = original(db, stream); self->Loaded(); return r; }, &original);
+        const bool once = hook::Install(SectionRun, sh_step::OnRun, &sh_step::o_run);      // the other one goes in whatever this says
+        return hook::Install(FactLoad, +[](u8* db, void* stream) -> u64 { const u64 r = original(db, stream); self->Loaded(); return r; }, &original) && once;
     }
     void SessionStart() {
         asks_.clear();
         apply_.clear();
         resting_.clear();
+        waiting_.clear();
         made_ = 0;
         for (auto& [id, r] : recs_) {
             r.made = r.applying = false;
@@ -68,8 +73,10 @@ public:
         queue_.clear();
         apply_.clear();
         resting_.clear();
+        waiting_.clear();
+        { std::lock_guard l(sh_step::mx); sh_step::steps.clear(); }
         for (auto& m : marks_) m.clear();     // everything is read anew: a fact the save does not have must not pass for one that is right
-        for (auto& [id, r] : recs_) r.queued = r.applying = r.seen = r.had = false, r.asked = 0, r.changed = 0, r.fights = 0, r.fight_until = 0;
+        for (auto& [id, r] : recs_) r.queued = r.applying = r.seen = r.had = r.echo = false, r.asked = 0, r.step = {}, r.changed = 0, r.fights = 0, r.fight_until = 0;
         // This world starts from what the save says. Whatever a script changes from then on is news, also before the first look at it.
         // A new game comes from no save: the list of the last load says nothing about it.
         std::lock_guard l(saved_mutex_);
@@ -87,7 +94,9 @@ public:
     void MissionsMoved(u64 at) { mission_at_ = at; }
 
     void Before() {
+        thread_ = GetCurrentThreadId();
         for (const auto& u : session::Updates(kFact)) Learn(u);
+        Count("steps_late") = sh_step::late;
         if (!g_f.acting) return;
         if (g_f.host) Decide();
         if (!g_f.guest || !based_ || !g_f.settled || !g_f.quiet) return;
@@ -97,6 +106,10 @@ public:
             v.swap(resting_);
             for (const u64 id : v) if (const auto i = recs_.find(id); i != recs_.end()) ApplyLater(id, i->second);
         }
+        if (!waiting_.empty() && g_f.now >= next_wait_) {
+            next_wait_ = g_f.now + 500;
+            for (const u64 id : std::exchange(waiting_, {})) if (const auto i = recs_.find(id); i != recs_.end()) ApplyLater(id, i->second);
+        }
         for (int n = 0; n < 32 && !apply_.empty(); ++n) {
             const u64 id = apply_.front();
             apply_.pop_front();
@@ -104,7 +117,21 @@ public:
             if (i == recs_.end()) continue;
             Rec& r = i->second;
             r.applying = false;
-            if (!r.has_table || (r.seen && r.now == r.table)) continue;
+            const Sections::Step* s = r.has_table ? StepOf(r) : nullptr;
+            if (s && !(r.now == r.table)) ReadNow(r);       // the scan rested while he was in a scene or a menu
+            if (!r.has_table || (r.seen && r.now == r.table)) { r.step = {}; continue; }
+            if (s) {
+                const StepSight sight = SeeStep(*s, r.table, OrderRuns(s->mission));
+                if (sight.runs_here && sh_step::Get(s->section).Through()) { r.step = {}; r.echo = false; r.changed = g_f.now; Queue(id, r); continue; }      // it was on and is over here: the others shall hear that
+                const StepAct act = r.step.Look(g_f.now, sight);
+                if (act != StepAct::write) {
+                    if (act == StepAct::wait || !Switch(r, *s, r.table)) { waiting_.push_back(id); continue; }
+                    r.base = r.now;
+                    r.step = {};
+                    Count("facts_applied")++;
+                    continue;
+                }
+            }
             if (g_f.now < r.fight_until) { resting_.push_back(id); continue; }
             if (g_f.now - r.fight_since > 60000) { r.fight_since = g_f.now; r.fights = 0; }
             // The same value again, or two in turn, is a fight; a value that is new is progress.
@@ -119,6 +146,7 @@ public:
                 continue;
             }
             Write(r, r.table, r.table_flags);
+            r.step = {};
             Count("facts_applied")++;
         }
     }
@@ -176,6 +204,8 @@ public:
         if (v.size() > 60) v.resize(60);
         return Json().Int("count", static_cast<i64>(n)).Raw("facts", JsonList(v, [](const Rec* r) { return One(*r); })).Fields();
     }
+    std::string Steps(u64 mission) { return sections_.List(mission); }
+    std::string PressStep(const std::string& section, bool on) { return sections_.Press(section, on); }
     std::string FilteredList() const { return "\"filtered\":" + JsonList(filtered_, Quote); }
     // Sets it as a script would; the mod then has to notice by itself.
     std::string Press(const std::string& ctx, const std::string& guid, const std::string& type, const std::string& value) {
@@ -198,11 +228,13 @@ private:
     struct Rec {
         FactName name;
         u8 flags = 0, table_flags = 0;
-        bool seen = false, had = false, has_table = false, made = false, queued = false, applying = false, noisy = false;
+        bool seen = false, had = false, has_table = false, made = false, queued = false, applying = false, noisy = false, echo = false;    // echo: written by the start of what others began
         Val now, base, table;             // here; before the last change here; in the table
         Val wish, wrote, wrote2;          // guest: what the host was asked for; what the table put here last, and before that
         u32 n = 0;
         u64 changed = 0, asked = 0, window = 0, fight_since = 0, fight_until = 0;
+        u32 begins = 0;                           // a step's fact: FactValue
+        StepWait step;                            // and how long it waits for its section
         u16 moves = 0, fights = 0;
     };
     struct Question { PlayerId from; FactAsk q; };
@@ -272,7 +304,52 @@ private:
     void Queue(u64 id, Rec& r) { if (!r.queued) { r.queued = true; queue_.push_back(id); } }
     void ApplyLater(u64 id, Rec& r) { if (!r.applying) { r.applying = true; apply_.push_back(id); } }
 
+    // ---- the steps of an order
+    const Sections::Step* StepOf(const Rec& r) { return r.name.ctx == 0 && r.name.type == kBool ? sections_.Find(r.name.key) : nullptr; }
+    static StepSight SeeStep(const Sections::Step& s, const Val& v, bool runs_there) { StepSight x = Sections::See(s, v.b[0] != 0); x.runs_there = runs_there; return x; }
+    static bool OrderRuns(u64 mission) {      // for the others
+        session::Update u;
+        MissionWire w;
+        return session::Get(MakeKey(kMission, mission), u) && Unpack(u, 0, w) && Active(w.run);
+    }
+    bool Switch(Rec& r, const Sections::Step& s, const Val& v) {
+        const bool on = v.b[0] != 0;
+        r.step.Tried(g_f.now);
+        Echo(false);
+        if (!Sections::Follow(s, on)) Count("steps_failed")++;      // the fact is set before the graph runs, and stays
+        ReadNow(r);
+        const bool done = r.seen && r.now == v;
+        if (done) {
+            sh_step::With(s.section, [&](StepOnce& o) { o.Followed(on); });
+            Count("steps_switched")++;
+            Log("campaign: a step of %s %s", Hex(s.mission).c_str(), on ? "begins as for the others" : "is over");
+        }
+        Echo(true);
+        return done;
+    }
+    // What the start of an order or of a step writes here, because others began it, says nothing about how far they are: they may be long past it. It is no
+    // news for the table: the table comes back to it (Ask). began: the start has run; before it, all that is still unseen is looked at as ever.
+    void Echo(bool begun) {
+        if (!based_ || GetCurrentThreadId() != thread_) return;
+        echo_ = begun;
+        SweepNow();
+        echo_ = false;
+    }
+    void SweepNow() {
+        slot_ = part_ = 0;
+        for (int i = 0; i < 1000; ++i) { Scan(1u << 20); if (!part_ && !slot_) break; }
+    }
+
     // ---- reading and writing the engine's database
+    void ReadNow(Rec& r) {
+        const FactLayout& l = kFactLayout[r.name.type];
+        WithEntry(r.name, [&](u8* x, u32) {
+            r.now = {};
+            std::memcpy(r.now.b, x + l.value, l.size);
+            r.flags = x[l.flags];
+            r.seen = true;
+        });
+    }
     static void Take(const u8* x, const FactLayout& l, Found& f) {
         std::memcpy(&f.key, x, 16);
         std::memcpy(f.v.b, x + l.value, l.size);
@@ -282,15 +359,13 @@ private:
         std::vector<std::pair<FactName, Found>> all;
         u8* db = FactDb ? *FactDb : nullptr;
         if (!db) return;
-        auto* lock = reinterpret_cast<SRWLOCK*>(db + 8);
-        AcquireSRWLockShared(lock);
+        const HoldSrw hold(db + 8, HoldSrw::shared);
         for (u8 part = 0; part < 2 * kFactTypes; ++part) {
             const u8 c = part / kFactTypes, t = part % kFactTypes;
             const FactLayout& l = kFactLayout[t];
             u8* ctx = ContextObject(db, c);
             if (!ctx) continue;
-            SRWLOCK* shard = ShardLock(ctx + l.container);
-            AcquireSRWLockShared(shard);
+            const HoldSrw hold_shard(ShardLock(ctx + l.container), HoldSrw::shared);
             const u8* e = At<u8*>(ctx, l.container + 8);
             const u32 cap = At<u32>(ctx, l.container + 0x14);
             for (u32 i = 0; e && cap <= 1u << 20 && i < cap; ++i) {
@@ -300,9 +375,7 @@ private:
                 Take(x, l, f);
                 all.push_back({{c, t, f.key}, f});
             }
-            ReleaseSRWLockShared(shard);
         }
-        ReleaseSRWLockShared(lock);
         std::lock_guard g(saved_mutex_);
         saved_.swap(all);
         ++loads_;
@@ -313,12 +386,11 @@ private:
         found_.clear();
         const u8 c = static_cast<u8>(part_ / kFactTypes), t = static_cast<u8>(part_ % kFactTypes);
         const FactLayout& l = kFactLayout[t];
-        auto* lock = reinterpret_cast<SRWLOCK*>(db + 8);
-        if (!TryAcquireSRWLockShared(lock)) return;
         bool end = true;
-        if (u8* ctx = ContextObject(db, c)) {
-            SRWLOCK* shard = ShardLock(ctx + l.container);
-            if (!TryAcquireSRWLockShared(shard)) { ReleaseSRWLockShared(lock); return; }
+        if (const HoldSrw hold(db + 8, HoldSrw::try_shared); !hold) return;
+        else if (u8* ctx = ContextObject(db, c)) {
+            const HoldSrw hold_shard(ShardLock(ctx + l.container), HoldSrw::try_shared);
+            if (!hold_shard) return;
             u8* e = At<u8*>(ctx, l.container + 8);
             const u32 cap = At<u32>(ctx, l.container + 0x14);
             auto& marks = marks_[part_];
@@ -337,9 +409,7 @@ private:
                 }
                 end = slot_ >= cap;
             }
-            ReleaseSRWLockShared(shard);
         }
-        ReleaseSRWLockShared(lock);
         for (const Found& f : found_) Notice({c, t, f.key}, f);
         if (!end) return;
         slot_ = 0;
@@ -356,6 +426,10 @@ private:
                 if (NewsSinceLoad(r.flags & 1, r.had, r.now == r.base, r.now == Val{})) r.changed = g_f.now, Count("facts_since_load")++, Queue(id, r);     // the others have what the save said
                 else r.base = r.now, r.had = true;
                 continue;
+            }
+            if (const Sections::Step* s = StepOf(r); s && (g_f.guest || r.seen)) {
+                const bool here = r.seen && r.now.b[0], on = g_f.guest ? r.table.b[0] != 0 : here;
+                sh_step::With(s->section, [&](StepOnce& o) { o.Base(on, r.begins, here); });
             }
             if (g_f.guest) ApplyLater(id, r);
             else if (r.seen) Publish(id, r, g_f.self);      // at once: a guest who has loaded this world must not find the old one's value in the table
@@ -387,6 +461,7 @@ private:
             r.base = r.now;
             return;
         }
+        r.echo = echo_ && g_f.guest && r.has_table;
         if (++r.moves > 8 && !r.noisy) { r.noisy = true; Filtered(r, "changes all the time: shared when it rests"); }
         Queue(id, r);
     }
@@ -404,11 +479,9 @@ private:
         u8* db = FactDb ? *FactDb : nullptr;
         if (!db) return;
         const FactLayout& l = kFactLayout[n.type];
-        auto* lock = reinterpret_cast<SRWLOCK*>(db + 8);
-        AcquireSRWLockShared(lock);
+        const HoldSrw hold(db + 8, HoldSrw::shared);
         if (u8* ctx = ContextObject(db, n.ctx)) {
-            SRWLOCK* shard = ShardLock(ctx + l.container);
-            AcquireSRWLockExclusive(shard);
+            const HoldSrw hold_shard(ShardLock(ctx + l.container), HoldSrw::exclusive);
             u8* e = At<u8*>(ctx, l.container + 8);
             const u32 cap = At<u32>(ctx, l.container + 0x14), h = KeyHash(n.key);
             if (e && cap && cap <= 1u << 20 && !(cap & (cap - 1)))
@@ -417,9 +490,7 @@ private:
                     if (!At<u32>(x, l.hash)) break;
                     if (At<u32>(x, l.hash) == h && !std::memcmp(x, &n.key, 16)) { f(x, i); break; }
                 }
-            ReleaseSRWLockExclusive(shard);
         }
-        ReleaseSRWLockShared(lock);
     }
     // The engine makes a fact it did not have as "not saved": give it the flags it has on the host.
     void Flags(const FactName& n, u8 flags) {
@@ -449,15 +520,17 @@ private:
         FactValue v;
         if (!Unpack(u, 0, n) || !Unpack(u, 1, v) || n.ctx > 1 || n.type >= kFactTypes) return;
         Rec& r = recs_[u.id()];
-        const bool news = !(r.table == v.v);
+        const bool news = !(r.table == v.v) || r.begins != v.begins;
         r.name = n;
         r.table = v.v;
         r.table_flags = v.flags;
         r.n = v.n;
+        r.begins = v.begins;
         r.has_table = true;
+        if (const Sections::Step* s = based_ ? StepOf(r) : nullptr) sh_step::With(s->section, [&](StepOnce& o) { o.Table(v.v.b[0] != 0, v.begins, Sections::Runs(*s)); });
         // Changed here and not asked yet, or asked before the line broke: the table saying again what it said is no answer to that.
         if (based_ && r.queued && r.seen && !r.asked && !news && !(r.now == v.v)) return;
-        const bool granted = r.asked && v.by == g_f.self && r.wish == v.v;
+        const bool granted = r.asked && r.wish == v.v;      // whoever got it so
         r.asked = 0;
         if (!based_) return;
         if (granted && r.seen && !(r.now == v.v)) Queue(u.id(), r);     // it went on here while the host answered: ask for that next
@@ -475,7 +548,12 @@ private:
             r.made = true;
             ++made_;
         }
-        if (!session::Put(k, 1, FactValue{r.flags, by, ++r.n, r.now})) { Queue(id, r); return 0; }
+        const Val was = r.has_table ? r.table : r.had ? r.base : Val{};
+        const Sections::Step* s = StepOf(r);
+        const u32 begins = r.begins + (s && r.now.b[0] && !was.b[0]);
+        if (!session::Put(k, 1, FactValue{r.flags, by, ++r.n, r.now, begins})) { Queue(id, r); return 0; }
+        r.begins = begins;
+        if (s) sh_step::With(s->section, [&](StepOnce& o) { o.Table(r.now.b[0] != 0, begins, true); });
         r.has_table = r.had = true;
         r.table = r.base = r.now;
         r.table_flags = r.flags;
@@ -485,12 +563,26 @@ private:
     unsigned Ask(u64 id, Rec& r) {
         if (g_f.now < r.fight_until) return 0;     // the table comes back to it
         const Val& agreed = r.has_table ? r.table : r.base;
-        if ((r.has_table || r.had) && r.now == agreed) { r.asked = 0; return 0; }
+        const Sections::Step* s = StepOf(r);
+        if ((r.has_table || r.had) && r.now == agreed) {
+            // It came and went before the host answered: he will say yes to what is over by now, and has to hear that then.
+            if (r.asked) { Queue(id, r); return 0; }
+            if (s) sh_step::With(s->section, [](StepOnce& o) { o.Followed(false); });
+            r.echo = false;
+            return 0;
+        }
         if (!Shared(r)) { r.base = r.now; r.had = true; return 0; }
         // What an order sets off here the host's game sets by itself: wait for that before asking.
         if (!r.asked && g_f.now - mission_at_ < 5000) { Queue(id, r); return 0; }
+        if (r.echo && !r.asked) {
+            if (g_f.now - r.changed < 5000) { Queue(id, r); return 0; }      // the host's game may just be writing the same
+            r.echo = false;
+            Count("facts_echoed")++;
+            ApplyLater(id, r);
+            return 0;
+        }
         if (!r.asked) {
-            FactAsk q{r.name, r.flags, static_cast<u8>(r.has_table || r.had), r.now, agreed};
+            FactAsk q{r.name, r.flags, static_cast<u8>(r.has_table || r.had), r.now, agreed, s ? sh_step::Get(s->section).knew() : 0};
             if (Tell(kHost, kAskFact, q)) { r.asked = g_f.now; r.wish = r.now; Count("facts_asked")++; }
             Queue(id, r);
             return 1;
@@ -509,13 +601,7 @@ private:
             const u64 id = IdOf(a.q.name);
             Rec& r = recs_[id];
             r.name = a.q.name;
-            const FactLayout& l = kFactLayout[r.name.type];
-            WithEntry(r.name, [&](u8* x, u32) {      // as it is now: the scan rested while the host was in a scene or a menu
-                r.now = {};
-                std::memcpy(r.now.b, x + l.value, l.size);
-                r.flags = x[l.flags];
-                r.seen = true;
-            });
+            ReadNow(r);      // the scan rested while the host was in a scene or a menu
             if (!r.seen) r.flags = a.q.flags;
             if (!Shared(r)) { Tell(a.from, kRefuseFact, a.q.name); continue; }
             const bool both = r.seen && a.q.had && r.name.type == kInt && HigherCount(Int(a.q.base), Int(r.now), Int(a.q.v));
@@ -523,11 +609,20 @@ private:
                 Count("facts_both_raised")++;
                 Log("campaign: int fact %s was raised from %d to %d here and to %d by %s", Str(r.name.key).c_str(), Int(a.q.base), Int(r.now), Int(a.q.v), session::Name(a.from).c_str());
             }
+            const Sections::Step* s = StepOf(r);
+            if (s && a.q.v.b[0] && LateBegin(r.now.b[0] != 0, r.begins, a.q.knew)) {
+                Count("steps_late_asked")++;
+                Publish(id, r, g_f.self, true);
+                continue;
+            }
             if (!r.seen || both || (a.q.had && r.now == a.q.base && !(r.now == a.q.v))) {
-                Write(r, a.q.v, r.flags);
+                const StepAct act = s ? r.step.Look(g_f.now, SeeStep(*s, a.q.v, false)) : StepAct::write;
+                if (act == StepAct::wait || (act == StepAct::change && !Switch(r, *s, a.q.v))) { asks_.push_back(a); continue; }
+                r.step = {};
+                if (act == StepAct::write) Write(r, a.q.v, r.flags);
                 Count("facts_taken")++;
                 Publish(id, r, a.from, true);
-            } else Publish(id, r, r.now == a.q.v ? a.from : g_f.self, true);     // already so, or the host's own value stands: say which
+            } else r.step = {}, Publish(id, r, r.now == a.q.v ? a.from : g_f.self, true);     // already so, or the host's own value stands: say which
         }
     }
 
@@ -541,11 +636,15 @@ private:
     std::vector<u64> queue_;                   // changed here, not yet told
     std::deque<u64> apply_;                    // changed in the table, not yet here
     std::vector<u64> resting_;                 // to apply once the fight over them has paused
+    std::vector<u64> waiting_;                 // steps that could not begin yet
+    Sections sections_;
+    bool echo_ = false;
+    DWORD thread_ = 0;                         // the game's own: an order may start on another
     std::deque<Question> asks_;
     std::deque<std::string> filtered_;
     std::vector<Guid> skip_;
     u32 part_ = 0, slot_ = 0, pass_ = 0, base_pass_ = 1;
-    u64 mission_at_ = 0, next_log_ = 0, next_rest_ = 0, next_filtered_ = 0;
+    u64 mission_at_ = 0, next_log_ = 0, next_rest_ = 0, next_wait_ = 0, next_filtered_ = 0;
     std::size_t made_ = 0;
     bool based_ = false, floats_ = false;
 };

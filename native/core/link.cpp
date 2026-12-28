@@ -10,12 +10,20 @@ namespace {
 enum : u8 { kMsgFragment = 1, kMsgBlock = 2, kMsgClose = 3 };
 constexpr u8 kData = 4;
 constexpr std::size_t kHead = 1 + 4 + 4;             // kind, sid, seq
-constexpr std::size_t kInner = 4 + 8 + 8 + 4 + 4;    // ack, bits, clock, echo, echo delay
+constexpr std::size_t kInner = 4 + kAckBits / 8 + 8 + 4 + 4;    // ack, bits, clock, echo, echo delay
 constexpr std::size_t kHeaders = 28;                 // IP and UDP: the line carries them too
 constexpr std::size_t kMaxInFlight = 4096;           // packets
 constexpr u64 kStood = 250;                          // ms without a tick: the game stood still
 constexpr std::size_t kMaxFragments = (64u << 20) / kFragment + 1;
 constexpr std::size_t kMaxOpenMessages = 4096;       // receive side, per channel
+void PutBits(Writer& w, const AckBits& b) {
+    for (unsigned i = 0; i < kAckBits; i += 64) w.U64((b >> i & AckBits(~0ull)).to_ullong());
+}
+AckBits TakeBits(Reader& r) {
+    AckBits b;
+    for (unsigned i = 0; i < kAckBits; i += 64) b |= AckBits(r.U64()) << i;
+    return b;
+}
 }  // namespace
 
 Link::Link(const LinkKeys& keys, const LinkConfig& config, Hooks hooks, u64 now_ms, Line& line)
@@ -92,7 +100,7 @@ void Link::SendPacket(u64 now_ms, bool with_data, bool bulk_first) {
     body.reserve(kMaxDatagram);
     Writer w(body);
     w.U32(rx_high_);
-    w.U64(rx_bits_);
+    PutBits(w, rx_bits_);
     w.U64(now_ms);
     w.U32(echo_ms_);
     w.U32(static_cast<u32>(echo_rx_ms_ ? now_ms - echo_rx_ms_ : 0));
@@ -145,7 +153,7 @@ void Link::SendClose(u64 now_ms) {
     w.U32(keys_.sid);
     w.U32(tx_seq_++);
     w.U32(rx_high_);
-    w.U64(rx_bits_);
+    PutBits(w, rx_bits_);
     w.U64(now_ms);
     w.U32(0);
     w.U32(0);
@@ -167,20 +175,20 @@ bool Link::OnDatagram(const u8* data, std::size_t size, u64 now_ms) {
     // Once only, and not older than what an ack can still name.
     if (seq > rx_high_) {
         const u32 d = seq - rx_high_;
-        rx_bits_ = d >= 64 ? 0 : rx_bits_ << d;
-        if (rx_high_ && d <= 64) rx_bits_ |= 1ull << (d - 1);
+        rx_bits_ <<= d;
+        if (rx_high_ && d <= kAckBits) rx_bits_.set(d - 1);
         rx_high_ = seq;
     } else {
         const u32 d = rx_high_ - seq;
-        if (d == 0 || d > 64 || (rx_bits_ >> (d - 1) & 1)) { ++stats_.dup; return true; }
-        rx_bits_ |= 1ull << (d - 1);
+        if (d == 0 || d > kAckBits || rx_bits_[d - 1]) { ++stats_.dup; return true; }
+        rx_bits_.set(d - 1);
     }
     last_rx_ms_ = now_ms;
     ++stats_.rx_packets;
     stats_.rx_bytes += size;
     Reader r(data + kHead, size - kHead - kTagSize);
     const u32 ack = r.U32();
-    const u64 bits = r.U64();
+    const AckBits bits = TakeBits(r);
     const u64 peer_ms = r.U64();
     const u32 echo = r.U32(), echo_delay = r.U32();
     // After a standstill of ours it may have waited here for long: no measure of the line, neither for us nor for the peer.
@@ -299,14 +307,14 @@ void Link::Settle(Sent& s, bool delivered, u64 now_ms) {
     if (hooks_.outcome) for (u32 k : s.cookies) hooks_.outcome(k, delivered);
 }
 
-void Link::OnAck(u32 ack, u64 bits, u64 now_ms) {
+void Link::OnAck(u32 ack, const AckBits& bits, u64 now_ms) {
     if (ack >= tx_seq_) return;
     acked_high_ = std::max(acked_high_, ack);
     for (Sent& s : sent_) {
         if (s.seq > ack) break;
         if (!s.open && !s.lost) continue;
         const u32 d = ack - s.seq;
-        if (d == 0 || (d <= 64 && (bits >> (d - 1) & 1))) Settle(s, true, now_ms);
+        if (d == 0 || (d <= kAckBits && bits[d - 1])) Settle(s, true, now_ms);
     }
 }
 
@@ -315,14 +323,14 @@ void Link::DetectLoss(u64 now_ms) {
     for (Sent& s : sent_) {
         if (!s.open) continue;
         const double age = static_cast<double>(now_ms - s.at_ms);
-        if (age > late || (acked_high_ >= s.seq + 3 && age > early) || acked_high_ > s.seq + 64) {
+        if (age > late || (acked_high_ >= s.seq + 3 && age > early) || acked_high_ > s.seq + kAckBits) {
             // A bare ack or keepalive carries nothing to repeat and the peer acks it only with its next packet.
             if (s.frags.empty() && s.cookies.empty() && acked_high_ < s.seq + 3) { if (age > 2000) s.open = false; continue; }
             Settle(s, false, now_ms);
         }
     }
     // One taken for lost is kept while an ack can still name it.
-    const auto over = [&](const Sent& s) { return !s.open && (!s.lost || acked_high_ > s.seq + 64 || now_ms > s.at_ms + 2000); };
+    const auto over = [&](const Sent& s) { return !s.open && (!s.lost || acked_high_ > s.seq + kAckBits || now_ms > s.at_ms + 2000); };
     while (!sent_.empty() && over(sent_.front())) sent_.pop_front();
 }
 

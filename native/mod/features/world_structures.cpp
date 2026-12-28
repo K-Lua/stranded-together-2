@@ -45,7 +45,6 @@ bind::Fn<void(u8* o)> MarkMaterials{"structures", "ConstructionObject_MarkMateri
 bind::Fn<void(u8* o, float delta, u8 reason)> AddDamage{"structures", "ConstructionObject_AddDamage"};
 bind::Fn<void(u8* o, u8 reason, u8 b, u8 c)> RemoveInternal{"structures", "ConstructionObject_RemoveInternal"};
 bind::Fn<u8*(u8* mgr, u32 hash, u32 area)> FindRoad{"structures", "Road_FindSection"};
-bind::Fn<void(u8* mgr, u32 hash)> CompleteRoad{"structures", "Road_SetCompleted"};
 bind::Fn<void(void* unused, u32 id, float delta)> AddRailCondition{"structures", "Monorail_AddCondition"};
 bind::Fn<void(u32 from, u32 to, u8 wait, u8 hotspring)> RequestTravel{"structures", "FastTravel_Request"};
 
@@ -58,10 +57,10 @@ struct StateWire {
     float durability = 0;
     float pos[3]{};
 };
-struct RoadWire { u8 done = 0; u8 rail = 0; float condition = 0; };
+struct RoadWire { u8 done = 0; float condition = 0; };
 #pragma pack(pop)
 enum Field : unsigned { kRecordField, kStateField, kRopeField, kFields };
-enum Ask : u8 { kBuilt = 1, kPaid, kRepaired, kRemoved, kHeard, kRoadDone, kLaid };
+enum Ask : u8 { kBuilt = 1, kPaid, kRepaired, kRemoved, kHeard, kRoadDone, kLaid, kMended };
 struct AskHead { u64 world = 0; u32 run = 0, seq = 0; };   // the world it was done in; which game says it, and its how manieth word: 0 needs no answer
 
 struct Thing {                       // one row of the table, as known here
@@ -105,9 +104,8 @@ constexpr u8 kByCrater = 17;
 // 1 dismantled, 2 decayed, 3 and 13 disasters, 6 and 19 destroyed, 17 a crater opened under it. Others are the game tidying up.
 bool Meant(u8 reason, u8 net) { return reason == 1 || reason == 2 || reason == 3 || reason == 6 || reason == 13 || reason == kByCrater || reason == 19 || (reason == 0x12 && net == 1); }
 
-// Host: no crater of the table that reaches there is open yet.
-bool TooEarly(u8 reason, u16 area, const double* pos) {
-    if (reason != kByCrater) return false;
+// Host: a crater of the table reaches there, and none that does is open yet.
+bool HeldClosed(u16 area, const double* pos) {
     std::vector<CraterWire> craters;
     CraterWire c;
     for (const session::Update& u : session::All(kCrater)) if (!u.data.empty() && Load(u.data[0], c)) craters.push_back(c);
@@ -252,7 +250,7 @@ public:
         if (session::Host()) {     // the table is this game's: a new session gets it again
             seen_.clear();
             for (auto& [id, t] : table_) Write(id, t);
-            for (auto& [k, r] : roads_) { session::Create(MakeKey(kRoad, k)); session::Put(MakeKey(kRoad, k), 0, r); }
+            for (auto& [k, r] : roads_) WriteRoad(k, r);
             return;
         }
         table_.clear();
@@ -328,6 +326,14 @@ public:
             return Ok("\"table\":[" + s + "]");
         }
         if (c == "roads") return Ok(RoadState());
+        if (c == "road") return RoadCommand(a, id);
+        if (c == "pavers") {                      // pavers [n]: the nearest ones of this area, for finished sections and others
+            std::vector<u8*> v = Objects(m, 0, ~0u);
+            std::erase_if(v, [](const u8* o) { return CatOf(o) != kPaver && CatOf(o) != kMonorail; });
+            std::sort(v.begin(), v.end(), [](u8* x, u8* y) { return Way(x) < Way(y); });
+            if (v.size() > (id ? id : 20)) v.resize(id ? id : 20);
+            return Ok("\"pavers\":" + JsonList(v, [&](u8* o) { return '{' + Show(o) + '}'; }));
+        }
         if (c == "build") {                       // build <kind|number> [metres ahead]: what the game does for a finished build
             int cat = -1;
             for (unsigned i = 0; a.size() > 1 && i < kCategories; ++i) if (a[1] == kNames[i] || a[1] == std::to_string(i)) cat = static_cast<int>(i);
@@ -375,7 +381,7 @@ public:
             else if (c == "remove") Virt<void>(o, 0x20, u8{1}, u8{1}, u8{1});
             return Ok(Show(o));
         }
-        return Fail("state | hash | near [n] | table | roads | show <id> | build <kind> [metres] | pay <id> <6 amounts> | repair <id> [amount] | damage <id> [amount] | remove <id> | copy <id> [metres] | stations [area] | travel <id>");
+        return Fail("state | hash | near [n] | table | roads | road <id> [wear <n> | mend <n> | destroy | done] | pavers [n] | show <id> | build <kind> [metres] | pay <id> <6 amounts> | repair <id> [amount] | damage <id> [amount] | remove <id> | copy <id> [metres] | stations [area] | travel <id>");
     }
 
 private:
@@ -420,6 +426,7 @@ private:
         seen_.clear();
         road_seen_.clear();
         road_wrong_.clear();
+        road_told_.clear();
         settled_since_ = 0;
         settled_ = false;
         cursor_ = 0;
@@ -565,6 +572,7 @@ private:
             const Open& o = open_.front();
             if (o.what == kPaid) seen_[o.id].paid_ms = now;
             else if (o.what == kRepaired) seen_[o.id].repaired_ms = now;
+            else if (o.what == kRoadDone || o.what == kMended) road_told_[o.id] = now;
             else if (const auto row = table_.find(o.id); row != table_.end()) (o.what == kLaid ? row->second.lay_ms : row->second.next_ms) = now + 10000;
         }
     }
@@ -580,7 +588,7 @@ private:
         const auto row = table_.find(n.id);
         if (row != table_.end() && (row->second.st.gone || row->second.comes_back)) return;
         if (!Made(n.id) || n.net == 0 || n.category == kShell) return;
-        if (!Meant(n.reason, n.net) || (host && TooEarly(n.reason, n.area, n.pos))) {
+        if (!Meant(n.reason, n.net) || (host && n.reason == kByCrater && HeldClosed(n.area, n.pos))) {
             if (row != table_.end()) row->second.next_ms = now + 30000;     // lost only here: made again later
             ++counters[Fmt("tidied_reason_%u", n.reason)];
             return;
@@ -652,11 +660,21 @@ private:
             ++counters["built_by_guests"];
             return;
         }
-        if (what == kRoadDone) {
-            const u64 k = RoadKey(r.U32(), id);
+        if (what == kRoadDone || what == kMended) {
+            const u64 k = r.U64();
+            const float by = what == kMended ? r.F32() : 0;
             const std::vector<Section> all = Sections();
-            if (!r.done() || std::none_of(all.begin(), all.end(), [k](const Section& s) { return RoadKey(s.area, s.hash) == k; })) { ++counters["bad_request"]; return; }
-            if (const auto w = roads_.find(k); w == roads_.end() || !w->second.done) { PutRoad(k, RoadWire{1, 0, 0}); ++counters["roads_by_guests"]; }
+            const auto s = std::find_if(all.begin(), all.end(), [k](const Section& x) { return x.key == k; });
+            if (!r.done() || !std::isfinite(by) || by < 0 || s == all.end()) { ++counters["bad_request"]; return; }
+            const auto row = roads_.find(k);
+            const bool done = s->now.done || (row != roads_.end() && row->second.done);
+            if (what == kRoadDone ? done : !done) return;          // done twice; or it is gone here, and he hears so
+            // In the area where the host is not it is only done in the table until his game has it, too.
+            const float condition = what == kRoadDone ? kFullTrack : Mended(s->now.done ? s->now.condition : row->second.condition, by);
+            if (s->now.done) SetWear(*s, condition);
+            road_seen_[k] = {s->now.done, condition};
+            PutRoad(k, {true, condition});
+            ++counters[what == kRoadDone ? "roads_by_guests" : "mended_by_guests"];
             return;
         }
         if (what == kLaid) {
@@ -678,7 +696,7 @@ private:
         if (!known || !r.ok()) { ++counters["bad_request"]; return; }
         if (what == kRemoved) {
             const u8 reason = r.U8();
-            if (r.done() && Made(id) && o && TooEarly(reason, At<u16>(o, 0x32), PosOf(o))) { GiveBack(o, id); return; }
+            if (r.done() && Made(id) && o && reason == kByCrater && HeldClosed(At<u16>(o, 0x32), PosOf(o))) { GiveBack(o, id); return; }
             if (r.done() && Made(id) && (row == table_.end() || !row->second.st.gone)) Gone(id, category, reason, o ? PosOf(o) : nullptr);
         } else if (what == kPaid) {
             i32 v[6];
@@ -829,83 +847,124 @@ private:
         return Ok(Json().Int("from", IdOf(*from)).Int("to", IdOf(to)).Int("area", At<u16>(to, 0x32)).Fields());
     }
 
-    // ---- roads and rails: they follow their auto-paver or rebuilder; this is for the case that one did not
-    struct Section { u32 area, hash; bool building, done; };
+    // ---- roads and rails. They follow their auto-paver or rebuilder in each game; the table has what differs from the save: finished, worn, gone.
+    // Worn down to 0 it is as good as gone, also in the other area, where the game takes it away only when somebody comes there.
+    struct Section { u64 key; u32 id; Track now; bool building; };      // id: the road's hash, or the number of the monorail's rebuilder
+    static constexpr u64 kRailBit = 1ull << 50;
+    static u64 RoadKey(u32 area, u32 hash) { return static_cast<u64>(area & 0xFFFF) << 32 | hash; }
     static std::vector<Section> Sections() {
         std::vector<Section> v;
-        u8* m = Roads ? *Roads : nullptr;
-        if (!m) return v;
-        Srw l(m + 0x28, false);
-        const i32 n = At<i32>(m, 0xC0);
-        const u8* p = At<u8*>(m, 0xC8);
-        for (i32 i = 0; p && i < n && i < 4096; ++i, p += 0x1C) v.push_back({At<u32>(p, 4), At<u32>(p, 8), At<u8>(p, 0x14) != 0, At<u8>(p, 0x15) != 0});
+        if (u8* m = Roads ? *Roads : nullptr) {
+            Srw l(m + 0x28, false);
+            const u8* p = At<u8*>(m, 0xC8);
+            for (i32 i = 0; p && i < At<i32>(m, 0xC0) && i < 4096; ++i, p += 0x1C)
+                v.push_back({RoadKey(At<u32>(p, 4), At<u32>(p, 8)), At<u32>(p, 8), {At<u8>(p, 0x15) && At<float>(p, 0xC) > 0, At<float>(p, 0xC)}, At<u8>(p, 0x14) != 0});
+        }
+        if (u8* m = Rails ? *Rails : nullptr) {
+            u8* line = At<u8*>(m, 0x20);
+            for (i32 i = 0; line && i < At<i32>(m, 0x18) && i < 256; ++i, line += 0x3B8) {
+                u8* e = At<u8*>(line, 0x328);
+                for (i32 k = 0; e && k < At<i32>(line, 0x320) && k < 256; ++k, e += 0x40)
+                    if (const u32 id = At<u32>(e, 0x38); id != ~0u) v.push_back({kRailBit | id, id, {true, At<float>(e, 8)}, false});      // ~0: no rebuilder, does not wear
+            }
+        }
         return v;
     }
-    template <class F> static void EachRail(F f) {
-        u8* m = Rails ? *Rails : nullptr;
-        if (!m) return;
-        u8* line = At<u8*>(m, 0x20);
-        for (i32 i = 0; line && i < At<i32>(m, 0x18) && i < 256; ++i, line += 0x3B8) {
-            u8* e = At<u8*>(line, 0x328);
-            for (i32 k = 0; e && k < At<i32>(line, 0x320) && k < 256; ++k, e += 0x40) f(At<u32>(e, 0x38), At<float>(e, 8));
-        }
+    // Finished and taken away only in the area this player is in, as the game's own functions do it. In the other one the lists are not looked after.
+    static bool InThisArea(const Section& s) {
+        u8* m = *Roads;
+        Srw l(m + 0x28, false);
+        const u8* e = FindRoad(m, s.id, 0);
+        return e && At<u32>(e, 4) == static_cast<u32>(s.key >> 32);
     }
-    static u64 RoadKey(u32 area, u32 hash) { return static_cast<u64>(area & 0xFFFF) << 32 | hash; }
-    static constexpr u64 kRailBit = 1ull << 50;
+    // What Road_SetCompleted, Road_ForceDestroy and the game's repair write. The road's next update does the rest.
+    template <class F> static void Change(const Section& s, F f) {
+        u8* m = *Roads;
+        Srw l(m + 0x28, true);
+        if (u8* e = FindRoad(m, s.id, static_cast<u32>(s.key >> 32))) f(m, e);
+    }
+    static void SetWear(const Section& s, float condition) {
+        if (s.key & kRailBit) { AddRailCondition(nullptr, s.id, (condition - s.now.condition) / 100); return; }
+        Change(s, [&](u8* m, u8* e) { if (At<u8>(e, 0x15)) At<float>(e, 0xC) = condition, At<u8>(m, 0xE2) = 1; });
+    }
+    static void Finish(const Section& s) {
+        Change(s, [](u8* m, u8* e) {
+            if (At<u8>(e, 0x15) || At<u8>(e, 0x14)) return;
+            At<u32>(e, 0x18) |= 0x40;
+            At<u8>(e, 0x14) = 1;
+            At<float>(e, 0x10) = 1;
+            At<u8>(e, 0x16) = At<u8>(m, 0xE0) = At<u8>(m, 0xE2) = 1;
+        });
+    }
+    static void TakeBack(const Section& s) {
+        Change(s, [](u8* m, u8* e) {
+            if (!At<u8>(e, 0x15)) return;
+            At<float>(e, 0xC) = 0;
+            At<u8>(e, 0x14) = 0;
+            At<u8>(e, 0x16) = At<u8>(m, 0xE0) = At<u8>(m, 0xE1) = 1;
+        });
+    }
     void TakeRoad(const session::Update& u) {
         if (u.removed) { roads_.erase(u.id()); return; }
         RoadWire w;
-        if (!u.data.empty() && Load(u.data[0], w) && std::isfinite(w.condition)) roads_[u.id()] = w;
+        if (!u.data.empty() && Load(u.data[0], w) && std::isfinite(w.condition)) roads_[u.id()] = {w.done != 0, w.condition};
     }
-    void PutRoad(u64 k, const RoadWire& w) { roads_[k] = w; session::Create(MakeKey(kRoad, k)); session::Put(MakeKey(kRoad, k), 0, w); ++counters["roads_sent"]; }
+    void WriteRoad(u64 k, const Track& t) { session::Create(MakeKey(kRoad, k)); session::Put(MakeKey(kRoad, k), 0, RoadWire{t.done, t.condition}); }
+    void PutRoad(u64 k, const Track& t) { WriteRoad(k, roads_[k] = t); ++counters["roads_sent"]; }
+    // True now and then while something is wrong: the game needs a moment for what it was told, and may be about to do it by itself.
+    bool Insist(u64 k, u64 now, u64 first_ms) {
+        const auto [it, fresh] = road_wrong_.try_emplace(k, now + first_ms);
+        if (now < it->second) return false;
+        it->second = now + 10000;
+        return true;
+    }
     void CensusRoads(u64 now) {
-        const std::vector<Section> all = Sections();
-        if (session::Host()) {
-            for (const Section& s : all) {
-                const u64 k = RoadKey(s.area, s.hash);
-                const auto [it, fresh] = road_seen_.try_emplace(k, RoadWire{s.done, 0, 0});
-                if (!fresh && (it->second.done != 0) != s.done) { it->second.done = s.done; PutRoad(k, it->second); }
+        const bool host = session::Host();
+        for (const Section& s : Sections()) {
+            const auto [seen, fresh] = road_seen_.try_emplace(s.key, s.now);      // first: what the save had
+            const auto row = roads_.find(s.key);
+            Track& last = seen->second;
+            if (host) {
+                // Gone for all only when it is gone where the host is, and stays so: never because a list is just being filled.
+                if (last.done && !s.now.done && (!InThisArea(s) || !Insist(s.key, now, 3000))) continue;
+                if (TrackMoved(s.now, last)) PutRoad(s.key, last = s.now);
+                else if (row != roads_.end() && row->second.done && !s.now.done) { if (!s.building && InThisArea(s) && Insist(s.key, now, 10000)) { Finish(s); ++counters["roads_completed"]; } continue; }
+                road_wrong_.erase(s.key);
+                continue;
             }
-            FinishRoads(all, now);
-            EachRail([&](u32 id, float condition) {
-                const auto [it, fresh] = road_seen_.try_emplace(kRailBit | id, RoadWire{0, 1, condition});
-                if (!fresh && std::fabs(it->second.condition - condition) >= 2) { it->second.condition = condition; PutRoad(kRailBit | id, it->second); }
-            });
-            return;
-        }
-        // A road finished here while the host is in the other area is not finished in his game: he has to be told.
-        for (const Section& s : all) {
-            const u64 k = RoadKey(s.area, s.hash);
-            const auto [it, fresh] = road_seen_.try_emplace(k, RoadWire{s.done, 0, 0});
-            if (fresh || (it->second.done != 0) == s.done) continue;
-            it->second.done = s.done;
-            const auto w = roads_.find(k);
-            if (!s.done || (w != roads_.end() && w->second.done)) continue;
-            Say(kRoadDone, s.hash, [&](Writer& o) { o.U32(s.area); });
-            ++counters["roads_told"];
-        }
-        if (roads_.empty()) return;
-        FinishRoads(all, now);
-        std::vector<std::pair<u32, float>> fix;
-        EachRail([&](u32 id, float condition) {
-            const auto w = roads_.find(kRailBit | id);
-            if (w != roads_.end() && std::fabs(w->second.condition - condition) > 1) fix.push_back({id, (w->second.condition - condition) / 100});
-        });
-        for (const auto& [id, d] : fix) { AddRailCondition(nullptr, id, d); ++counters["rails_applied"]; }
-    }
-    // What is done in the table and not here.
-    void FinishRoads(const std::vector<Section>& all, u64 now) {
-        for (const Section& s : all) {
-            const u64 k = RoadKey(s.area, s.hash);
-            const auto w = roads_.find(k);
-            if (w == roads_.end() || !w->second.done || s.done || s.building) { road_wrong_.erase(k); continue; }
-            u64& since = road_wrong_[k];
-            if (!since) since = now;
-            if (now - since < 10000) continue;
-            since = now;
-            bool here = false;                             // the game's function only knows the area we are in
-            { Srw l(*Roads + 0x28, false); if (const u8* e = FindRoad(*Roads, s.hash, 0)) here = At<u32>(e, 4) == s.area; }
-            if (here) { CompleteRoad(*Roads, s.hash); ++counters["roads_completed"]; }
+            const auto told = road_told_.find(s.id);
+            const bool waiting = Waits(s.id) || (told != road_told_.end() && now - told->second < 5000);
+            const Track want = row != roads_.end() ? row->second : last;
+            switch (GuestTrack(s.now, last, want, waiting)) {
+            case TrackDo::tell_done:
+                last = s.now;
+                Say(kRoadDone, s.id, [&](Writer& w) { w.U64(s.key); });
+                ++counters["roads_told"];
+                break;
+            case TrackDo::tell_mended: {
+                const float by = s.now.condition - last.condition;
+                last = s.now;
+                Say(kMended, s.id, [&](Writer& w) { w.U64(s.key); w.F32(by); });
+                ++counters["mended_told"];
+                break;
+            }
+            case TrackDo::finish:
+                if (!s.building && InThisArea(s) && Insist(s.key, now, 10000)) { Finish(s); ++counters["roads_completed"]; }
+                continue;
+            case TrackDo::take_back:
+                if (InThisArea(s) && Insist(s.key, now, 0)) { TakeBack(s); ++counters["roads_taken_back"]; }
+                continue;
+            case TrackDo::wear:
+                SetWear(s, want.condition);
+                last = want;
+                ++counters["wear_applied"];
+                break;
+            case TrackDo::nothing:
+                // While he mends slowly the small steps add up. Without a row it stays what the world was loaded with.
+                if (row != roads_.end() && (s.now.done != last.done || s.now.condition < last.condition)) last = s.now;
+                break;
+            }
+            road_wrong_.erase(s.key);
         }
     }
 
@@ -942,6 +1001,11 @@ private:
         }
         return j.Fields();
     }
+    static u32 PavedBy(u8* o) {          // the section of road an auto-paver is for
+        u8* c = CatOf(o) == kPaver ? At<u8*>(o, 0x428) : nullptr;
+        u8* r = c ? At<u8*>(c, 0x58) : nullptr;
+        return r ? At<u32>(r, 0x60) : 0;
+    }
     std::string Show(u8* o) {
         const StateWire s = ReadState(o);
         std::string mats;
@@ -949,7 +1013,7 @@ private:
         const auto t = table_.find(IdOf(o));
         return Json().Int("id", IdOf(o)).Str("kind", Name(s.category)).Int("net", NetOf(o)).Int("level", s.level).Num("durability", s.durability, 1).Raw("materials", '[' + mats + ']')
             .Int("state", At<u8>(o, 0x34)).Bool("building", At<u8>(o, 0x3B7)).Bool("usable", At<u8>(o, 0x3BC)).Bool("removing", At<u8>(o, 0x3CC)).Int("area", At<u16>(o, 0x32))
-            .Num("m", Dist(PosOf(o), g_world.pos), 1).Num("x", PosOf(o)[0], 1).Num("y", PosOf(o)[1], 1).Num("z", PosOf(o)[2], 1).Bool("in_table", t != table_.end()).Fields();
+            .Num("m", Dist(PosOf(o), g_world.pos), 1).Num("x", PosOf(o)[0], 1).Num("y", PosOf(o)[1], 1).Num("z", PosOf(o)[2], 1).Bool("in_table", t != table_.end()).Raw("section", std::to_string(PavedBy(o))).Fields();
     }
     std::string Near(u8* m, std::size_t n) {
         std::vector<u8*> v = Objects(m, 0, ~0u);
@@ -958,14 +1022,41 @@ private:
         return JsonList(v, [&](u8* o) { return '{' + Show(o) + '}'; });
     }
     std::string RoadState() {
-        int done = 0, building = 0, rails = 0;
+        int sections = 0, done = 0, building = 0, rails = 0;
         u64 h = 0;
-        const std::vector<Section> all = Sections();
-        for (const Section& s : all) { done += s.done; building += s.building; const u64 k = RoadKey(s.area, s.hash) << 1 | (s.done ? 1u : 0u); h = Hash(&k, 8, h); }
-        std::string c;
-        EachRail([&](u32 id, float v) { ++rails; c += (c.empty() ? "" : ",") + Fmt("[%u,%.0f]", id, v); });
-        return Json().Int("sections", static_cast<long long>(all.size())).Int("done", done).Int("building", building).Raw("hash", Hex(h)).Int("rails", rails).Raw("rail_condition", '[' + c + ']')
+        std::string worn, c;
+        for (const Section& s : Sections()) {
+            if (s.key & kRailBit) { ++rails; c += (c.empty() ? "" : ",") + Fmt("[%u,%.0f]", s.id, s.now.condition); continue; }
+            ++sections;
+            done += s.now.done;
+            building += s.building;
+            const u64 k = s.key << 1 | (s.now.done ? 1u : 0u);
+            h = Hash(&k, 8, h);
+            if (s.now.done) worn += (worn.empty() ? "" : ",") + Fmt("[%u,%u,%.1f]", static_cast<u32>(s.key >> 32), s.id, s.now.condition);
+        }
+        return Json().Int("sections", sections).Int("done", done).Int("building", building).Raw("hash", Hex(h)).Raw("condition", '[' + worn + ']').Int("rails", rails).Raw("rail_condition", '[' + c + ']')
             .Int("rows", static_cast<long long>(roads_.size())).Fields();
+    }
+    std::string ShowRoad(const Section& s) const {
+        const auto row = roads_.find(s.key);
+        Json j;
+        j.Int("id", s.id).Int("area", s.key & kRailBit ? 0 : static_cast<u32>(s.key >> 32)).Bool("rail", (s.key & kRailBit) != 0).Bool("done", s.now.done).Bool("building", s.building).Num("condition", s.now.condition, 1).Bool("row", row != roads_.end());
+        if (row != roads_.end()) j.Bool("row_done", row->second.done).Num("row_condition", row->second.condition, 1);
+        return j.Fields();
+    }
+    // road <id> [wear <n> | mend <n> | destroy | done]: a section of a road by its hash, or a rail by its rebuilder's number, as the game changes it
+    std::string RoadCommand(const std::vector<std::string>& a, u32 id) {
+        const std::vector<Section> all = Sections();
+        const auto s = std::find_if(all.begin(), all.end(), [id](const Section& x) { return x.id == id; });
+        if (s == all.end()) return Fail("no such section or rail");
+        const std::string what = a.size() > 2 ? a[2] : "";
+        const float by = a.size() > 3 ? std::strtof(a[3].c_str(), nullptr) : 0;
+        if (what == "wear" || what == "mend") SetWear(*s, Mended(s->now.condition, what == "mend" ? by : -by));
+        else if (what == "destroy") TakeBack(*s);
+        else if (what == "done") Finish(*s);
+        else if (!what.empty()) return Fail("road <id> [wear <n> | mend <n> | destroy | done]");
+        const std::vector<Section> after = Sections();
+        return Ok(ShowRoad(after[static_cast<std::size_t>(s - all.begin())]));
     }
 
     bool ready_ = false, settled_ = false;
@@ -976,8 +1067,9 @@ private:
     std::unordered_map<u32, Thing> table_;
     std::vector<u32> order_;                       // the rows' numbers, to walk them in slices
     std::unordered_map<u32, Seen> seen_;
-    std::map<u64, RoadWire> roads_, road_seen_;
-    std::map<u64, u64> road_wrong_;
+    std::map<u64, Track> roads_, road_seen_;       // the table; and as each was when last looked at
+    std::map<u64, u64> road_wrong_;                // when to set it right again
+    std::unordered_map<u32, u64> road_told_;       // guest: when the host confirmed a word about it
     std::vector<std::pair<PlayerId, Bytes>> inbox_;
     std::deque<Open> open_;                        // guest: said, and not confirmed
     u32 said_ = 0;

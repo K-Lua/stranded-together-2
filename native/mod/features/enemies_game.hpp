@@ -31,6 +31,8 @@ inline bind::Fn<void(void* entity)> Propagate{"enemies", "EntityPropagateTransfo
 inline bind::Fn<void(void* entity, const void* wt, u8 on_ground, u8)> Place{"enemies", "EntityPlace"};
 inline bind::Fn<void(u8* body, const void* wt, const float* velocity, const float* spin)> SetBody{"vehicles", "PhysicsBody_SetTransform"};
 inline bind::Fn<void(u8* vehicle, const void* wt, u32 flags, i16 area)> TeleportVehicle{"vehicles", "Vehicle_RequestTeleport"};
+inline bind::Var<u8> OnFoot{"enemies", "DSNpcGroundMover_vtable"};
+inline bind::Fn<void(void* mover)> QueueCollision{"enemies", "NpcMover_QueueCollision"};
 inline bind::Fn<void*(void* result)> ResultInit{"enemies", "NpcDamageResult_ctor"};
 inline bind::Fn<void(void* queue, const void* result)> QueueResult{"enemies", "NpcQueueDamageResult"};
 inline bind::Fn<void(void* comp, const void* result)> OnDefeated{"enemies", "NpcOnDefeated"};
@@ -40,12 +42,12 @@ inline bind::Fn<void(u64 cid, const u64* camp_cid)> ReviveCore{"enemies", "Npc_R
 inline bind::Fn<void(u64 cid, const void* from, const void* to, u8 mode, u8, u8, const u64* camp_cid, u8)> ResetCore{"enemies", "Npc_ResetCore"};
 inline bind::Fn<void(const Guid* territory)> StartArea{"enemies", "CatcherManager_ActivateByGuid"};
 
-// How far a kind can be shared. full: one game thinks, the others hold a driven copy. own: every game thinks for itself, damage and
-// death are shared. Which of the two a sneaking kind gets is decided by what the entity has, not by this list.
-inline constexpr u8 kTypes[] = {1, 5, 6, 30, 33, 34, 35, 36, 37, 38, 43, 44, 49, 51, 53};
+// The kinds that are shared. Whether one game leads an enemy and the others hold a driven copy, or every game thinks for itself and only
+// damage and death are shared, is decided by what the entity has, not by this list.
+inline constexpr u8 kTypes[] = {1, 5, 6, 29, 30, 33, 34, 35, 36, 37, 38, 43, 44, 49, 51, 53};
 inline const char* TypeName(u8 t) {
     switch (t) {
-        case 1: return "bandit"; case 5: return "catcher"; case 6: return "gazer"; case 30: return "higgs"; case 33: return "mech_soldier";
+        case 1: return "bandit"; case 5: return "catcher"; case 6: return "gazer"; case 29: return "animal"; case 30: return "higgs"; case 33: return "mech_soldier";
         case 34: return "deng"; case 35: return "dron"; case 36: return "mech_dog"; case 37: return "mech_bike"; case 38: return "mech_octopus";
         case 43: return "hunter"; case 44: return "capsule_catcher"; case 49: return "neil"; case 51: return "ewmine"; case 53: return "red_samurai";
         default: return "?";
@@ -53,6 +55,10 @@ inline const char* TypeName(u8 t) {
 }
 // Bosses there is only ever one of: the kind itself is the name. What they were spawned from may differ from game to game.
 inline bool Unique(u8 t) { return t == 30 || t == 38 || t == 53; }
+
+// Bosses, and animals, think with the same kind of brain as the sneaking ones: it can be switched off as well.
+inline bool Boss(u8 t) { return t == 5 || Unique(t); }
+inline bool Led(u8 t) { return Boss(t) || t == 29; }
 
 inline u64 Flags(const u8* e) { return At<u64>(e, 0x98); }
 inline bool Awake(const u8* e) { return (Flags(e) & (1ull << 28 | 1ull << 29 | 1ull << 31 | 1ull << 9)) == 1ull << 28; }
@@ -71,6 +77,11 @@ inline void Switch(u8* e, bool on) {
     struct { void* vtable; u64 rest; } msg{on ? MindOn.at : MindOff.at, 0};
     SendTo(e, &msg, 0);
 }
+
+// What moves one that goes on foot. It has a place of its own and goes on from there when the brain is off, and writes that over ours: while
+// it is on, a copy is in two places by turns. nullptr: something else moves it. Off, it does nothing, and only its collision body is ours to move.
+inline u8* Walker(const u8* e) { u8* m = At<u8*>(e, 0xC0); return m && At<void*>(m, 0) == OnFoot.at ? m : nullptr; }
+inline u8& Walks(u8* mover) { return At<u8>(mover, 0x68); }
 
 struct Table { u8** at = nullptr; int n = 0; };
 inline Table LiveOf(u8 type) {   // the game's list of live entities of one content type, by slot, with holes

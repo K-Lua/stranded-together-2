@@ -25,7 +25,7 @@ KINDS = ["6eb6c15d", "62a3e56f"]            # cargo whose model is always loaded
 BUILDINGS = ["postbox", "generator", "watchtower"]
 RESTLESS = {"body", "presence", "enemies", "enemy views"}   # types with something on its way at any moment
 
-STILL = {1, 10, 11, 20, 21, 22, 23, 32, 40, 43}     # cargo, orders, facts, buildings, roads: equal when nobody does anything
+STILL = {1, 10, 11, 20, 21, 22, 23, 25, 32, 40, 43}     # cargo, orders, facts, corpus, buildings, roads: equal when nobody does anything
 
 G = []                                      # the games that should run now
 T0 = time.time()
@@ -131,7 +131,7 @@ class Watch(threading.Thread):
             self.low = min(self.low, free)
             if free < 6:
                 fail("only %.1f GB of memory left: the run is stopped" % free)
-                subprocess.run([os.path.join(ROOT, "build", "tools", "st2-testenv.exe"), "stop"])
+                subprocess.run([os.path.join(ROOT, "build", "tools", "st2-testenv.exe"), "stop", os.path.basename(run_dir())])
                 os._exit(3)
             for g in list(G):
                 try:
@@ -868,7 +868,7 @@ def main():
     for t, w in fails:
         print("  %5d %s" % (t, w[:600]))
     if not o.attach:
-        subprocess.run([os.path.join(ROOT, "build", "tools", "st2-testenv.exe"), "stop"])
+        subprocess.run([os.path.join(ROOT, "build", "tools", "st2-testenv.exe"), "stop", os.path.basename(run_dir())])
     sys.exit(1 if fails else 0)
 
 

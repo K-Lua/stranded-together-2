@@ -1,7 +1,7 @@
 # The title menu, a guest's and a host's (DS2.exe build 23923251)
 
 How the title itself works, what stands behind it and how a save is started from it: save-flow.md, section 6. This page is about the menu's page and its entries.
-Code: `native/mod/title.cpp`, the texts in `native/mod/title_rules.hpp`.
+Code: `native/mod/title.cpp`; what is said when in `native/mod/title_rules.hpp`, the words for each language in `native/mod/title_text.hpp`.
 
 ## 1. The two objects
 
@@ -48,16 +48,31 @@ The GUID of the resource (+0x10 of it) tells which one it is:
 | 7 | Connect to PlayStation | 1325e3839c77 |
 | 9 | **Quit Game** | 2bae57ef715c |
 
+### The list and the step the menu is in
+
+The list object (menu+0xF8) has vt+0xC0 `SetIndex(list, i, 0, 0, 1)` and vt+0xC8 `GetIndex(list)`. The game puts the cursor on the first entry that shows when the menu comes up; an entry that shows
+up above it later does not move it.
+The state of the page is found by key 0x25: 0x140843BF0(ui + 0x19C0, &key) gives the place in the map there (entries of 0x18 bytes, the object first), `ui = **(void***)0x14623EBF8`. Its
+byte +0x38 is the step: 4 the main list, 5 the difficulty of a new game, 6 on the way out (it stays 6 when the note about the autosave is closed with "back", though the list is there again), 7 the birthday, asked for after the difficulty, or the way back from a page (as 10 options, 11 updates), 8 the load page, 9 the recap. +0x30 is what was chosen: 8 New Game,
+4 a difficulty.
+
+### The language
+
+The texts' is the i32 at 0x1441C1960 + 0x98, the voices' at +0x9C: ELanguage, 1 English, 2 French, 3 Spanish, 4 German, 5 Italian, 6 Dutch, 7 Portuguese, 8 Chinese (traditional), 9 Korean, 10 Russian,
+11 Polish, 16 Japanese, 17 Spanish and 18 Portuguese of Latin America, 19 Turkish, 20 Arabic, 21 Chinese (simplified), 23 Hungarian, 24 Czech, 25 Greek, 26 Chinese (uncensored), 27 English (UK). 12 to 15 and
+22 (Danish, Finnish, Norwegian, Swedish, Thai) are in the enum, but have no name in the options. It is kept as `WrittenLanguage` in the game's registry key.
+
 ### Presses
 
-Handlers of the page's script: `OnContinueGame` 0x1414DDD60, `OnNewGame` 0x1414DE120, `OnSelectLoadSlot` 0x1414DE300, `OnExitGame` 0x1414DE860. While the last save is not loaded yet,
+Handlers of the page's script: `OnContinueGame` 0x1414DDD60, `OnNewGame` 0x1414DE120, `OnSelectLoadSlot` 0x1414DE300, `OnOpenConfig` 0x1414DE4D0, `OnStartSynopsis` (the recap) 0x1414DE610,
+`OnOpenUpdateInfo` 0x1414DE7A0, `OnExitGame` 0x1414DE860. While the last save is not loaded yet,
 the first two only call 0x141878110(this): the sound for "not possible now".
 
 ## 2. A guest's menu
 
 - The entry of New Game says what is going on; its text is ours, everything else about it the game's. Continue and Load Game go away with the bool, the rest except Options and
   Quit by hiding the tag. If those three are not in the list (another version of the game), nothing is hidden.
-- The three handlers do nothing but the game's own "not possible". Only when the line offers to join again does a press do something.
+- The handlers do nothing but the game's own "not possible". Only when the line offers to join again does a press do something.
 - All of it is one group of bindings (`menu`). If one is not found, the menu stays the game's and a guest joins from it as well.
 - Whoever is a guest is one until his game ends. So nothing has to be put back.
 
@@ -86,7 +101,7 @@ All three were done in runs with a guest waiting. `testenv/scenarios/menu.json` 
 
 ## 5. The host's menu when a session is ahead
 
-When a file of the mod's is ahead of the game's newest save (save-flow.md, section 8), the texts and presses of the first four entries move by one:
+When a file of the mod's is ahead of the game's newest save (save-flow.md, section 8), the texts and presses of these entries move:
 
 | Place | Says | Starts |
 |---|---|---|
@@ -94,7 +109,12 @@ When a file of the mod's is ahead of the game's newest save (save-flow.md, secti
 | New Game | Continue | 0x1414DDD60 |
 | Load Game | New Game | 0x1414DE120 |
 | Recap | Load Game | 0x1414DE300 |
+| Options | Options | as ever |
+| Update Overview | Recap | 0x1414DE610 |
 
-The recap (0x1414DE610) is not there meanwhile. The moved texts are the game's own, in the player's language: they are read from the data before ours are written. Nothing about the tags changes, so
-the page, its order and its sounds stay the game's. Without any save of the game's only the first entry is ours, and the bool 0x7339FA72 is set so that it shows.
+What the game tells about its updates (0x1414DE7A0) is not there meanwhile. The moved texts are the game's own, in the player's language: they are read from the data before ours are written. Nothing about the tags changes, so
+the page, its order and its sounds stay the game's. Without any save of the game's only the first entry is ours, and the bool 0x7339FA72 is set so that it shows; the cursor, which
+stands on New Game by then, is put on it once.
 Until the mod has looked at its files (well under a second after the menu is there, at most 10 s) Continue answers "not possible now": it might lead hours back.
+Update Overview says "Quit the game to accept the invitation" for half a minute when he accepted one in Steam: a host's game cannot follow it.
+While he answers the questions of a new game (step 5, or 6 and 7 with a difficulty chosen) his guests' line says so.

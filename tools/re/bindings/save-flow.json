@@ -528,6 +528,14 @@
   "note": "Recap"
  },
  {
+  "name": "Title_OnOpenUpdateInfo",
+  "kind": "func",
+  "va": "0x1414de7a0",
+  "proto": "void(DSUITitleMenuFunction*)",
+  "confidence": "LIKELY",
+  "note": "Update Overview (script name OnOpenUpdateInfo); the title goes to step 0xB"
+ },
+ {
   "name": "Title_OnPressAcceptDifficulty",
   "kind": "func",
   "va": "0x1414de920",
@@ -888,6 +896,14 @@
   "note": "script handler OnSkip; only works while +0x128 (skippable) is set"
  },
  {
+  "name": "GameOver_LoadSave",
+  "kind": "func",
+  "va": "0x1413c4f40",
+  "proto": "void(i32 retryPoint)",
+  "confidence": "LIKELY",
+  "note": "end of a mission's game over: looks for a save FILE of this mission and stage (0x1413C1F40, 0x1413C1C60), else type 0x7F slot -1; never the memory slot. Calls 0x140678FB0 -> RequestLoad reason 2"
+ },
+ {
   "name": "ReloadLastFade",
   "kind": "func",
   "va": "0x14067b1d0",
@@ -926,5 +942,21 @@
   "proto": "i32",
   "confidence": "PROVEN",
   "note": "cleared when the pipelines are still compiling"
+ },
+ {
+  "name": "g_Application",
+  "kind": "global",
+  "va": "0x1441c1960",
+  "proto": "Application",
+  "confidence": "PROVEN",
+  "note": "the object itself; +0x98 i32 language of the texts, +0x9C of the voices (ELanguage, names at 0x142d94d00)"
+ },
+ {
+  "name": "UI_StateIndex",
+  "kind": "func",
+  "va": "0x140843bf0",
+  "proto": "i32(map*, const u8* key)",
+  "confidence": "PROVEN",
+  "note": "map at ui+0x19C0: entries of 0x18 bytes, the object first; -1 = none. Key 0x25 = the title menu: +0x38 step (4 the main list, 6 on the way to what was chosen), +0x30 what was chosen (2 or 8 new game)"
  }
 ]

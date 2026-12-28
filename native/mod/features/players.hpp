@@ -26,8 +26,11 @@ float Top(PlayerId id);
 unsigned PieceOf(const Guid& own);
 u8* Worn(PlayerId id, unsigned piece);
 // For the body the local player sees as himself: what his Sam wears of this kind would stick out of a character with these `covers`
-// (bodies::kHat, kFace), and that character's hood as his is now.
-bool Covered(const Guid& resource, u8 covers);
+// (bodies::kHat, kFace), and that character's hood as his is now. chosen: of these uses the host's are to be seen as well.
+bool Covered(const Guid& resource, u8 covers, u8 chosen = 0);
 void LikeSam(u8* body);
+// The same for the second Sam, the one in the game's menus, and nothing of him to be seen while `hide`. False: it cannot be done.
+void LikeMenuSam(u8* body, u8* sam);
+bool HideSam(u8* sam, u8 covers, bool hide, u8 chosen = 0);
 
 } // namespace st2::players

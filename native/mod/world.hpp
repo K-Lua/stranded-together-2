@@ -17,3 +17,4 @@ bool SaveEntryOpen();                   // a save or load is being worked on
 extern const char* const kBitNames[128];
 
 } // namespace st2::game
+namespace st2 { inline u64 g_scene_over = 0; }      // when a scene that others saw too was over here: it leaves everybody at the same spot. Game thread

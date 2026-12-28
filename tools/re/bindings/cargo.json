@@ -531,5 +531,9 @@
   {"name": "SetBaggageArea", "kind": "func", "va": "0x14122fe80", "proto": "void(DSBaggage*, i16 area)", "confidence": "proven", "note": "adds or drops the entity as the area is the current one or not"},
   {"name": "MakePendingBaggages", "kind": "func", "va": "0x1411c8180", "proto": "void(mgr, float dt)", "confidence": "proven", "note": "makes the pieces of the pending list +0x12168; called by UpdatePre only, under the main lock. Does not look whether the model is there, nor whether the carrier (item +0x60) still exists"},
   {"name": "FindBaggageListItem", "kind": "func", "va": "0x140b6f010", "proto": "DSGameBaggageListItem*(unused, u32 name)", "confidence": "proven", "note": "0: no such kind"},
-  {"name": "PushPendingBaggage", "kind": "func", "va": "0x140ad7110", "proto": "void(Array*, CreateParams*)", "confidence": "proven", "note": "appends a copy to mgr+0x12168"}
+  {"name": "PushPendingBaggage", "kind": "func", "va": "0x140ad7110", "proto": "void(Array*, CreateParams*)", "confidence": "proven", "note": "appends a copy to mgr+0x12168"},
+  {"name": "PhysicsMover_SetVelocity", "kind": "func", "va": "0x1401901d0", "proto": "void(PhysicsMover*, const vec4*)", "confidence": "proven", "note": "slot 25 (+0xC8). A loose piece's entity has a PhysicsMover (vtable 0x14311ee60) at +0xC0. Metres per second; wakes the body, takes the physics lock"},
+  {"name": "PhysicsMover_GetVelocity", "kind": "func", "va": "0x1401902e0", "proto": "vec4*(PhysicsMover*, vec4* out)", "confidence": "proven", "note": "slot 26 (+0xD0)"},
+  {"name": "PhysicsMover_SetSpin", "kind": "func", "va": "0x1401903f0", "proto": "void(PhysicsMover*, const vec4*)", "confidence": "proven", "note": "slot 27 (+0xD8), called through the table: it differs from SetVelocity only in its call. Radians per second about the world's axes"},
+  {"name": "PhysicsMover_GetSpin", "kind": "func", "va": "0x140190500", "proto": "vec4*(PhysicsMover*, vec4* out)", "confidence": "proven", "note": "slot 28 (+0xE0)"}
 ]

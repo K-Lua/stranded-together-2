@@ -148,6 +148,8 @@ driving, a fight at a camp, deaths, the host's save and load, a guest who leaves
 the tables of all games are compared (hashes, nothing open, every type confirmed by every player, everybody drawn). All the time it reads frame time, memory,
 errors and the state of every feature. It stops when less than 6 GB of memory are free.
 
+It has games of its own, so it needs the turn: `build/turn.sh take <label>` first where agents share the PC, and `ST2_TURN=<label>` for the command in any case.
+
 `--only cargo,orders` does some steps, `--attach` uses the run that is going on, `longtest.py 3` takes three real games.
 `--slow 2,80,1` puts a slow line between the host and everybody else: 2 Mbit/s each way, 80 ms there and back, 1 % of the packets lost (`tools/slowline.py`; what went through
 and what was thrown away is in `build/slowline.txt`, every ten seconds).
@@ -158,6 +160,89 @@ both guests at one terminal. Each scene is photographed in all games at once; lo
 
 `st2_phantoms.exe` (`tests/phantoms.cpp`) joins the host over UDP like any guest: with a token, a player number, the whole table and its checksums. It shows the double of a real player and
 sends what a guest's game would send: cargo, orders, payments, a driven vehicle. What it cannot show is how a third real game carries out the table.
+
+## The queue
+
+`tools/testq.py` runs live tests one after another in game sessions that stay running (`testenv/scenarios/queue1` to `queue3`), so that a test costs
+its own minutes and not the start of the games. Use it for every test in the real game. Unit tests need no queue. Do not start the game yourself.
+
+```powershell
+python tools\testq.py submit smoke --label anna              # a name in tests/live, or a file; waits for the result
+python tools\testq.py status                                 # what waits, what runs
+```
+
+| Command | What |
+|---|---|
+| `submit <file or name> --label <who>` | queues a test. `--build shared` (or a build folder of one's own): whose `winhttp.dll`; `--urgent`: the batch starts at once; `--max-wait <min>`; `--no-wait`: only queue it |
+| `expect <label> [minutes]` | announces that a test is coming: the next batch waits for it |
+| `hands <minutes> --label <who> [--spot <name>]` | a running session to explore by hand (`tools/ask.py`), at a spot |
+| `done <label>` | that label has finished |
+| `status`, `result <id>` | what waits and runs; what one test gave |
+| `cancel <id>`, `stop` | takes a test out of the queue; ends the queue's session |
+
+`submit` exits 0 when the test passed, 1 when it failed and 2 when it could not be run. Run it as a background command and go on with other work. When it
+is done, read the result and look at the pictures: a pass says only what the script checked.
+
+A batch starts 45 s after the last submission, or as soon as everybody announced with `expect` has submitted, and at the latest after 10 minutes. It starts
+at once with `--urgent`, or when a session that fits is still up. So say `expect` as soon as you know that you will test: tests that share a session share its start.
+
+The queue takes its turn like any other user of `build/turn.sh` and gives it back when its session is stopped. Who uses `build/turn.sh` by hand waits for it as
+for anybody else, and must not send commands to the queue's games (`tools/turn.py`): use `hands` for that.
+
+### A test
+
+A file `tests/live/<name>.py`; helpers that several tests need are in `tests/live/common.py`.
+
+```python
+"""One line: what it proves."""
+NEEDS = dict(games=2, phantoms=0, spot="start", touches=True, minutes=3)     # all optional, these are the defaults
+
+def test(t):
+    t.expect(t.settled(30), "all games equal")
+```
+
+| `NEEDS` | What |
+|---|---|
+| `games` | the least number of real games. A test for 1 may run in a session of 2, so it uses only `t.games[0]` |
+| `phantoms` | players without a game (`tests/phantoms.cpp`), who join the host over UDP |
+| `spot` | where the world is when the test begins (below) |
+| `touches` | `False`: the test leaves the world as it was, and the next one can go on in it |
+| `minutes` | how long it takes |
+
+| `t` | What |
+|---|---|
+| `t.games` | the games' names, the host first |
+| `t.ask(g, line)` | a command of the control pipe; the answer as a dict |
+| `t.play` | `tools/play.py`: walk, press, teleport, get on a vehicle |
+| `t.together(f)` | `f(game)` in all games at once |
+| `t.until(f, seconds)` | what `f` gives as soon as that is true, else None |
+| `t.expect(ok, what)` | records a failure and goes on; returns `ok` |
+| `t.need(ok, what)` | records a failure and ends the test |
+| `t.settled(seconds)` | all tables equal in all games and nothing open |
+| `t.say(text)`, `t.shot(name, games)` | a line in the result; pictures |
+| `t.phantoms` | like `Phantoms` in `tools/longtest.py` (`ask`, `all`, `stand`, `wrong`); None if none were asked |
+
+Keep a test short and on its own: it puts the players where it needs them, and does not count on what an earlier test made.
+
+One game plus phantoms when what is to be seen happens at the host: the shared tables, who holds what, players who leave or lose the line. It starts sooner and
+needs the memory of one game. Two games when a real guest's game has to carry something out: what is drawn and seen there, its pad, its terminal, its
+load of the host's world. Phantoms do not show that.
+
+### Spots
+
+`tests/live/spots/<name>.py` has a docstring that says what stands where, and `def make(t)`. It is played once, from `start` (the finished save, at the terminal of
+The Metagenomicist) or from the spot its `FROM` names. Then the world is stored, and it is loaded for every test that asks for it.
+
+| Spot | What is there |
+|---|---|
+| `start` | the finished save as it was loaded |
+| `yard` | everybody side by side on the open ground in front of the terminal |
+| `truck` | a truck a few metres north of the host, nobody in it; the guests to the west |
+| `terminal` | the host in front of the desk, the terminal not opened; the guests in the yard |
+| `camp` | about 90 m from the middle of the bandit camp, where the bandits notice nobody |
+
+A **reset** is loading a stored world again: after a test that touched it, the host loads the spot of the next one and everybody stands in that world. It brings back
+the host's world, not the players without a game, and not necessarily every guest's place.
 
 ## Memory
 

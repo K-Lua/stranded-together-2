@@ -28,6 +28,10 @@ bind::Fn<void(char** to, const char* text, i32 length)> SetString{"map", "String
 bind::Var<u8*> Markers{"map_pins", "MarkerManagerPtr"};
 bind::Fn<u8*(u8* manager, u8 type, u64 id)> FindMarker{"map_pins", "MarkerManager_Find"};
 bind::Fn<bool(u8 bit)> UiMode{"map_pins", "UiMode_Has"};
+bind::Fn<float(u8* widget, i32 slot)> IconSize{"map_scan", "MarkerIcon_Size"};
+bind::Fn<void(u8* hud, u8* tick)> HandFocus{"map_scan", "MarkerHud_Focus"};
+bind::Fn<void(u8* compass, float dt)> Compass{"map_compass", "Compass_Tick"};
+bind::Fn<char**(u8* marker, char** out)> MarkerName{"map_compass", "Marker_Name"};
 struct alignas(16) Piece { float from[4], to[4], look[4]; };
 struct Pieces { i32 count, capacity; const Piece* data; };
 bind::Fn<u8*()> MapData{"map_lines", "MapData_Get"};
@@ -36,13 +40,16 @@ bind::Fn<void(u8* lines, i32 slot, const Pieces* pieces)> DrawLine{"map_lines", 
 decltype(CollectIcons)::Ptr o_icons;
 decltype(BuildTitle)::Ptr o_title;
 decltype(FindMarker)::Ptr o_find;
+decltype(IconSize)::Ptr o_size;
+decltype(HandFocus)::Ptr o_focus;
+decltype(Compass)::Ptr o_compass;
+decltype(MarkerName)::Ptr o_name;
 decltype(UpdateLines)::Ptr o_lines;
 decltype(DrawLine)::Ptr o_line;
 
-constexpr u16 kPorterIcon = 0xF9, kMarkerIcon = 0x110;
+constexpr u16 kPorterIcon = 0xF9;
 constexpr u16 kSelfIcon = 1;                    // taken as this one, an icon keeps its size when the map is zoomed out
 constexpr u8 kAlways = 9;                       // from 9 on neither the map's filter nor its zoom hides an icon
-constexpr u8 kOwnMarker = 3;
 constexpr u64 kMarkersHidden = 0x100020;        // of the second word of the game's state bits: it hides the player's own ones then
 constexpr i32 kLineSlots = 96;
 constexpr u32 kFar = 0x200, kFake = 0x300;      // test players; below them: player numbers
@@ -64,14 +71,14 @@ std::shared_ptr<const Picture> Now() {
 }
 
 struct Part { const char* name; std::atomic<bool> ready{false}, on{false}; };
-Part g_players{"players"}, g_pins{"pins"}, g_hud{"pins_hud"}, g_lines{"lines"};
+Part g_players{"players"}, g_pins{"pins"}, g_hud{"pins_hud"}, g_compass{"compass"}, g_lines{"lines"};
 template <class F> void Run(std::initializer_list<Part*> parts, const char* what, F&& f) {
     if (!Guarded(what, f)) for (Part* p : parts) p->ready = p->on = false;
 }
 
 struct Stats {                                  // for "map state"
-    std::atomic<u32> blips{0}, pins{0}, hud{0}, refused{0}, titles{0}, pictures{0}, lines{0};
-    std::atomic<u32> icon_thread{0}, title_thread{0}, find_thread{0}, line_thread{0};
+    std::atomic<u32> blips{0}, pins{0}, hud{0}, refused{0}, titles{0}, pictures{0}, lines{0}, after{0}, middle{0}, compass{0};
+    std::atomic<u32> icon_thread{0}, title_thread{0}, find_thread{0}, line_thread{0}, compass_thread{0};
     std::atomic<u32> mode{0}, shown{0}, flags{0}, bits{0}, items{0}, line_area{0}, slot{0}, points{0};
 } g_stats;
 
@@ -98,6 +105,8 @@ void AddPins(u8* widget, const std::vector<Titled>& pins, u8 flag, u8 priority, 
         ++(AddIcon(widget, kMarkerIcon, at, nullptr, 0, pin.id(), 0, priority, 0) ? count : g_stats.refused);
     }
 }
+// After a scan the player's own markers stay in the HUD until a timer has run out. The game asks the marker behind an icon whether that timer is its own.
+bool AfterScan(const u8* data) { return data && At<u32>(data, 0x108) == 1 && At<float>(data, 0x114) > 0; }
 // All icons are collected anew every time, for the HUD and for the map.
 void OnIcons(u8* widget) {
     o_icons(widget);
@@ -107,7 +116,13 @@ void OnIcons(u8* widget) {
     if (!(bits >> 7 & 1)) {
         if (g_hud.on) Run({&g_hud}, "map pins in the HUD", [&] {
             const Shown* s = In(*p, p->now);
-            if (s && !Hidden(*p) && !UiMode(0x2C)) AddPins(widget, s->hud, kInHud, chosen, g_stats.hud);
+            if (!s || Hidden(*p) || UiMode(0x2C)) return;
+            // Without a marker no icon is let in then, but with this bit every distance is; only a scan sets it otherwise.
+            const u32 always = bits & 0x10 || !o_size || !AfterScan(At<u8*>(widget, 0)) ? 0 : 0x10;
+            At<u32>(widget, 0x10) |= always;
+            AddPins(widget, s->hud, kInHud, chosen, g_stats.hud);
+            At<u32>(widget, 0x10) &= ~always;
+            if (always) ++g_stats.after;
         });
         return;
     }
@@ -135,6 +150,92 @@ void OnIcons(u8* widget) {
     });
     g_stats.items = At<u32>(widget, 0xA0);
 }
+// The icons of one widget, by their places in it.
+u8* Icon(u8* widget, std::size_t slot) { return At<u8*>(widget, 0xB8 + slot * 8); }
+bool Ours(const u8* icon) { return icon && At<u16>(icon, 4) == kMarkerIcon && IsPin(At<u64>(icon, 8)); }
+float OnSize(u8* widget, i32 slot) {
+    static u8 marker[kMarkerSize];                          // one of the player's own, as far as its size goes
+    marker[0x28] = kOwnMarker;
+    u8* icon = At<u32>(widget, 0x10) >> 7 & 1 ? nullptr : Icon(widget, static_cast<std::size_t>(slot));
+    if (!Ours(icon) || At<u8*>(icon, 0x10)) return o_size(widget, slot);
+    At<u8*>(icon, 0x10) = marker;
+    const float size = o_size(widget, slot);
+    At<u8*>(icon, 0x10) = nullptr;
+    return size;
+}
+// What is in the middle of the screen, for the scanner: "Remove Marker" and the routes are for the player's own only.
+void OnFocus(u8* hud, u8* tick) {
+    if (At<u16>(hud, 0x3AD28) == kMarkerIcon && !At<u8*>(hud, 0x3AD20)) Run({&g_hud}, "map pin in the middle", [&] {
+        const u8* own = OwnInMiddle(hud + 0x1B0);
+        u8* marker = own ? o_find(*Markers, kOwnMarker, At<u64>(own, 0)) : nullptr;
+        At<u16>(hud, 0x3AD28) = marker ? kMarkerIcon : u16{0};
+        At<u8*>(hud, 0x3AD20) = marker;
+        if (marker) std::memcpy(hud + 0x3AD30, own + 0x50, 16);
+        ++g_stats.middle;
+    });
+    o_focus(hud, tick);
+}
+// The compass and "Jump to Marker" take icons that have a marker, and look it up once more in the manager's list. While the compass works ours have one,
+// and stand in the list on places of the player's own that are free: never in his table, which is what a save holds and what an arrival clears.
+struct Lent {
+    std::vector<std::pair<u8**, u8*>> places;
+    u8* widget = nullptr;
+    void Back() {
+        for (const auto& [place, was] : places) *place = was;
+        const std::size_t n = widget ? At<u16>(widget, 0x8B8) : 0;
+        for (std::size_t i = 0; i < n; ++i) if (u8* icon = Icon(widget, i); Ours(icon)) At<u8*>(icon, 0x10) = nullptr;
+    }
+};
+void OnCompass(u8* compass, float dt) {
+    Lent lent;
+    if (g_compass.on && At<u8>(compass, 0x2360) && At<u8*>(compass, 0x2450)) Run({&g_compass}, "map pins on the compass", [&] {
+        // By id, and for good: the compass keeps what it was shown.
+        struct alignas(16) Marker { u8 at[kMarkerSize]; };
+        static std::map<u64, std::unique_ptr<Marker>> markers;
+        u8* m = *Markers;
+        const i32 first = At<i32>(m, 0x75A8), count = At<i32>(m, 0x7530);
+        if (first < 0 || count <= 0 || count > 100) return;
+        u8** list = &At<u8*>(m, 0x20 + static_cast<std::size_t>(first) * 8);
+        i32 place = count;                                  // from the end: the game takes the first free one of a group
+        lent.widget = At<u8*>(compass, 0x2450);
+        for (std::size_t i = 0, n = At<u16>(lent.widget, 0x8B8); i < n; ++i) {
+            u8* icon = Icon(lent.widget, i);
+            if (!Ours(icon)) continue;
+            do --place; while (place >= 0 && At<u8>(list[place], 0x30) & 1);
+            if (place < 0) break;
+            auto& marker = markers[At<u64>(icon, 8)];
+            if (!marker) marker = std::make_unique<Marker>();
+            StandIn(marker->at, list[place], At<u64>(icon, 8), &At<float>(icon, 0x30));
+            lent.places.emplace_back(&list[place], list[place]);
+            list[place] = marker->at;
+            At<u8*>(icon, 0x10) = marker->at;
+            ++g_stats.compass;
+        }
+        g_stats.compass_thread = GetCurrentThreadId();
+    });
+    o_compass(compass, dt);
+    if (lent.widget) Run({&g_compass}, "map pins off the compass", [&] { lent.Back(); });
+}
+char* PinTitle(const Picture& p, u64 id) {
+    if (p.pins) for (const auto& [area, s] : *p.pins)
+        for (const auto* list : {&s.map, &s.hud}) for (const Titled& t : *list) if (t.pin.id() == id) return t.title;
+    return nullptr;
+}
+// The compass asks the marker for its name.
+char** OnName(u8* marker, char** out) {
+    const u64 id = At<u64>(marker, 0x20);
+    bool named = false;
+    if (IsPin(id)) Run({&g_compass}, "map name of a pin", [&] {
+        const auto p = Now();
+        char* text = PinTitle(*p, id);
+        if (!text) return;
+        *out = nullptr;                         // it holds no string yet
+        SetString(out, text, static_cast<i32>(std::strlen(text)));
+        named = true;
+        ++g_stats.titles;
+    });
+    return named ? out : o_name(marker, out);
+}
 void OnTitle(u8* info, char** title, char** second, void** a, void** b, u8 c) {
     const u16 icon = At<u16>(info, 4);
     const u64 id = At<u64>(info, 8);
@@ -142,10 +243,8 @@ void OnTitle(u8* info, char** title, char** second, void** a, void** b, u8 c) {
     if (!(icon == kPorterIcon && IsPlayer(id)) && !(icon == kMarkerIcon && IsPin(id))) return;
     Run({&g_players, &g_pins, &g_hud}, "map title", [&] {
         const auto p = Now();
-        char* text = nullptr;
+        char* text = PinTitle(*p, id);
         for (const Blip& x : p->blips) if (PlayerIcon(x.who) == id) text = x.title;
-        if (p->pins) for (const auto& [area, s] : *p->pins)
-            for (const auto* list : {&s.map, &s.hud}) for (const Titled& t : *list) if (t.pin.id() == id) text = t.title;
         if (!text) return;
         CopyString(title, &text);
         ++g_stats.titles;
@@ -239,10 +338,16 @@ public:
         if ((pins || hud) && Found("map_pins") && HookLookup()) {
             g_pins.ready = g_pins.on = pins;
             g_hud.ready = g_hud.on = hud;
+            // On the compass only with the rest of the scanner: there it must not take a friend's marker for one's own.
+            if (hud && Found("map_scan") && hook::Install(HandFocus, &OnFocus, &o_focus)) {
+                hook::Install(IconSize, &OnSize, &o_size);
+                g_compass.ready = g_compass.on = g_set.on("map.compass", true) && Found("map_compass") && hook::Install(MarkerName, &OnName, &o_name) &&
+                                                  hook::Install(Compass, &OnCompass, &o_compass);
+            }
         }
         // First what counts the game's slots: without it ours would overwrite them.
         if (lines && Found("map_pins") && Found("map_lines") && hook::Install(DrawLine, &OnLine, &o_line) && hook::Install(UpdateLines, &OnLines, &o_lines)) g_lines.ready = g_lines.on = true;
-        counters["parts"] = g_players.on + g_pins.on + g_hud.on + g_lines.on;
+        counters["parts"] = g_players.on + g_pins.on + g_hud.on + g_compass.on + g_lines.on;
     }
     void SessionStart() override {
         session::Create(Key(session::Self()));
@@ -297,13 +402,13 @@ public:
                 return Ok();
             }
         }
-        for (Part* p : {&g_players, &g_pins, &g_hud, &g_lines}) {
+        for (Part* p : {&g_players, &g_pins, &g_hud, &g_compass, &g_lines}) {
             if (c != p->name || a.size() != 2 || (a[1] != "on" && a[1] != "off")) continue;
             if (!p->ready) return Fail("not there: off in st2.ini, not found in this game version, or stopped after a fault");
             p->on = a[1] == "on";
             return Ok();
         }
-        return Fail("state | players|pins|pins_hud|lines on|off | far <metres, 0 = none> | fake <A..E> <points, 0 = none> [metres away] [players] | fake off");
+        return Fail("state | players|pins|pins_hud|compass|lines on|off | far <metres, 0 = none> | fake <A..E> <points, 0 = none> [metres away] [players] | fake off");
     }
 
 private:
@@ -413,7 +518,7 @@ private:
     std::string State() const {
         const auto p = Now();
         Json j;
-        for (const Part* x : {&g_players, &g_pins, &g_hud, &g_lines}) j.Bool(x->name, x->on);
+        for (const Part* x : {&g_players, &g_pins, &g_hud, &g_compass, &g_lines}) j.Bool(x->name, x->on);
         j.Int("area", g_world.area).Raw("blips", JsonList(p->blips, [](const Blip& b) { return Json().Int("who", b.who).Int("area", b.area).Raw("pos", Fmt("[%.1f,%.1f,%.1f]", b.pos[0], b.pos[1], b.pos[2])).Object(); }));
         j.Raw("own", Show(own_)).Raw("mine", Show(mine_)).Raw("others", JsonList(session::All(kPins), [](const session::Update& u) {
             Table t;
@@ -423,9 +528,9 @@ private:
         std::string chosen;
         if (p->pins) for (const auto& [area, s] : *p->pins) chosen += (chosen.empty() ? "" : ",") + Json().Int("area", area).Int("pins", static_cast<i64>(s.map.size())).Int("hud", static_cast<i64>(s.hud.size())).Int("lines", static_cast<i64>(s.lines.size())).Object();
         const Stats& s = g_stats;
-        j.Raw("chosen", "[" + chosen + "]").Raw("added", Json().Int("players", s.blips).Int("pins", s.pins).Int("hud", s.hud).Int("lines", s.lines).Int("refused", s.refused).Int("titles", s.titles).Int("pictures", s.pictures).Object());
+        j.Raw("chosen", "[" + chosen + "]").Raw("added", Json().Int("players", s.blips).Int("pins", s.pins).Int("hud", s.hud).Int("lines", s.lines).Int("refused", s.refused).Int("titles", s.titles).Int("pictures", s.pictures).Int("after_scan", s.after).Int("middle", s.middle).Int("compass", s.compass).Object());
         j.Raw("last", Json().Int("mode", s.mode).Int("shown", s.shown).Str("flags", Fmt("%x", s.flags.load())).Str("bits", Fmt("%x", s.bits.load())).Int("items", s.items).Int("line_area", s.line_area).Int("slot", s.slot).Int("points", s.points).Object());
-        j.Raw("threads", Json().Int("game", GetCurrentThreadId()).Int("icons", s.icon_thread).Int("title", s.title_thread).Int("picture", s.find_thread).Int("lines", s.line_thread).Object());
+        j.Raw("threads", Json().Int("game", GetCurrentThreadId()).Int("icons", s.icon_thread).Int("title", s.title_thread).Int("picture", s.find_thread).Int("lines", s.line_thread).Int("compass", s.compass_thread).Object());
         return Ok(j.Fields());
     }
 

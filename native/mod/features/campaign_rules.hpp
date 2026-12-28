@@ -3,6 +3,8 @@
 #pragma once
 // Decisions of the campaign feature that need no game: tests/campaign_tests.cpp runs them.
 #include <algorithm>
+#include <array>
+#include <bit>
 
 #include "../../core/bytes.hpp"
 
@@ -91,6 +93,80 @@ private:
     bool fetched_ = false;
 };
 
+// A fact that stands for a step of an order. The step begins only when its section is switched while the order runs; a fact that is there already keeps it
+// from ever beginning. So the fact is written only where that can harm nothing, or when the game had 15 s and two tries and did not do it. Only time in
+// which it could have done it counts: a scene, a menu or a terminal can take minutes, and the step still has to begin after it.
+enum class StepAct { change, wait, write };
+struct StepSight {
+    bool runs_here = false, runs_there = false;      // the order, in this game and for the others
+    bool delayed = false;                            // the game would only put the switch off
+    bool open = true;                                // the step around it is on: else a begin does nothing
+};
+class StepWait {
+public:
+    StepAct Look(u64 now, const StepSight& s) {
+        const u64 passed = last_ ? std::min<u64>(now - last_, 500) : 0;      // he may have been away since the last look
+        last_ = now;
+        if (!s.runs_here) return s.runs_there ? StepAct::wait : StepAct::write;
+        if (s.delayed) return StepAct::wait;
+        waited_ += passed;
+        if (waited_ > 15000 && (tries_ >= 2 || !s.open)) return StepAct::write;
+        if (!s.open || (tries_ && now - tried_ < 3000)) return StepAct::wait;
+        return StepAct::change;
+    }
+    void Tried(u64 now) { tried_ = now; ++tries_; }
+
+private:
+    u64 last_ = 0, waited_ = 0, tried_ = 0;
+    unsigned tries_ = 0;
+};
+
+// The scripts of an order run in every game, so each comes to the same step by itself, the slower player later: out of a scene, a menu or a terminal that
+// put it off, or because he walks there later. The others may have finished the step by then. Its begin is no news any more, and it does not begin here either.
+class StepOnce {
+public:
+    // Where the table stands when a world begins; here: the step is on in this game too.
+    void Base(bool on, u32 begins, bool here) { *this = {}; on_ = on; begins_ = knew_ = begins; behind_ = on && !here; had_ = on && here; }
+    // What the table says now, and how often the step has begun for all. runs: the order runs here.
+    void Table(bool on, u32 begins, bool runs) {
+        if (begins != begins_) {
+            had_ = ahead_;
+            behind_ = !ahead_;
+            ahead_ = false;
+            next_run_ = !runs;
+            begins_ = begins;
+        }
+        on_ = on;
+    }
+    // The order starts here. What the others began before that belongs to this run; the rest to one that is over.
+    void OrderStarts() { if (!next_run_) behind_ = ahead_ = had_ = false; next_run_ = false; refused_ = 0; }
+    // This game's own script begins it. False: it is over already. That counts once: when the script comes to it again, a while later, the step is
+    // meant to begin a second time.
+    bool Script(u64 now) {
+        if (!on_ && (behind_ || (refused_ && now - refused_ < 10000))) {
+            behind_ = false;
+            refused_ = now;
+            return false;
+        }
+        behind_ = false;
+        refused_ = 0;
+        if (on_) had_ = true;
+        else ahead_ = true, knew_ = begins_;
+        return true;
+    }
+    void Followed(bool on) { if (on) had_ = true; else ahead_ = false; }      // it was switched here because the table says so
+    // It is on for all, and this game was through it already: that it is over here is news, not the other way round.
+    bool Through() const { return on_ && had_; }
+    u32 knew() const { return knew_; }      // how many begins this game knew of when its script began it
+
+private:
+    bool on_ = false, behind_ = false, ahead_ = false, had_ = false, next_run_ = false;     // behind: the last begin was the others', this game's script has not come to it
+    u32 begins_ = 0, knew_ = 0;
+    u64 refused_ = 0;
+};
+// Host: a player's game asks for a step to be on. It did not know of the last begin, and that one is over: it is the same one, late.
+inline bool LateBegin(bool on_now, u32 begins, u32 knew) { return !on_now && knew < begins; }
+
 // The others' scene is on, and a network here waits in the dark for its place. Is that the same event, so that he is taken to where they are?
 // His own next scene can wait while they still watch one that began long ago somewhere else.
 inline bool SameEvent(bool same_network, u64 announced, u64 waits_since) { return same_network || announced + 5000 >= waits_since; }
@@ -104,11 +180,39 @@ struct Expected {
     bool same = false;        // that very one
     bool dark = false;        // only its black screen, until its place is loaded
 };
-inline bool NotExpected(u64 t, const Expected& e) {
+// quiet: how long nothing has kept him that can lead into it: no other scene, no world that went dark for a moment.
+inline bool NotExpected(u64 t, u64 quiet, const Expected& e) {
     if (e.map) return true;
-    if (e.cut) return !e.same && t > (e.dark ? 15000u : 8000u);      // another one, of any length. Should this one still follow, he watches it then
-    return t > 8000 || (e.away && t > 1000) || e.remote;
+    if (e.cut) return !e.same && (e.dark ? quiet > 15000 : t > 8000);      // another one, of any length. Should this one still follow, he watches it then
+    return quiet > 8000 || (e.away && quiet > 1000) || e.remote;
 }
+
+// The world of a player in a scene goes dark for some seconds where the scene takes him to its place. He is in it all the same, and is asked before
+// the others skip. since_picture: how long ago he saw the last of it.
+inline bool DarkForAMoment(bool in_it, bool same_map, u64 since_picture) { return in_it && same_map && since_picture < 15000; }
+
+// Nobody waits for him any more. Is the scene lost for him, so that his game goes on from its end? Who is only slower than the others, still in the scene
+// before or just out of it, comes to it later and sees it from its start. Who has seen it follows his own game.
+inline bool Missed(bool in_scene, u64 since_picture, bool seen) { return !in_scene && since_picture > 8000 && !seen; }
+
+// What a player says about a scene holds only while his game goes on: with every word comes a beat, a new one every 2 s. The line has a thread of its own
+// and stays up when the game stands still. Time in which this game itself stood still and read nothing does not count against him.
+struct Pulse {
+    void Step(u64 ms, u64 word) { quiet_ = word == word_ ? quiet_ + std::min<u64>(ms, 500) : 0; word_ = word; }
+    bool alive() const { return quiet_ < 10000; }
+
+private:
+    u64 word_ = 0, quiet_ = 0;
+};
+
+// One bit for each of the at most 800 entries of the corpus.
+using CorpusBits = std::array<u8, 100>;
+inline int CorpusCount(const CorpusBits& b) { int n = 0; for (const u8 x : b) n += std::popcount(x); return n; }
+inline bool CorpusNews(const CorpusBits& here, const CorpusBits& table) { for (std::size_t i = 0; i < here.size(); ++i) if (here[i] & ~table[i]) return true; return false; }
+
+// What a guest says he earned at once, or where his scene is: no game of the mod's says more, and a changed one is not believed. Points can be taken away too.
+inline bool SaneEarned(i32 add) { return add >= -1000000 && add <= 1000000; }
+inline bool SanePlace(const double (&p)[3]) { return std::all_of(p, p + 3, [](double v) { return v > -1e5 && v < 1e5; }); }
 
 // A facility goes to level `to`. From which level on the game shall raise it: the ones up to `top` were reached here and gave their reward.
 inline i32 RewardedUpTo(i32 level, i32 top, i32 to) { return std::max(level, std::min(top, to)); }

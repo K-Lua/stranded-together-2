@@ -23,8 +23,11 @@ velocity it drives at, vt+0xC8 sets one, vt+0xD0 tells it.
 
 End: `0x141FEE810(throwable)` where it is (so it is put to the place first), `0x141FF1040` without a bang.
 
-Not shared: those that lie and wait for a signal. The game keeps a list of them for each weapon (+0xB18, from ammo set+0x3B or ammo+0x162) and ends the oldest, so a friend's copy would end the
-player's own: weapons 62, 63, 65, 86, 93 to 95. Also not: what carries cargo, calls a BT (219 to 226) or belongs to the story.
+Those that lie and wait for a signal (weapons 62, 63, 65, 86, 93 to 95): the game keeps a list of them for each weapon (+0xB18, from ammo set+0x3B or ammo+0x162) and ends the oldest, so a friend's copy
+would end the player's own. It gets there by `0x141F9A950(weapon, throwable)` only, which the mod does not let through for a copy. The copy then lies until its owner's game tells the bang, however long
+that takes, or until he is gone. Without that function found they are not shared.
+
+Not shared: what carries cargo, calls a BT (219 to 226) or belongs to the story.
 
 Shared as well: thrown rods (232 to 246, a bandit's electric spear is 241) and the rockets of the bandits' vehicle (264, weapon 165; the thrower is the vehicle).
 

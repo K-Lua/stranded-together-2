@@ -1,0 +1,26 @@
+{
+ "text": "One host that stays open for tools/testq.py; players without a game (st2_phantoms) can join it",
+ "user_settings": true,
+ "timeout": 3600,
+ "stagger": 3,
+ "leave_cpus": 4,
+ "games": [
+  {
+   "name": "host",
+   "save": "complete-100",
+   "set": {
+    "game": {
+     "start": "continue"
+    },
+    "session": {
+     "role": "host"
+    }
+   }
+  }
+ ],
+ "steps": [
+  {
+   "sleep": 3400
+  }
+ ]
+}

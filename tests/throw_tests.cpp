@@ -23,7 +23,7 @@ int main() {
     const auto bad = [&](auto change) { Launch c = l; change(c); return !Sane(c); };
     const float nan = std::numeric_limits<float>::quiet_NaN();
     CHECK(!bad([](Launch&) {}));
-    CHECK(bad([](Launch& c) { c.projectile = 220; }) && bad([](Launch& c) { c.projectile = 216; }) && bad([](Launch& c) { c.projectile = 0; }));
+    CHECK(bad([](Launch& c) { c.projectile = 220; }) && bad([](Launch& c) { c.projectile = 213; }) && bad([](Launch& c) { c.projectile = 0; }));
     CHECK(bad([&](Launch& c) { c.v[1] = nan; }) && bad([](Launch& c) { c.v[1] = 500; }) && bad([&](Launch& c) { c.rot[8] = nan; }) && bad([](Launch& c) { c.at[0] = 500; }) && !bad([](Launch& c) { c.at[0] = 150; }) && bad([](Launch& c) { c.factors[0] = -1; }));
     CHECK(bad([&](Launch& c) { c.b = nan; }) && bad([](Launch& c) { c.weapon = 0; }) && bad([](Launch& c) { c.from[0] = 1e9; }) && bad([&](Launch& c) { c.factors[2] = nan; }));
     Course c;
@@ -41,7 +41,9 @@ int main() {
     Steer(c, at, 0, v);
     CHECK(std::hypot(v[0], v[1], v[2]) < 301);
     CHECK(Shared(241) && Shared(264) && !Shared(247) && !Shared(226) && Rod(241) && !Rod(192));
-    CHECK(Steers(192) && !Steers(140) && Shared(192) && !Shared(202 + 14));
+    CHECK(Steers(192) && !Steers(140) && Shared(192));
+    for (const int p : {213, 214, 219}) CHECK(!Shared(static_cast<u16>(p)));
+    for (const int p : {215, 216, 217, 218}) CHECK(Shared(static_cast<u16>(p)));
     Rate r;
     int n = 0;
     for (int i = 0; i < 100; ++i) n += r.Take(1000);

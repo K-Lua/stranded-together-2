@@ -1,0 +1,82 @@
+[
+ {
+  "name": "ArtParts_SetShaderVariable",
+  "kind": "func",
+  "va": "0x14033bd40",
+  "proto": "void (ArtPartsDataComponent*, const u32* variable, const float* value, int count, const u32* part)",
+  "confidence": "proven",
+  "note": "For this one entity. part: hash of its name, 0 = all of them. Makes the component that holds them (0x140343fd0) and links the parts to it, without which 0x140347d30 fails for a named part"
+ },
+ {
+  "name": "ArtParts_ReplaceTextureSet",
+  "kind": "func",
+  "va": "0x140349ab0",
+  "proto": "void (Drawable*, ArtPartsDataComponent*, const Array<u32>* parts, const String* node, TextureSet*)",
+  "confidence": "proven",
+  "note": "With parts named the drawable is not used. Keeps what was there, per part and node: restore before the next one"
+ },
+ {
+  "name": "ArtParts_RestoreTextureSet",
+  "kind": "func",
+  "va": "0x140349950",
+  "proto": "void (Drawable*, ArtPartsDataComponent*, const Array<u32>* parts, const String* node)",
+  "confidence": "proven",
+  "note": "Undoes ArtParts_ReplaceTextureSet"
+ },
+ {
+  "name": "CostumeMenu_Open",
+  "kind": "func",
+  "va": "0x141490c40",
+  "proto": "void (DSUICostumeCustomizeMenuController*)",
+  "confidence": "proven",
+  "note": "Virtual. Fills the look block from Sam (0x140ea6830) unless it is filled (+0x3A), and remembers it in the controller +0x358..0x36C"
+ },
+ {
+  "name": "CostumeMenu_Close",
+  "kind": "func",
+  "va": "0x141490ee0",
+  "proto": "void (DSUICostumeCustomizeMenuController*)",
+  "confidence": "proven",
+  "note": "Virtual. Puts what was accepted back into the block, the block onto Sam (0x140ea6b40), and three colours into DSPlayerSystem +0x2263F8"
+ },
+ {
+  "name": "SamLook_ToBlock",
+  "kind": "func",
+  "va": "0x140ea6830",
+  "proto": "void (state*)",
+  "confidence": "proven",
+  "note": "state = [Sam + 0x56D0]. What he has on, into the look block"
+ },
+ {
+  "name": "SamLook_FromBlock",
+  "kind": "func",
+  "va": "0x140ea6b40",
+  "proto": "void (state*)",
+  "confidence": "proven",
+  "note": "Puts the look block onto him: pattern, colours, and takes off or puts on what is for head and face. Also used by 0x1411ecec0 to give a look back"
+ },
+ {
+  "name": "SamLookBlockPtr",
+  "kind": "global",
+  "va": "0x14623ea38",
+  "proto": "u8* (0x3C bytes, 0x14436c170)",
+  "confidence": "proven",
+  "note": "+0 mask, +1 cap, +2 glasses, +3 (item categories 10, 9, 7, 11); +0x26 pattern, +0x28 colour (float), +0x2C three colours, +0x3A filled, +0x3B tab"
+ },
+ {
+  "name": "SubspaceManagerPtr",
+  "kind": "global",
+  "va": "0x14623ea00",
+  "proto": "u8*",
+  "confidence": "proven",
+  "note": "the place of the figure in the menus: +0x10 what it is used for (2, 8, 13), +0x38 weak pointer to the DSPlayerAKukanEntity (the entity is 0x20 before it). That entity: +0x300 the real Sam, +0x36C the page for the looks is open"
+ },
+ {
+  "name": "Entity_RunInMenus",
+  "kind": "func",
+  "va": "0x140131760",
+  "proto": "void (Entity*, u8 on)",
+  "confidence": "proven",
+  "note": "flag bit 40, with all children: updated while a menu stops the world. What hangs on the figure in the menus has it"
+ }
+]

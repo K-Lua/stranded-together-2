@@ -5,6 +5,7 @@
  {"name": "Projectile_ById", "kind": "func", "va": "0x141fbeab0", "proto": "DSProjectileParameter* (void* unused, u16)", "confidence": "proven", "note": "null: unknown"},
  {"name": "Projectile_Resource", "kind": "func", "va": "0x141fc71b0", "proto": "EntityResource* (DSProjectileParameter*)", "confidence": "proven", "note": "null: not loaded"},
  {"name": "Throwable_Explode", "kind": "func", "va": "0x141fee810", "proto": "void (DSThrowable*)", "confidence": "proven", "note": "vt+0xa0, at its own transform; +0x558 is 1 then, place +0x580"},
+ {"name": "Placed_Add", "kind": "func", "va": "0x141f9a950", "proto": "void (DSThrowableManager*, DSThrowable*)", "confidence": "proven", "note": "the end of Throwable_Create for what lies and waits (+0xb18): when the list is full it takes away the oldest of the same weapon. The signal goes to what is in this list, +0xb45 marks the next of it. Taking out one that is not in it does nothing"},
  {"name": "Throwable_Reset", "kind": "func", "va": "0x141ff1040", "proto": "void (DSThrowable*)", "confidence": "proven", "note": "takes it away without a bang; +0x558 is 2 then"},
  {"name": "Explosive_AreaAttack", "kind": "func", "va": "0x142030850", "proto": "void (behaviour*)", "confidence": "proven", "note": "the damage of the bang; +0x50 the throwable, +0xd0 done"},
  {"name": "RangeArea_Add", "kind": "func", "va": "0x141ec0240", "proto": "i32 (context*, AreaParams*)", "confidence": "proven", "note": "gas, electricity...; +0x4e of the params: it does something to what is in it. Without an attack id (+0) it crashes later"},

@@ -11,18 +11,10 @@
 
 namespace st2::bind {
 namespace {
-struct Known { const char* name; u32 rva; const char* sig; u32 disp, next; };
 const Known kKnown[] = {
 #include "bindings.gen.inc"
-    {nullptr, 0, "", 0, 0}};
+    {}};
 std::vector<Item*>& Items() { static std::vector<Item*> v; return v; }
-
-u8* Target(const Known& k, u8* at) {
-    if (!k.next) return at;
-    i32 d;
-    std::memcpy(&d, at + k.disp, 4);
-    return at + k.next + d;
-}
 }  // namespace
 
 Item::Item(const char* f, const char* n) : feature(f), name(n) { Items().push_back(this); }
@@ -51,7 +43,7 @@ void Resolve(bool& known) {
     const u64 t = NowMs();
     if (!open.empty()) SearchAll(wanted, Base() + s->VirtualAddress, s->Misc.VirtualSize);
     for (std::size_t i = 0; i < open.size(); ++i) {
-        if (wanted[i].hits == 1) open[i].first->at = Target(*open[i].second, const_cast<u8*>(wanted[i].at));
+        if (wanted[i].hits == 1) open[i].first->at = const_cast<u8*>(Target(*open[i].second, wanted[i].at));
         else { ++lost; Log("binding %s: %u matches", open[i].first->name, wanted[i].hits); }
     }
     Log("bindings: %zu, searched %zu in %llu ms, not found %u (%s build)", Items().size(), open.size(), NowMs() - t, lost, known ? "known" : "unknown");

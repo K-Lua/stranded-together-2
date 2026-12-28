@@ -57,6 +57,13 @@ int Arriving();                        // guest: percent of the host's world tha
 RejectReason Refused();                // guest: the host does not take this player; asking goes on
 bool HostClosed();                     // guest: the last line ended with the host's goodbye
 std::string Failure();                 // why this side cannot begin at all; empty: it can
+// The player accepted an invitation in Steam while this game runs; `connect` is what Steam hands over. A guest who is in no session joins
+// that host at once. Anybody else has to quit his game first. Any thread.
+void Accept(const std::string& connect);
+bool TakeAccepted();                   // guest, once: he wants into this session
+u32 Declined();                        // how many invitations could not be followed so far
+
+const std::string& GameVersion();      // "1.10.89.0", from the exe
 
 std::string StatusJson();              // the session part of status.json, any thread
 const char* StateName();

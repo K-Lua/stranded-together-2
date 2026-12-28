@@ -1,0 +1,42 @@
+[
+ {
+  "name": "PlayerRide_SideOn",
+  "kind": "func",
+  "va": "0x140f9b4c0",
+  "proto": "u64(RideOnState*, VehicleEntity*)",
+  "confidence": "proven",
+  "note": "from which side the player gets on: 0 left, 1 right, 2 front or top, 3 coffin board. Asked once, between SetDriver and the attachment to the seat"
+ },
+ {
+  "name": "PlayerRide_SideOff",
+  "kind": "func",
+  "va": "0x14100ff80",
+  "proto": "u64(DSPlayerRideVehicleActionPlugin*)",
+  "confidence": "proven",
+  "note": "to which side he gets off, 0xff none is free. PlayerSystem +0x2264bc (byte) = a side is ordered, +0x2264c0 which, +0x2264c4 the action after it"
+ },
+ {
+  "name": "PlayerDriving_Update",
+  "kind": "func",
+  "va": "0x141f4e8b0",
+  "proto": "void(DSPlayerVehicleDriving*, float dt)",
+  "confidence": "proven",
+  "note": "slot 1 of 0x14325e2a0: the pad becomes the block +8..+0x38 the vehicle reads"
+ },
+ {
+  "name": "Player_WriteSave",
+  "kind": "func",
+  "va": "0x140d86990",
+  "proto": "void(DSPlayerSystem*, record*)",
+  "confidence": "proven",
+  "note": "record +0x28 WorldTransform, +0x620 the vehicle he sits in or ~0; the ride plugin fills that in at the message 0x33b0347f (0x141009070)"
+ },
+ {
+  "name": "Player_LoadSave",
+  "kind": "func",
+  "va": "0x140d872a0",
+  "proto": "void(DSPlayerSystem*, record*)",
+  "confidence": "proven",
+  "note": "with +0x620 set it sends 0x55eeee76, and 0x141008970 waits up to 10 s for that vehicle and orders the ride: player data +0x3970 = 3, +0x39e0 = the vehicle"
+ }
+]

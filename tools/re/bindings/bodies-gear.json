@@ -205,7 +205,7 @@
   "va": "0x141de4d20",
   "proto": "bool (DSAbstractEquipmentEntity*, const GGUUID*, Entity* parent, const Mat44* local, int mode)",
   "confidence": "proven",
-  "note": "Reference only: do not call it on a passive copy"
+  "note": "Not on a passive copy of a weapon: it reads fields of the weapon class at +0x338. The mod calls it for the real weapons of enemies"
  },
  {
   "name": "Slot_GetLinkOfBag",

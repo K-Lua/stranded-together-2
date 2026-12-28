@@ -18,7 +18,7 @@ inline void Remember(PresenceWire& w, const PresenceWire& last) {
     const bool out = (phase == Phase::world || phase == Phase::cutscene) && !(w.bits[0] & (1ull << 3 | 1ull << 10));    // a scene in the private room or the Seam is not out
     w.last_area = last.last_area;
     std::copy_n(last.last_pos, 3, w.last_pos);
-    if (out && w.flags & 1 && Place(w.pos)) {
+    if (out && w.flags & kInSession && Place(w.pos)) {
         w.last_area = w.area;
         std::copy_n(w.pos, 3, w.last_pos);
     } else if (phase == Phase::boot || phase == Phase::title || (phase != Phase::loading && w.area != w.last_area)) {

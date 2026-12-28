@@ -250,7 +250,23 @@ private:
             reinterpret_cast<std::set<DWORD>*>(out)->insert(pid);
             return TRUE;
         }, reinterpret_cast<LPARAM>(&pids));
-        for (const DWORD pid : pids) if (ours(pid)) return stop("a game opened a window on your desktop, all games are ended");
+        for (const DWORD pid : pids) if (ours(pid)) {
+            // Which one: the class and the title tell a crash message from a helper window of Windows' own.
+            struct Seek { DWORD pid; std::string found; } seek{pid, {}};
+            EnumWindows([](HWND w, LPARAM out) -> BOOL {
+                auto& s = *reinterpret_cast<Seek*>(out);
+                DWORD of = 0;
+                GetWindowThreadProcessId(w, &of);
+                if (of != s.pid) return TRUE;
+                char cls[128]{}, title[128]{};
+                GetClassNameA(w, cls, sizeof cls);
+                GetWindowTextA(w, title, sizeof title);
+                s.found += std::string(s.found.empty() ? "" : ", ") + cls + " \"" + title + "\"" + (IsWindowVisible(w) ? " (visible)" : " (not visible)");
+                return TRUE;
+            }, reinterpret_cast<LPARAM>(&seek));
+            Say("process %lu: %s", pid, seek.found.empty() ? "the window is gone again" : seek.found.c_str());
+            return stop("a game opened a window on your desktop, all games are ended");
+        }
         const auto all = FindProcesses(p_.exe);
         const bool foreign = std::any_of(all.begin(), all.end(), [&](DWORD pid) { return !ours(pid); });
         if (foreign && foreign_) return stop("a " + Utf8(p_.exe) + " that is not ours was started (by you or by Steam)");  // twice: one of ours may just be ending

@@ -98,6 +98,7 @@ inline int Newest(const std::vector<File>& files) {
 struct Now {
     u64 line = 0;
     u64 base = 0;               // the newest state in a file of the mod's that it comes from. 0: none
+    bool spot = false;          // it comes from a spot (`save from`): nothing of it goes into a file
 };
 // The file that may be written over: what it holds is what the present state goes on from. -1: a file of its own, because in every other
 // one there is something that would be lost.

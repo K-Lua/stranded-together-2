@@ -18,7 +18,9 @@
 #include "../world.hpp"
 #include "enemies.hpp"
 #include "enemies_area.hpp"
+#include "enemies_body.hpp"
 #include "enemies_game.hpp"
+#include "vehicle_lock.hpp"
 #include "vehicle_rules.hpp"
 #include "world_common.hpp"
 #include "world_rules.hpp"
@@ -33,6 +35,7 @@ constexpr u64 kEveryCamp = 1;             // the camp object that stands for all
 constexpr unsigned kViewFields = 8, kPerView = 112;
 constexpr double kDelay = 250;            // a copy is shown this many ms behind its owner
 constexpr double kSlide = 3;              // m/s, at least: a BT that is drawn to its owner's place floats there
+constexpr double kSeen = 150;              // m: further away nobody sees how an enemy holds his arms
 constexpr u64 kSettle = 1000;             // a body that just appeared is not finished
 constexpr u64 kForgetBt = 15 * 60 * 1000; // BTs come back by themselves: an old death must not strike the next one
 constexpr u64 kForgetIdle = 10 * 60 * 1000;
@@ -51,16 +54,16 @@ constexpr u64 ViewId(u64 e) { return e & (kMadeBit - 1); }
 constexpr u16 ViewBits(u64 e) { return static_cast<u16>(e >> 55); }
 
 #pragma pack(push, 1)
-struct StaticWire { u8 type = 0, full = 0; u64 camp = 0; Guid guid; u32 hash = 0; };
-enum Seat : u8 { kOnFoot, kRides, kDrives };                            // the pose of a driver is that of the vehicle
-struct PoseWire { double ms = 0; i32 pos[3]{}; i16 rot[6]{}; u8 seat = kOnFoot; u64 ride = 0; i16 in[3]{}; };   // cm; right and forward, the third axis follows; which vehicle, and where in it the driver is
+struct StaticWire { u8 type = 0, full = 0, led = 0; u64 camp = 0; Guid guid; u32 hash = 0; };
+enum Seat : u8 { kOnFoot, kRides, kDrives };                            // rot of a driver is that of the vehicle, of a passenger how he sits in it
+struct PoseWire { double ms = 0; i32 pos[3]{}; i16 rot[6]{}; u8 seat = kOnFoot; u64 ride = 0; i16 in[3]{}; };   // cm; right and forward, the third axis follows; which vehicle, and where in it he is
 struct GaugeWire { u8 on = 0; u16 frac[4]{}; };
 struct LifeWire { u32 serial = 0; u8 defeat = kAlive; float pos[3]{}; Hit hit; };
 struct CampWire { Guid guid; float pos[3]{}, seen[3]{}; u8 phase = 0; u32 alarm = 0, revive = 0, reset = 0; u8 reset_by = kNobody; };   // reset_by: whose game asked for it, and has done it
 struct Transform { double pos[3]; float right[3], fwd[3], up[3]; u32 pad; };
 #pragma pack(pop)
 static_assert(sizeof(Transform) == 0x40);
-enum EnemyField { kStatic, kPose, kGauges, kLife, kEnemyFields };
+enum EnemyField { kStatic, kPose, kGauges, kLife, kLimbs, kArms, kEnemyFields };
 
 template <class T> bool Load(const Bytes& b, T& out) {
     if (b.size() != sizeof out) return false;
@@ -200,12 +203,14 @@ struct Rec {                              // an enemy as the table has it
     bool has_static = false, has_pose = false, has_gauges = false;
     StaticWire st;
     PoseWire to;
-    std::array<PoseWire, 4> trail;        // the last ones, oldest first: a copy walks along them
-    u8 poses = 0;
+    Trail<PoseWire> trail;                // a copy walks along them
+    Trail<BodyPose> limbs;
+    std::vector<Arm> arms;
     GaugeWire g;
     LifeWire life;
     u32 birth = 0;                        // one more with every row, also of the same name
     u64 held_ms = 0, seen_ms = 0, down_ms = 0;   // host: owner since, last in anybody's view, defeated since
+    std::map<PlayerId, u64> led;          // host: who had it before, and until when
     u64 news_ms = 0;                      // host: since when its owner has it down and the table does not
     bool down() const { return life.defeat != kAlive; }
 };
@@ -215,7 +220,9 @@ struct Local {                            // an enemy as it stands in this game
     u32 hash = 0;
     Guid guid;
     u8 type = 0;
-    bool full = false, frozen = false, foreign = false, awake = false;
+    bool full = false;                    // one of the sneaking kinds: it belongs to a camp, or could
+    bool led = false;                     // its brain can be switched off: one game leads it, here it may be a copy
+    bool frozen = false, foreign = false, awake = false;
     Fate fate;                            // what is known of its defeat here and in the table
     u32 birth = 0;                        // the row that is about
     u8 last = kAlive;                     // what it was at the last look, and where: the body may go
@@ -224,9 +231,14 @@ struct Local {                            // an enemy as it stands in this game
     bool drove = false, heavy = false, noticed = false, have_hit = false, zombie = false, at_me = false;
     u8 fell = kAlive;                     // what the game's defeat function said
     u8 tries = 0, snaps = 0;
+    u8* walker = nullptr;                 // what moves it by itself, while we have that off
+    bool led_now = false;                 // it was moved by us in this frame
     u64 bound_ms = 0, quiet_ms = 0, try_ms = 0, ask_ms = 0, zombie_ms = 0, hit_ms = 0, pose_ms = 0, gauge_ms = 0, ride_ms = 0, touch_ms = 0;
     double want[3]{};
     Hit hit;
+    std::shared_ptr<Puppet> body;         // its joints
+    u64 limbs_ms = 0, arms_ms = 0;
+    bool arms_due = false;
 };
 struct CampRec { CampWire w; u32 alarm = 0, revive = 0, reset = 0; std::map<PlayerId, u8> phase; };
 struct BossRec { BossWire w; u32 done = 0; u64 last_ms = 0; std::map<PlayerId, bool> in; };
@@ -244,6 +256,7 @@ public:
             Note("a function of the game could not be hooked");
             return;
         }
+        Puppet::Setup();
         if (!hook::Install(WeaponFires, DFires, &o_fires)) Note("a bandit that changes hands may shoot in two games for a moment");
         session::OnEvent(kEvEnemy, false, [this](PlayerId from, Reader& r) {
             const std::size_t n = r.left();
@@ -291,6 +304,8 @@ public:
     }
 
     void Before(float dt) override {
+        const Stopwatch watch{spent_};
+        ++frames_;
         const u64 now = NowMs();
         dt_ = dt;
         g_beat = now;
@@ -325,9 +340,10 @@ public:
         if (!acting) for (const Seen& s : seen) if (s.what == Seen::down) Witness(s, now);
         if (acting) {
             ms_ = session::Ms();
+            Puppet::Clock(ms_);
             if (now >= scan_ms_) { scan_ms_ = now + 250; Scan(now); }
             for (const Seen& s : seen) if (s.what < Seen::revive) { if (!entered) Witness(s, now); } else if (!session::Host()) TellCamp(s);
-            for (auto& [cid, l] : locals_) if (Ready(l)) Step(l, now);
+            for (auto& [cid, l] : locals_) if (Ready(l)) { l.led_now = false; Step(l, now); if (!l.led_now) LetWalk(l); }
             TellFallen(now);
             Camps(now);
             Bosses(now);
@@ -337,6 +353,7 @@ public:
     }
 
     void After(float) override {
+        const Stopwatch watch{spent_};
         const u64 now = NowMs();
         if (!Acting()) {                                          // whoever is loading has nothing around them
             if (!session::Up() || now < view_ms_) return;
@@ -348,9 +365,9 @@ public:
         for (auto& [cid, l] : locals_) {
             if (!std::exchange(l.drove, false) || !Ready(l)) continue;
             // Did the game put it back? Something in it still moves it: then it takes the heavier call.
-            if (Dist(Pos(l.e), l.want) < 0.15) { l.snaps = 0; continue; }
+            if (Dist(Pos(l.e), l.want) < 0.15) continue;
             ++counters["snapbacks"];
-            if (++l.snaps >= 10 && !std::exchange(l.heavy, true)) ++counters["placed"];
+            if (!l.heavy && ++l.snaps >= 3) { l.heavy = true; ++counters["placed"]; }
         }
         if (now < view_ms_) return;
         view_ms_ = now + 500;
@@ -362,6 +379,9 @@ public:
         counters["mine"] = mine;
         counters["frozen"] = frozen;
         counters["zombies"] = zombies;
+        counters["frame_us"] = spent_.exchange(0) / 1000 / std::max(frames_, 1);
+        counters["pose_us"] = Puppet::Spent() / 1000 / std::max(frames_, 1);
+        frames_ = 0;
     }
 
     u64 Mine(u64 cid) {
@@ -370,18 +390,18 @@ public:
             return 0;
         }
         const auto l = locals_.find(cid);
-        if (l == locals_.end() || !l->second.full || l->second.frozen) return 0;
+        if (l == locals_.end() || !l->second.led || l->second.frozen) return 0;
         const Rec* r = Of(l->second.id);
         return r && r->owner == session::Self() ? l->second.id : 0;
     }
     u64 Lately(u64 cid) {
         const auto l = locals_.find(cid);
-        const Rec* r = l != locals_.end() && l->second.full ? Of(l->second.id) : nullptr;
+        const Rec* r = l != locals_.end() && l->second.led ? Of(l->second.id) : nullptr;
         return r && NowMs() - r->held_ms < 1000 ? l->second.id : 0;
     }
     // One of ours who can still fight.
     bool Fit(const Local& l) {
-        const Rec* r = l.full && !l.frozen ? Of(l.id) : nullptr;
+        const Rec* r = l.led && !l.frozen ? Of(l.id) : nullptr;
         return r && r->owner == session::Self() && !r->down();
     }
     // Vehicles too: they shoot for the crew, which is in one hand (Decide).
@@ -397,7 +417,7 @@ public:
         const auto l = locals_.find(cid);
         if (l == locals_.end()) return "unknown";
         const auto r = recs_.find(l->second.id);
-        return Fmt("full %d frozen %d owner %d", l->second.full, l->second.frozen, r == recs_.end() ? -1 : r->second.owner);
+        return Fmt("led %d frozen %d owner %d", l->second.led, l->second.frozen, r == recs_.end() ? -1 : r->second.owner);
     }
     u8* Whoever(u64 id) { Local* l = Here(id); return l ? l->e : VehicleBy(id); }
     bool Of(u64 id, PlayerId player) {
@@ -425,29 +445,50 @@ private:
         LifeWire w;
         if (has(kLife)) SetLife(r, Load(u.data[kLife], w) ? w : LifeWire{});   // empty: removed and made anew, the next boss of an area
         if (has(kGauges)) r.has_gauges = Load(u.data[kGauges], r.g);
-    }
-    static void TakePose(Rec& r, const PoseWire& p) {
-        const auto push = [&r](const PoseWire& x) {
-            if (r.poses == r.trail.size()) { std::move(r.trail.begin() + 1, r.trail.end(), r.trail.begin()); --r.poses; }
-            r.trail[r.poses++] = x;
-        };
-        if (!r.has_pose || p.ms <= r.to.ms || p.seat != r.to.seat) r.poses = 0;
-        else if (p.ms - r.to.ms > 400) {
-            // It stood still, about which nothing is sent: the way to here began just now, not back then.
-            PoseWire s = r.to;
-            s.ms = p.ms - 100;
-            r.poses = 0;
-            push(s);
+        if (has(kLimbs)) {
+            Reader b(u.data[kLimbs]);
+            const u32 ms = b.U32();
+            const double now = session::Ms();
+            BodyPose limbs;
+            if (b.ok() && ReadBody(b, limbs)) r.limbs.Push(now + static_cast<i32>(ms - Low(now)), std::move(limbs)); else r.limbs.Clear();
         }
-        push(p);
+        if (has(kArms)) {
+            Reader b(u.data[kArms]);
+            r.arms.clear();
+            while (b.left()) { Arm a; a.weapon = b.U16(); a.link = b.Pod<Guid>(); for (float& m : a.local) m = b.F32(); if (!b.ok() || !std::all_of(a.local, a.local + 16, [](float m) { return std::isfinite(m); })) break; r.arms.push_back(a); }
+            if (Local* l = Here(u.id())) l->arms_due = true;
+        }
+    }
+    static u32 Low(double ms) { return static_cast<u32>(static_cast<i64>(ms)); }
+    static void TakePose(Rec& r, const PoseWire& p) {
+        if (!r.has_pose || p.seat != r.to.seat) r.trail.Clear();
+        r.trail.Push(p.ms, p);
         r.to = p;
         r.has_pose = true;
     }
     static Transform PoseAt(const Rec& r, double at) {
-        if (r.poses && at <= r.trail[0].ms) return Unpack(r.trail[0], r.trail[0], 1);
-        for (unsigned i = 1; i < r.poses; ++i)
-            if (const PoseWire &a = r.trail[i - 1], &b = r.trail[i]; at < b.ms) return Unpack(a, b, (at - a.ms) / (b.ms - a.ms));
-        return Unpack(r.to, r.to, 1);
+        const PoseWire *a = &r.to, *b = a;
+        const double k = r.trail.empty() ? 1 : r.trail.Around(at, a, b);
+        return Unpack(*a, *b, k);
+    }
+    // Where he himself is at that moment. A passenger is where he sits in the vehicle as it stands here.
+    static Transform StandAt(const Rec& r, double at, const u8* e) {
+        Transform t = PoseAt(r, at);
+        const u8* v = r.to.seat == kOnFoot ? nullptr : VehicleBy(r.to.ride);
+        if (r.to.seat == kRides) {
+            const Transform in = t;
+            if (v && Dist(Pos(v), t.pos) < 15) for (int k = 0; k < 3; ++k) {
+                const auto out = [&](const float* a) { return a[0] * At<float>(v, 0x100 + k * 4u) + a[1] * At<float>(v, 0x10C + k * 4u) + a[2] * At<float>(v, 0x118 + k * 4u); };
+                const float seat[3] = {r.to.in[0] / 100.0f, r.to.in[1] / 100.0f, r.to.in[2] / 100.0f};
+                t.pos[k] = Pos(v)[k] + out(seat);
+                t.right[k] = out(in.right); t.fwd[k] = out(in.fwd); t.up[k] = out(in.up);
+            } else std::memcpy(t.right, &At<float>(e, 0x100), 36);
+        } else if (r.to.seat == kDrives) {
+            if (v && Dist(Pos(v), t.pos) < 6) { std::memcpy(t.pos, Pos(v), sizeof t.pos); std::memcpy(t.right, &At<float>(v, 0x100), 36); }
+            const Transform car = t;
+            for (int k = 0; k < 3; ++k) t.pos[k] += (r.to.in[0] * car.right[k] + r.to.in[1] * car.fwd[k] + r.to.in[2] * car.up[k]) / 100.0;
+        }
+        return t;
     }
     static void SetLife(Rec& r, const LifeWire& w) {
         if (w.defeat != kAlive && !r.down()) r.down_ms = NowMs();
@@ -552,12 +593,13 @@ private:
     void PayOwed() {
         if (!g_world.in) return;
         for (auto i = owed_.begin(); i != owed_.end();) {
-            u8* e = i->second;
+            u8* e = i->second.first;
             const bool lives = Lives(e, i->first);
             if (lives && !Awake(e)) { ++i; continue; }
             u8* low = lives ? FindComponent(e + 0xA0, SneakRtti.at) : nullptr;
-            u8* mind = low ? Mind(e) : nullptr;
-            if (mind && Off(mind) && WantsMind(low)) Switch(e, true);
+            u8* mind = lives ? Mind(e) : nullptr;
+            if (mind && Off(mind) && (!low || WantsMind(low))) Switch(e, true);
+            if (mind) Walk(e, i->second.second);
             i = owed_.erase(i);
         }
     }
@@ -631,7 +673,8 @@ private:
         l.anew = buried_.erase(l.id) != 0;
         l.camp = CampOf(l, names);
         if (const auto o = owed_.find(cid); o != owed_.end()) {    // still off from before: ours to switch on, not a scene's
-            l.frozen = o->second == e && l.full && Off(l.mind);
+            l.frozen = o->second.first == e && l.led && Off(l.mind);
+            l.walker = o->second.first == e ? o->second.second : nullptr;
             owed_.erase(o);
         }
         by_id_[l.id] = cid;
@@ -644,7 +687,7 @@ private:
     void Bury(const Local& l) {
         const bool dead = Depth(l.last) == 3;
         if (!l.full && (dead || l.fate.down || l.anew)) buried_.insert(l.id);
-        if (dead && !l.anew) fallen_[l.id] = l;
+        if (dead && !l.anew) (fallen_[l.id] = l).body = nullptr;
     }
     void TellFallen(u64 now) {
         for (auto i = fallen_.begin(); i != fallen_.end();) {
@@ -669,15 +712,16 @@ private:
         u8* comp = Awake(l.e) ? FindComponent(box, DamageRtti.at) : nullptr;
         if (comp && !Life(comp)) comp = nullptr;
         u8* const low = comp ? FindComponent(box, SneakRtti.at) : nullptr;
-        u8* const mind = low ? Mind(l.e) : nullptr;
+        u8* const mind = low || (comp && Led(l.type)) ? Mind(l.e) : nullptr;
         if (comp == l.comp && low == l.low && mind == l.mind) return comp;
         if (l.comp) ++counters["parts_changed"];
         l.comp = comp;
         l.low = low;
         l.mind = mind;
         l.blow = low && l.type == 1 ? FindComponent(box, BanditRtti.at) : nullptr;
-        if (comp) l.full = mind != nullptr;
+        if (comp) { l.full = low && mind; l.led = mind != nullptr; }
         l.frozen = l.awake = false;                               // a new brain is on
+        l.body = nullptr;
         marks_dirty_ = true;
         return comp;
     }
@@ -713,7 +757,7 @@ private:
         }
         const bool mine = r->owner == session::Self();
         if (mine && (!r->has_static || (l.camp && r->st.camp != l.camp))) {
-            StaticWire s{l.type, l.full, l.camp, l.guid, l.hash};
+            StaticWire s{l.type, l.full, l.led, l.camp, l.guid, l.hash};
             if (session::Put(MakeKey(kEnemy, l.id), kStatic, s)) { r->st = s; r->has_static = true; }
         }
         const u8 down = Down(l);
@@ -755,7 +799,7 @@ private:
         if (mine) {
             if (l.frozen) TakeOver(l, *r);
             PublishState(l, *r, now);
-        } else if (l.full) {
+        } else if (l.led) {
             Copy(l, *r);
         } else if (r->has_gauges && (r->g.on & 1)) {
             Gauge& g = GaugeOf(Life(l.comp), 0);
@@ -787,6 +831,7 @@ private:
         if (what == kDown) { w.U8(down); w.Raw(l.at, sizeof l.at); w.Raw(&h, sizeof h); }
         session::Send(kHost, kEvEnemy, std::move(b));
     }
+    static bool Wants(const Local& l) { return !l.low || WantsMind(l.low); }
     void Freeze(Local& l) {
         Switch(l.e, false);
         l.frozen = true;
@@ -797,18 +842,33 @@ private:
     // Only what was switched off here is switched on again: a scene may hold it too.
     void Thaw(Local& l) {
         if (!l.frozen) return;
+        if (l.body) l.body->Free();
         l.frozen = false;
         marks_dirty_ = true;
-        if (Off(l.mind) && WantsMind(l.low)) Switch(l.e, true);
+        if (Off(l.mind) && Wants(l)) Switch(l.e, true);
     }
     // What cannot be switched on now (asleep, or the world is out of sight for a moment) is remembered.
     void LetGo(Local& l, bool now) {
         if (!l.frozen) return;
-        if (now && Ready(l)) Thaw(l); else if (l.frozen) owed_[l.cid] = l.e;
+        if (now && Ready(l)) { Thaw(l); LetWalk(l); } else if (l.frozen) owed_[l.cid] = {l.e, l.walker};
+    }
+    static void Walk(u8* e, u8* walker) {
+        if (!walker || Walker(e) != walker || Walks(walker)) return;
+        Walks(walker) = 1;
+        const Transform t = At<Transform>(e, 0xE8);
+        Applying a;
+        Place(e, &t, 0, 0);                                       // it goes on from here, not from where it was switched off
+    }
+    void LetWalk(Local& l) { Walk(l.e, std::exchange(l.walker, nullptr)); }
+    // Not what the game has off already: a scene moves that one.
+    void Hold(Local& l) {
+        u8* w = Walker(l.e);
+        if (w != l.walker) l.walker = w && Walks(w) ? w : nullptr;
+        if (l.walker) Walks(l.walker) = 0;
     }
     void TakeOver(Local& l, const Rec& r) {
         if (r.has_pose && !VehicleOf(l.e)) {
-            Transform t = Unpack(r.to, r.to, 1);
+            Transform t = r.to.seat == kRides ? StandAt(r, ms_, l.e) : Unpack(r.to, r.to, 1);
             // The pose of a driver is his vehicle's, and he is not in it here: beside it, on his side, not in the middle of it.
             const double side = r.to.in[0] / 100.0 + (r.to.in[0] < 0 ? -2.5 : 2.5), ahead = r.to.in[1] / 100.0, over = r.to.in[2] / 100.0;
             if (r.to.seat == kDrives) for (int k = 0; k < 3; ++k) t.pos[k] += side * t.right[k] + ahead * t.fwd[k] + over * t.up[k];
@@ -840,7 +900,7 @@ private:
     }
     void Copy(Local& l, const Rec& r) {
         if (!l.frozen) {
-            if (!WantsMind(l.low)) { l.foreign = true; return; }  // the game switched it off itself: a scene has it
+            if (!Wants(l)) { l.foreign = true; return; }  // the game switched it off itself: a scene has it
             Freeze(l);
         } else if (!Off(l.mind)) {                                // the game switched it on
             Switch(l.e, false);
@@ -848,13 +908,19 @@ private:
         }
         WriteGauges(l, r);
         if (!r.has_pose || drive_ == 0) return;
-        Transform t = PoseAt(r, ms_ - kDelay);
-        if (r.to.seat == kDrives) {                               // also when its copy here stands beside it: then it walks along
-            if (u8* v = VehicleBy(r.to.ride); v && !PlayerDrives(v)) Ride(l, v, r, t);
-            for (int k = 0; k < 3; ++k) t.pos[k] += (r.to.in[0] * t.right[k] + r.to.in[1] * t.fwd[k] + r.to.in[2] * t.up[k]) / 100.0;
+        if (!r.limbs.empty()) {
+            const BodyPose *a, *b;
+            const double k = r.limbs.Around(ms_ - kDelay, a, b);
+            if (!l.body) l.body = Puppet::Of(l.e);
+            if (l.body) l.body->Show(MixBody(*a, *b, static_cast<float>(k)));
         }
+        if (const u64 now = NowMs(); !r.arms.empty() && (std::exchange(l.arms_due, false) || now - l.arms_ms > 1000)) {
+            l.arms_ms = now;
+            counters["arms_hung"] += HangArms(l.e, r.arms);
+        }
+        if (r.to.seat == kDrives) if (u8* v = VehicleBy(r.to.ride); v && !PlayerDrives(v)) Ride(l, v, r, PoseAt(r, ms_ - kDelay));
         if (r.to.seat && VehicleOf(l.e)) return;
-        Move(l, t);
+        Move(l, StandAt(r, ms_ - kDelay, l.e));                    // also who has no seat here: he sits where his seat is
     }
     // Its brain stays on, so that it can still find and catch whoever is near it here. When another player leads it from now on it floats
     // over to where he has it; only from far away it is put there. Not while it is at the player here: the tar takes him all the same.
@@ -867,15 +933,20 @@ private:
     void Move(Local& l, const Transform& t) {
         const double off = Dist(t.pos, Pos(l.e));
         const float* f = Forward(l.e);
-        if (off < 0.01 && f[0] * t.fwd[0] + f[1] * t.fwd[1] + f[2] * t.fwd[2] > 0.9999f) return;
+        if (l.frozen) Hold(l);
+        l.led_now = true;
+        // Something else in it moves it on as soon as we do not: then every frame, also when it stands right.
+        if (!l.heavy && off < 0.01 && f[0] * t.fwd[0] + f[1] * t.fwd[1] + f[2] * t.fwd[2] > 0.9999f) return;
         Applying a;
-        if (off > 3 || drive_ == 2 || l.heavy) Place(l.e, &t, 0, 0);
+        if (off > 3 || drive_ == 2 || (l.heavy && l.led)) Place(l.e, &t, 0, 0);
         else { SetTransform(l.e, &t); Propagate(l.e); }
+        if (l.walker) QueueCollision(l.walker);
         std::memcpy(l.want, t.pos, sizeof l.want);
         l.drove = true;
     }
     // The vehicle's own driver is still at the wheel here: it is put right every frame, and given the speed for the time until the next.
     void Ride(Local& l, u8* v, const Rec& r, const Transform& t) {
+        if (!Awake(v)) return;                                    // far away: brought when it wakes
         u8* body = BodyOf(v);
         const u64 now = NowMs();
         if (!body || Dist(t.pos, Pos(v)) > 6) {
@@ -890,9 +961,7 @@ private:
         for (int i = 0; i < 3; ++i) speed[i] = static_cast<float>((b.pos[i] - a.pos[i]) * 10);
         alignas(32) const Transform at = t;
         shared_world::Led(v, at.pos, at.right, speed);
-        EnterCriticalSection(reinterpret_cast<CRITICAL_SECTION*>(v + 0x2A8));
-        SetBody(body, &at, speed, spin);
-        LeaveCriticalSection(reinterpret_cast<CRITICAL_SECTION*>(v + 0x2A8));
+        LockedVehicle(v, [&] { SetBody(body, &at, speed, spin); });
     }
     static Transform Unpack(const PoseWire& a, const PoseWire& b, double k) {
         Transform t{};
@@ -913,7 +982,7 @@ private:
     }
     void PublishState(Local& l, Rec& r, u64 now) {
         const ObjKey key = MakeKey(kEnemy, l.id);
-        if (now - l.pose_ms >= (!others_near_ ? 1500u : l.full ? 100u : Drawn(l.type) ? 200u : 1500u)) {
+        if (now - l.pose_ms >= (!others_near_ ? 1500u : l.led ? 100u : Drawn(l.type) ? 200u : 1500u)) {
             l.pose_ms = now;
             PoseWire p;
             p.ms = ms_;
@@ -922,17 +991,23 @@ private:
             if (v) p.ride = VehicleName(v);
             for (int i = 0; i < 3; ++i) p.pos[i] = static_cast<i32>(std::lround(Pos(from)[i] * 100));
             for (int i = 0; i < 6; ++i) p.rot[i] = static_cast<i16>(std::lround(std::clamp(At<float>(from, 0x100 + i * 4u), -1.0f, 1.0f) * 32767));
-            if (from == v) for (int i = 0; i < 3; ++i) {
-                double d = 0;
-                for (int k = 0; k < 3; ++k) d += (Pos(l.e)[k] - Pos(v)[k]) * At<float>(v, 0x100 + i * 12u + k * 4u);
+            if (v) for (int i = 0; i < 3; ++i) {
+                double d = 0, turn[2]{};
+                for (int k = 0; k < 3; ++k) {
+                    const float axis = At<float>(v, 0x100 + i * 12u + k * 4u);
+                    d += (Pos(l.e)[k] - Pos(v)[k]) * axis;
+                    for (unsigned a = 0; a < 2; ++a) turn[a] += At<float>(l.e, 0x100 + a * 12 + k * 4u) * axis;
+                }
                 p.in[i] = static_cast<i16>(std::lround(std::clamp(d, -300.0, 300.0) * 100));
+                if (from != v) for (int a = 0; a < 2; ++a) p.rot[a * 3 + i] = static_cast<i16>(std::lround(std::clamp(turn[a], -1.0, 1.0) * 32767));
             }
             bool moved = !r.has_pose || p.seat != r.to.seat;
-            for (int i = 0; i < 3; ++i) moved |= std::abs(p.pos[i] - r.to.pos[i]) > (l.full ? 2 : Drawn(l.type) ? 10 : 200);
+            for (int i = 0; i < 3; ++i) moved |= std::abs(p.pos[i] - r.to.pos[i]) > (l.led ? 2 : Drawn(l.type) ? 10 : 200);
             for (int i = 0; i < 3; ++i) moved |= std::abs(p.in[i] - r.to.in[i]) > 10;   // still climbing in
-            for (int i = 0; i < 6; ++i) moved |= l.full && std::abs(p.rot[i] - r.to.rot[i]) > 300;
+            for (int i = 0; i < 6; ++i) moved |= l.led && std::abs(p.rot[i] - r.to.rot[i]) > 300;
             if (moved && session::Put(key, kPose, p)) TakePose(r, p);
         }
+        if (l.led) PublishBody(l, r, key, now);
         if (now - l.gauge_ms >= 250) {
             l.gauge_ms = now;
             GaugeWire w;
@@ -948,6 +1023,32 @@ private:
             if (changed && session::Put(key, kGauges, w)) { r.g = w; r.has_gauges = true; }
         }
     }
+    // How it stands and what it holds: only while somebody else is near enough to see it.
+    void PublishBody(Local& l, Rec& r, ObjKey key, u64 now) {
+        double seen_from = 1e9;
+        for (const auto& p : others_) seen_from = std::min(seen_from, Dist(p.data(), Pos(l.e)));
+        if (seen_from > kSeen) return;
+        if (!l.body && !(l.body = Puppet::Of(l.e))) return;
+        BodyPose p;
+        double ms = 0;
+        if (l.body->Seen(p, ms) && (r.limbs.empty() || Moved(r.limbs.last(), p))) {
+            Bytes b;
+            Writer w(b);
+            w.U32(Low(ms));
+            WriteBody(w, p);
+            counters["pose_bytes"] += static_cast<i64>(b.size());
+            if (session::Set(key, kLimbs, b)) { r.limbs.Push(ms, std::move(p)); ++counters["poses_told"]; }
+        }
+        if (now - l.limbs_ms >= (seen_from < 60 ? 100u : 250u)) { l.limbs_ms = now; l.body->Watch(); }
+        if (now - l.arms_ms < 200) return;
+        l.arms_ms = now;
+        if (auto arms = ArmsOf(l.e); arms != r.arms) {
+            Bytes b;
+            Writer w(b);
+            for (const Arm& a : arms) { w.U16(a.weapon); w.Raw(&a.link, sizeof a.link); w.Raw(a.local, sizeof a.local); }
+            if (session::Set(key, kArms, b)) r.arms = std::move(arms);
+        }
+    }
     // It is down in the table and stands here, or lies here and is dead there: a last hit fells it the way the game does, with the fall
     // and the mission's count.
     void Fell(Local& l, const Rec& r, u8 down, u64 now) {
@@ -955,8 +1056,8 @@ private:
         if (l.tries++ == 3) { ++counters["defeat_failed"]; Log("enemies: %s %llx does not fall", TypeName(l.type), static_cast<unsigned long long>(l.id)); return; }
         l.try_ms = now;
         Thaw(l);
-        if (down == kAlive && l.full && r.has_pose && Dist(r.life.pos, Pos(l.e)) > 1 && !VehicleOf(l.e)) {
-            Transform t = Unpack(r.to, r.to, 1);
+        if (down == kAlive && l.led && r.has_pose && Dist(r.life.pos, Pos(l.e)) > 1 && !VehicleOf(l.e)) {
+            Transform t = StandAt(r, ms_, l.e);
             for (int i = 0; i < 3; ++i) t.pos[i] = r.life.pos[i];
             Applying a;
             Place(l.e, &t, 0, 0);
@@ -999,7 +1100,7 @@ private:
         l->hit = s.h;
         l->have_hit = Sane(s.h);
         const Rec* r = Of(s.id);
-        if (!r || !l->have_hit || r->down()) return;
+        if (!r || !l->have_hit || Depth(r->life.defeat) == 3) return;   // who lies there can still be killed, by all together
         if (r->owner == session::Self()) { if (l->frozen) Give(l->comp, s.h); return; }   // it became ours since
         Bytes b;
         Writer w(b);
@@ -1016,12 +1117,12 @@ private:
             const u64 id = r.U64();
             const Hit h = r.Pod<Hit>();
             Rec* rec = Of(id);
-            if (!r.ok() || !Sane(h) || !rec || rec->down()) return;
+            if (!r.ok() || !Sane(h) || !rec || Depth(rec->life.defeat) == 3) return;
             Local* l = Acting() ? Here(id) : nullptr;
             if (rec->owner == session::Self() && l) { Give(l->comp, h); ++counters["hits_taken"]; }
             else if (session::Host() && rec->owner != session::Self()) {
                 // Back to who sent it, if it has become theirs since: a copy held the hit back. The other kinds have felt it already.
-                if (rec->owner != in.from || rec->st.full) session::Send(rec->owner, kEvEnemy, in.data);
+                if (rec->owner != in.from || rec->st.led) session::Send(rec->owner, kEvEnemy, in.data);
             }
             else if (!session::Host() && rec->owner != session::Self() && now - in.ms < kHitWait) inbox_.push_back(in);
             else ++counters["hits_lost"];
@@ -1261,13 +1362,16 @@ private:
         own.clear();
         for (const u64 e : all) own[ViewId(e)] = ViewBits(e);
         others_near_ = false;
+        others_.clear();
         for (const auto& u : session::All(kPresence)) {
             PresenceWire w;
-            if (MadeBy(u.key) != session::Self() && !u.data.empty() && Load(u.data[0], w) && w.area == g_world.area && Dist(w.pos, g_world.pos) < 500) others_near_ = true;
+            if (MadeBy(u.key) == session::Self() || u.data.empty() || !Load(u.data[0], w) || w.area != g_world.area) continue;
+            others_.push_back({w.pos[0], w.pos[1], w.pos[2]});
+            others_near_ |= Dist(w.pos, g_world.pos) < 500;
         }
     }
     void Decide(u64 now) {
-        struct There { std::array<double, 3> pos; u16 area; };
+        struct There { std::array<double, 3> pos; u16 area; bool dead; };
         std::map<PlayerId, There> there;
         // Whose line is down keeps the place and all objects for a while, but nobody simulates anything there.
         std::unordered_set<PlayerId> here;
@@ -1276,7 +1380,7 @@ private:
             if (!here.count(MadeBy(u.key))) continue;
             PresenceWire w;
             if (u.data.empty() || !Load(u.data[0], w) || !(w.flags & 1) || w.phase == static_cast<u8>(Phase::loading)) continue;
-            there[MadeBy(u.key)] = {{w.pos[0], w.pos[1], w.pos[2]}, w.area};
+            there[MadeBy(u.key)] = {{w.pos[0], w.pos[1], w.pos[2]}, w.area, w.phase == static_cast<u8>(Phase::dead)};
         }
         Orders(now);
         std::unordered_map<u64, std::vector<std::pair<PlayerId, u16>>> seen;
@@ -1383,7 +1487,16 @@ private:
             to = best([&](PlayerId, u16 bits) { return fit(bits); });
             if (to == kNobody) to = best([&](PlayerId, u16 bits) { return r.down() || up(bits); });
         }
-        else if (!r.has_static || (!r.st.full && !Drawn(r.st.type))) return;   // these think in every game: no reason to move them
+        else if (!r.has_static || (!r.st.led && !Drawn(r.st.type))) return;   // these think in every game: no reason to move them
+        else if (r.st.led && Boss(r.st.type)) {
+            // A boss fights the player whose game leads it. Everybody around it has his turn.
+            std::vector<Turn> all;
+            for (const auto& [p, bits] : by) {
+                const auto was = r.led.find(p);
+                all.push_back({p, up(bits) && !there.at(p).dead, (bits & kEngaged) != 0, (bits >> kFarShift) * 12.0, was == r.led.end() ? 0 : was->second});
+            }
+            to = NextTurn(all, r.owner, now - r.held_ms);
+        }
         else if (const auto lead = drivers_.find(r.to.ride); r.has_pose && r.to.seat == kRides && lead != drivers_.end() && lead->second.first != id) {
             // A driver waits for the others of his game to get in: a crew in two hands never leaves, and its vehicle shoots in both games.
             to = best([&](PlayerId p, u16 bits) { return p == lead->second.second && up(bits); });
@@ -1395,9 +1508,11 @@ private:
             if (Leaves(Drawn(r.st.type), fights, sees, held)) to = best([&](PlayerId, u16 bits) { return fit(bits) && (bits & kEngaged); });
             if (to == kNobody && Leaves(false, fights, sees, held))
                 to = best([&](PlayerId p, u16 bits) { return fit(bits) && ((bits & (kEngaged | kNoticed)) || (dist(p) < 8 && d > 12)); });
+            if (to == kNobody && (fights || sees)) to = best([&](PlayerId p, u16 bits) { return fit(bits) && (bits & kEngaged) && TurnsTo(d, dist(p), held); });
             if (to == kNobody && held > 10000 && !fights) to = best([&](PlayerId p, u16 bits) { return fit(bits) && dist(p) + 15 < d; });
         }
         if (to == kNobody || !session::SetOwner(MakeKey(kEnemy, id), to)) return;
+        r.led[r.owner] = now;
         r.owner = to;
         r.held_ms = now;
         ++counters["handovers"];
@@ -1444,15 +1559,18 @@ private:
     std::unordered_set<u64> ambiguous_;
     std::unordered_map<u64, int> reported_;       // camp phases as told to the host
     std::vector<Inbox> inbox_;
-    std::unordered_map<u64, u8*> owed_;           // by ContentID: the entity of a brain still off
+    std::unordered_map<u64, std::pair<u8*, u8*>> owed_;   // by ContentID: the entity of a brain still off, and its walker
     std::unordered_map<u64, u64> healed_;         // camps stood up once more in this world, and when
     std::unordered_map<u64, Local> fallen_;       // dead here and the body gone, before everybody knew: only its numbers are of use
     std::map<u64, u64> orders_;                   // host: the orders in progress, and since when
     std::unordered_set<u64> buried_;              // dead here, and the body is gone: the next of that name is another one
     std::vector<u64> heal_;
     Guid area_told_;
+    std::vector<std::array<double, 3>> others_;   // where the other players in this area are
     u32 serial_ = 0, births_ = 0;
     double ms_ = 0;                               // the session's clock, once a frame
+    std::atomic<i64> spent_{0};                   // what this costs the game's frame, for the counters
+    int frames_ = 0;
     int drive_ = 1;                               // 0 off, 1 as needed, 2 always the heavy call
     float dt_ = 0;
     bool was_acting_ = false, marks_dirty_ = false, others_near_ = false, gap_load_ = false;
@@ -1506,16 +1624,17 @@ std::string Enemies::Command(const std::vector<std::string>& a) {
         for (auto& [cid, l] : locals_) if (Ready(l)) if (const double d = Dist(Pos(l.e), g_world.pos); d <= within) v.push_back({d, &l});
         std::sort(v.begin(), v.end());
         if (v.size() > 40) v.resize(40);
-        return Ok("\"enemies\":" + JsonList(v, [&](const auto& x) {
+        return Ok(Json().Num("ms", ms_, 0).Fields() + ",\"enemies\":" + JsonList(v, [&](const auto& x) {
             const Local& l = *x.second;
             const Rec* r = Of(l.id);
             const Gauge& g = GaugeOf(Life(l.comp), 0);
             const u8 d = Down(l);
             Json j;
-            j.Raw("id", Hex(l.id)).Raw("cid", Hex(l.cid)).Str("type", TypeName(l.type)).Num("dist", x.first, 1).Int("owner", r ? r->owner : -1).Bool("full", l.full).Bool("frozen", l.frozen).Bool("awake", l.awake)
+            j.Raw("id", Hex(l.id)).Raw("cid", Hex(l.cid)).Str("type", TypeName(l.type)).Num("dist", x.first, 1).Int("owner", r ? r->owner : -1).Bool("full", l.full).Bool("led", l.led).Bool("frozen", l.frozen).Bool("awake", l.awake)
                 .Num("life", g.value, 1).Num("max", g.max, 1).Int("defeat", d == kAlive ? -1 : d).Int("table", r && r->down() ? r->life.defeat : -1);
             if (l.camp) j.Raw("camp", Hex(l.camp));
-            j.Num("x", Pos(l.e)[0]).Num("y", Pos(l.e)[1]).Num("z", Pos(l.e)[2]).Str("guid", Str(l.guid)).Int("name", l.hash);
+            j.Num("x", Pos(l.e)[0]).Num("y", Pos(l.e)[1]).Num("z", Pos(l.e)[2]).Num("yaw", std::atan2(Forward(l.e)[1], Forward(l.e)[0]), 3).Str("guid", Str(l.guid)).Int("name", l.hash);
+            if (const auto at = LimbsAt(l.e); !at.empty()) j.Raw("limbs", JsonList(at, [](float f) { return Fmt("%.3f", f); }));
             if (r && r->has_pose) { const double t[3] = {r->to.pos[0] / 100.0, r->to.pos[1] / 100.0, r->to.pos[2] / 100.0}; const u8* v = r->to.seat == kDrives ? VehicleBy(r->to.ride) : nullptr; j.Num("off", Dist(t, Pos(v ? v : l.e))).Int("seat", r->to.seat).Bool("sits", VehicleOf(l.e)); }
             if (r && r->to.seat) j.Raw("ride", Hex(r->to.ride)).Bool("ride_here", VehicleBy(r->to.ride));
             if (const u8* v = VehicleOf(l.e)) j.Raw("in", Hex(VehicleName(v)));
@@ -1588,7 +1707,7 @@ std::string Enemies::Command(const std::vector<std::string>& a) {
         }
         if (!l) return Fail("it is not here");
         if (cmd == "freeze") {            // the brain alone, for a look without a session
-            if (!l->full) return Fail("this kind has no switch");
+            if (!l->led) return Fail("this kind has no switch");
             const bool on = a.size() < 3 || a[2] != "0";
             Switch(l->e, !on);
             return Ok(j.Fields());
