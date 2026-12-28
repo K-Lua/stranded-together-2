@@ -1,0 +1,56 @@
+# Tests that need two real games (run at the end of the round)
+
+long | net | the long test, 2 games and 6 phantoms, 45 min | #9, all | short version red: "campaign in host: here is not the table" (story)
+net_guest | net | a guest in his own game through loads and pauses | #24 #25 #26 | simulated players only
+net_pauses | net | growing pauses with a real guest | #24 | host side seen
+net_screens | net | the host loads while the guest is on the map, a page or in photo mode: he follows within seconds and can walk | follow-up "map open" | very sure for these: seen with one real guest and a host without a game
+spots_reset | net | the test spots load for two games | tests | one game seen
+ride | vehicles | two real players in one truck, each at the wheel once, the passenger's place at speed measured, the host's save and load | #18 | very sure: seen in 0.4.0, one game with players without one now
+ride_ends | vehicles | off at speed, truck broken, drowned, a scene, seen by both | #18 | fair: one side only by ride_alone, the scene not at all
+ride_more | vehicles | cases on back, hips and in the hands of riders in both pictures; the same engine sounds in both games; death at the wheel and beside | #18, look | fair: sounds and death one side by ride_alone, cases not at all
+truck_more | vehicles | (2 phantoms) a guest on the roof, a guest's hits on the host's truck count once, a truck asked for twice comes once | #18 | read in code, unit test for the hits
+wheels | vehicles | 16 rounds of getting on right at a wheel, truck, both sides | crash of 0.3.0 | wheel_contact (one game) is the proof, this is the everyday case
+vehicles | vehicles | each on his own bike at once, parked in one place for both | #18 | very sure: seen in 0.4.0
+camp_vehicles | vehicles | the vehicles of a camp are the same and stand the same in both games | #18 "enemy vehicles" | unsure: two had no match on 2026-12-27
+ride_cut | vehicles | (1 phantom) line of passenger and driver down for 20 s, then their game killed; he joins again while two ride | #18 | fair: driver without a game cut by ride_alone. NOT for the queue: it kills a game. In a turn: `sh build/round5/vehicles/own.sh ride_cut explore2 host,g1 1`
+enemies_camp | enemies | the bandits' camp as 0.4.0 has it: same places, deaths, knock-outs, alarm, handover to who is attacked | #11 | sure, seen in 0.3.0; handover rule new, seen with one game and a phantom
+enemies_kinds | enemies | dog, drone, bike, Neil, samurai, Higgs, octopus: one and the same in both games, a boss turns to everybody, dead for all | #11 #12 | each seen in one game
+enemies_made (needs kShareMade = true in enemies.cpp, off in 0.5.0) | enemies | one that only one game made stands in the other as well, and goes with it | #12 | seen in one game with a phantom as the maker
+enemies_mechs | enemies | the big mech (Deng) and a soldier dead at the same place in both games, with a picture of the body in the guest's game | #12 | likely: in one game it is put away by the game itself 5.4 s after its death and only its weapon lies there, so it was no difference
+enemies_quiet | enemies | tied up by one is tied up for all without an alarm, an alarm is everybody's | stealth | seen in one game
+enemies_area | enemies | a BT area: same boss, tar, end for both | BTs | seen in one game
+enemies_join | enemies | who starts his game in the middle of a BT area comes into the same fight and can end it | BTs | read in code only
+enemies_crew | enemies | one without a seat goes along where his seat is, with a picture | #12 | read in code only
+gadgets_two | gadgets | NEEDS st2.ini `[gear] lights = true` (off in 0.5.0) and a scan that sounds: lamp, scan, waiting grenades and Dollman of the host in the guest's game and the other way round | player.md 2, 6, 12, placed grenades | the line and the receiving side are tested with one game and phantoms; not proven: that a guest's own game tells it
+shelter | economy | animals brought, set free and a full shelter are the same in both games, brought at one moment too, and over the host's save | gap-world 5 | quite sure: each half seen live alone (host with phantoms, guest with a host without a game); the full shelter of 50 not at all
+broken | economy | what one player breaks is broken for both, stays over a load, whole again after five deliveries by anybody; pictures | gap-world 6 | quite sure by numbers: each half seen alone. By picture only a light that went out beside a thing of type 5: look at the pictures of this one
+looks | economy | hologram, music and spring settings chosen by either player are the same in both games, and over a load | gap-world 7 | quite sure for hologram and music (each half seen by numbers); spring and private room not at all
+signs | economy | signs put up and taken away by either player are the same for both, and over a load | "not looked at" of economy | quite sure: each half seen live with pictures
+garage (needs `kShared = true` in vehicle_garage.hpp) | garage | a guest stores the host's bike by his own menu, it lasts through a load, both take it at one moment and one comes out, recycling is seen by both | gap-world 3 | see the report of garage: the host's side by garage_host (one game, 2 phantoms), the guest's menu not at all
+garage_more (needs `kShared = true`) | garage | a bike stored with cargo while the guest's line is cut (command `cut 14`), painted, taken out in its colour, by the monorail through a load | gap-world 3 | fair: lost and repeated words by garage_host, a guest's own menu and cargo not at all
+friends | status | two real players see at each other's name health and Ring Terminal, and get each other's likes with the game's button | points 3, 4, 8 of player.md | fair to good: one game with players without one shows every sign and a like in both directions (names, status, likes)
+hand_weapon | look | the host puts away the weapon held at the start and after a load: the guest sees an empty hand | launcher in the hand | one game sure (test body: hand empty in all pictures, 2 to 4 pieces a start would have stayed)
+mech_weapons | look | lasting effects of ghost mechs' weapons in the game that does not lead them | #31 | not seen at all yet
+craters | world | who joins while a crater is held closed has it closed, with what stands in it | #19, known fault | read in code, the rule only; medium
+twomaps | world | 5.5 min on two maps, both drive and put cargo down; level and road by a guest over there, after a save | #19, known fault | level and road: other_map_host with a simulated guest; the driving apart: not seen
+roads | world | a road wears, falls, is built again by a guest; the two road guards of 0.4.0 | #19 | passed before the guards were added
+trains | world | the monorail's trains at the same place in both games, also after one stood still | #19, known fault | unit tested only; medium
+stocks | world | one stock for all, terminal take-back, two at once, a guest's crystals over a load and back to an older save | #19, materials | host side: stocks_host, one_world; a guest's side not seen
+ship | world | the ship at the same place whoever sails it, places opened by a guest | #19, ship | the following: ship_host with the fact alone
+disasters | world | all 14 kinds of weather and a quake of each player side by side, pictures | #19, never seen | shared facts and weather; read in code
+far_apart | world | six players far apart, visits by a real guest (2 games, 4 phantoms) | #19, never seen | far_apart_host
+pickups | world | crystals and pickups: each his own, floods by the hour | #19 | ids seen equal
+senses | senses | the host hears and sees a real guest step, his dirt, his hits, who speaks | player.md 1, 5, 9, 11 | the same code shown on the test body and with 7 simulated players (senses_friends); only a real guest's own measuring of dirt and effects is not seen
+story_steps | story | a step begun, ended, put off by a menu and begun a second time in both games; nobody stays stuck | #13, review-1 findings 1-4, 6 | way back proven at the host with one game, the guest's side only unit-tested
+order_offline | story | orders a guest ends, gives up and begins while his line is down stand so for everybody afterwards | #13, for-story "never told" (high) | read in code only
+lost_orders | story | orders for lost cargo of the host and of a guest are the same order in both games, and end for both | #13 | host's side proven with one game
+story_long | story | the host answers after more than 5 minutes, and the guest's question still counts | #13 | read in code only
+progress | progress | a guest's grade, likes, skills, training, music, presets are his after the host's save and load, the host's stay the host's, an order counts once in each game, a change of the difficulty reaches him | points 4 and 9 of gaps/world.md | high for the guest: run 20261228-042039-guest_alone, one real guest and a host without a game: all of his came back after two loads, once with a damaged file, five changes of the difficulty came in 0.7 s at most. Open: that the real host's numbers stay, an order that both end, the difficulty read from a real host's menu
+facts_objects | progress | the facts of single objects are the same in both games after orders, buildings, vehicles, a load | point 8 of gaps/world.md | open: one game looked at (job facts_one): of 7834 such facts two orders, a postbox and a truck changed two, the ship none
+cargo | cargo | pieces from hand to hand between two real games, both grab one at once, one holder | #16 | very sure: seen in 0.3.0 and 0.4.0; ten races of a host and two players without a game in this round
+cargo_loads | cargo | a piece the guest picks up in the first moments after a load stays his; a delivery is undone in both games by an older save; who joins while a loaded truck drives sees the load on it | #16 | fair: rules unit-tested, the host's side of the older save by cargo_alone (one game); joining at a moving truck not at all
+cargo_guest | cargo | NOT for 0.5.0 as released: needs the constants at the top of cargo.cpp set to true. A guest pulls, rides and ties a floating carrier, both grab it at once, a guest pulls the coffin board, a body on both backs, a piece of an order both want keeps its number, a guest's throw into the river | #16 | fair to good: cart seen from the host's side by carts, river by cargo_river; the guest's own hands on cart and board read in code only
+voice | voice | NEEDS `[voice] friends=1` in st2.ini (off by default since the freeze): each real game hears the other's Sam once, from his place, and nobody hears Tomorrow, before and after a load; first shows that 0.4.0 shared nothing | user wish "Tomorrow does not sound like Sam", points 1, 2, 4 | sending and hearing are tested apart with one game and seven phantoms (voice_alone); a real guest never spoke or heard
+(story: lost_orders and story_alone need the setting campaign.lost_orders=1, order_offline needs campaign.offline_orders=1; both are off by default since the freeze)
+
+Freeze of 0.5.0, world: `stocks`, `ship`, `trains` and the roads/levels part of `twomaps` are switched off by default. Both games need `[stocks] on=1`, `[ship] on=1`, `[trains] on=1`, `[structures] other_map=1` in st2.ini for these tests (docs/live-world.md).
