@@ -202,6 +202,7 @@
 {"MarkerIcon_Size", 0x17CC0B0, "48 89 6C 24 18 48 89 74 24 20 57 48 81 EC 80 00 00 00 48 63 EA 48 8B F1", 0, 0},
 {"MarkerIcons_Add", 0x17CD3E0, "40 55 53 56 41 56 48 8D AC 24 78 FF FF FF", 0, 0},
 {"MarkerIcons_Rebuild", 0x17C6060, "48 89 5C 24 10 48 89 74 24 18 57 41 54 41 55 41 56 41 57 B8 40 77 00 00", 0, 0},
+{"MarkerLines_Rebuild", 0xC0C4B0, "40 55 53 56 57 41 56 48 8D 6C 24 C0 48 81 EC 40 01 00 00 8B 81 38 76 00 00", 0, 0},
 {"MarkerManagerPtr", 0x623E638, "48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 89 B3 50 06 00 00", 3, 7},
 {"MarkerManager_Find", 0xC05BA0, "0F B6 C2 4C 63 8C 81 24 75 00 00 45 85 C9", 0, 0},
 {"Marker_BuildTitle", 0x16CBA90, "4C 8B DC 55 56 57 49 8D AB 38 FF FF FF", 0, 0},
