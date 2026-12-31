@@ -42,6 +42,7 @@ enum ObjType : u8 {
     kSigns = 93,                // made from its kind and place: a sign a player put up; 0: their sum
     kBroken = 94,               // 0 to 127: broken things of the level, some in each row; 128: their sum; 129: the animals in the shelter
     kLooks = 95,                // a structure's number: hologram, music and the like
+    kTar = 97,                  // made(player, n): a pool of tar around that player, out of which hunters come
     kRules = 99,                // 0: how hard the host's game is
     kGarage = 96,               // a vehicle in a garage; 0: the whole list is there, and of which world
 };

@@ -4,6 +4,7 @@
 #include "mod/features/ride_rules.hpp"
 #include "mod/features/vehicle_rules.hpp"
 #include "mod/features/world_rules.hpp"
+#include "mod/features/world_tar_rules.hpp"
 
 using namespace st2;
 using namespace st2::shared_world;
@@ -169,6 +170,14 @@ static void Together() {
     CHECK(before == 1 && ride::Eased(ride::kInFrom, ride::kInFrom, ride::kInTo) == 0);
 }
 // A bike that slid a metre on a slope is put back, but not for ever.
+static void Tar() {
+    tar::Wire w{{1, 2, 3}, 4, 200}, moved = w, bad = w;
+    moved.pos[0] += 0.5;
+    bad.pos[1] = std::nan("");
+    CHECK(tar::Sane(w) && !tar::Sane(bad) && !tar::Sane({}) && !tar::Told(w, w) && tar::Told(w, moved));
+    bad = w; bad.range = 500;
+    CHECK(!tar::Sane(bad) && std::abs(tar::Radius(10) - 10.15f) < 0.001f);
+}
 static void Resting() {
     CHECK(RestAgain(true, 0.5, 0, 0, 0) && RestAgain(true, 0, 0.2f, 0, 0) && !RestAgain(true, 0.2, 0, 0, 0));
     CHECK(!RestAgain(false, 1, 0, 1000, 0) && RestAgain(false, 1, 0, 5000, 2) && !RestAgain(false, 1, 0, 5000, 3) && !RestAgain(false, 0.2, 0, 60000, 0));
@@ -250,4 +259,4 @@ static void Stores() {
     CHECK(InOrder(true, HeardBefore(heard, 6, 1), 2) == Word::early && InOrder(true, HeardBefore(heard, 6, 1), 1) == Word::counts);      // the first was lost
     CHECK(InOrder(true, HeardBefore(heard, 5, 1), 9) == Word::counts && InOrder(true, HeardBefore(heard, 5, 1), 8) == Word::again);
 }
-int main() { Stores(); TrainsInStep(); SavedBeside(); OnTheRoof(); HitsTold(); Resting(); Together(); Creators(); Hits(); Areas(); ComingBack(); TwoAtOnce(); Structures(); Tracks(); OnAVehicle(); std::printf("ok\n"); }
+int main() { Tar(); Stores(); TrainsInStep(); SavedBeside(); OnTheRoof(); HitsTold(); Resting(); Together(); Creators(); Hits(); Areas(); ComingBack(); TwoAtOnce(); Structures(); Tracks(); OnAVehicle(); std::printf("ok\n"); }
