@@ -235,6 +235,7 @@ holder's feet) before a save, or keep guests from writing campaign saves at all.
 - **Saving**: a parked piece is written as lying next to its carrier, so a save never swallows cargo.
 - **Loading**: on the host his world counts, except for what others carry. A guest drops all bindings and follows the table.
 - **Leaving**: what a player carried lies in a ring where he was last seen. A crashed player keeps it for the 5 minutes in which he may come back.
+  The host also writes it down (`saves\belongings-*.st2`, by the player's name), and gives it back when he returns: from the ground if it still lies there, made anew if the save is older than the piece.
 - **Delivery** runs in the game of the player at the terminal. The ids of Deliver make those pieces `gone(delivered)` everywhere, counted once per piece by the host.
 - **8 players**: every rule is per PlayerId. Another player costs parked records, and they count towards the limits per category (+0x2434a).
 

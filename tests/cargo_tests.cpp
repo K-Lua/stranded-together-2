@@ -3,6 +3,7 @@
 
 #include "check.hpp"
 #include "mod/features/cargo_flight_rules.hpp"
+#include "mod/features/cargo_owned.hpp"
 #include "simnet.hpp"
 
 using namespace st2;
@@ -403,4 +404,31 @@ static void Rows() {
     kind.mission = 3;                            // whose order it is counts as well
     CHECK(RowHash(1, kind, On(2, 55)) != a);
 }
-int main() { Names(); Rolls(); Taken(); Equipment(); Births(); Carts(); Down(); Trucks(); Rows(); Flight(); Narrow(2); Narrow(50); std::printf("ok\n"); }
+// A guest's things while he is away.
+static void Belongings() {
+    const u64 order = 5ull << 32 | 7;
+    const auto thing = [](u64 net, u64 host_id, u64 mission = 0, u8 flags = 0, u8 slot = 1) { Owned o; o.net = net; o.st.where = kPlayer; o.st.holder = 1; o.st.slot = slot; o.st.flags = flags; o.st.ammo[2] = 9; o.kind.name = 77; o.kind.host_id = host_id; o.kind.mission = mission; return o; };
+    const std::vector<Owned> all = {thing(10, 10), thing(MadeId(1, 5), 60), thing(MadeId(1, 6), 0, 0, kGearCopy, 12)};
+    OwnedHead h, back;
+    h.campaign = 5; h.life = 6;
+    Bytes b = PackOwned(h, all);
+    const auto again = UnpackOwned(b, back);
+    CHECK(again && again->size() == 3 && back.campaign == 5 && back.life == 6 && OwnedMark(*again) == OwnedMark(all) && (*again)[2].st.ammo[2] == 9);
+    CHECK(UnpackOwned(PackOwned(h, {}), back) && !UnpackOwned({}, back));
+    b[b.size() - 3] ^= 1; CHECK(!UnpackOwned(b, back));
+    b[b.size() - 3] ^= 1; b.pop_back(); CHECK(!UnpackOwned(b, back));
+    std::vector<Owned> worn = all; worn[0].st.cond[1] = 3; CHECK(OwnedMark(worn) == OwnedMark(all));
+    worn[0].st.slot = 4; CHECK(OwnedMark(worn) != OwnedMark(all));
+
+    State ground = Lies(3), his = thing(10, 10).st, shelf = On(kShelf, 9);
+    CHECK(HowBack(all[0], &ground, true, 50) == Back::take && HowBack(all[0], &ground, false, 50) == Back::take);      // it lay where he was
+    CHECK(HowBack(all[0], &his, true, 50) == Back::leave && HowBack(all[0], &shelf, false, 50) == Back::leave);        // somebody has it
+    CHECK(HowBack(all[0], nullptr, true, 50) == Back::leave && HowBack(all[0], nullptr, false, 50) == Back::leave);    // used up meanwhile: not a second time
+    CHECK(HowBack(all[1], nullptr, false, 50) == Back::make && HowBack(all[1], &ground, false, 50) == Back::make);     // the save is older; that number is another piece now
+    CHECK(HowBack(all[1], nullptr, true, 50) == Back::leave && HowBack(thing(60, 60, order), nullptr, false, 50) == Back::leave);
+    CHECK(HowBack(all[2], nullptr, true, 50) == Back::make && HowBack(all[2], nullptr, false, 50) == Back::make);      // what he wore is in no save
+    const State in = InHisHands(thing(1, 1, 0, 0, 9).st, 3, 200);
+    CHECK(in.where == kPlayer && in.holder == 3 && in.slot == 1 && in.area == 200);
+}
+
+int main() { Belongings(); Names(); Rolls(); Taken(); Equipment(); Births(); Carts(); Down(); Trucks(); Rows(); Flight(); Narrow(2); Narrow(50); std::printf("ok\n"); }
