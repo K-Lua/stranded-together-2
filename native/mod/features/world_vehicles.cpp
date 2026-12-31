@@ -977,7 +977,7 @@ private:
         for (auto it = riders_.begin(); it != riders_.end();) {
             const auto [k, who] = *it++;
             const auto r = rows_.find(k);
-            const bool goes = r == rows_.end() || r->second.id.gone || r->second.pose.driver == kNobody;
+            const bool goes = r == rows_.end() || r->second.id.gone;
             if (who == self && (in == rows_.end() || r != in)) {   // he got off
                 if (session::Host()) NoRider(k);
                 else if (ask) { beside_ms_ = now; Say(kLeftBeside, k); }
@@ -991,14 +991,17 @@ private:
         ride::Company(mine && mine != v && std::any_of(riders_.begin(), riders_.end(), [&](const auto& x) { const auto r = rows_.find(x.first); return r != rows_.end() && r->second.v == mine; }));
         if (!v) { alone_ms_ = 0; return; }
         const auto rider = in == rows_.end() ? riders_.end() : riders_.find(in->first);
-        if (in == rows_.end() || in->second.id.gone || in->second.pose.driver == kNobody || in->second.owner == self) {
+        // The driver getting off does not end it: his passenger stays, with nobody's hands on the wheel, until he gets off himself.
+        const bool driven = in != rows_.end() && in->second.pose.driver != kNobody && in->second.owner != self;
+        if (in == rows_.end() || in->second.id.gone) {
             if (!alone_ms_) alone_ms_ = now;
-            if (now - alone_ms_ > 300) GetOff(now);    // the driver got off or is not here any more
+            if (now - alone_ms_ > 300) GetOff(now);    // the truck is gone
             return;
         }
         alone_ms_ = 0;
-        ride::Follow(ride::Unpack(in->second.pose.controls));
+        ride::Follow(driven ? ride::Unpack(in->second.pose.controls) : ride::Controls{});
         if (rider != riders_.end() && rider->second != self) GetOff(now);
+        else if (rider == riders_.end() && !driven) return;      // nobody to sit beside yet: he is asked for as soon as there is
         else if (rider == riders_.end() && session::Host()) SetRider(in->first, self);
         else if (rider == riders_.end() && ask) { beside_ms_ = now; Say(kBeside, in->first); }
     }
