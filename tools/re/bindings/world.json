@@ -1,5 +1,13 @@
 [
  {
+  "name": "Gimmick_ActivatePhysics",
+  "kind": "func",
+  "va": "0x141ea3dd0",
+  "proto": "void(double pos[3] rcx, float radius xmm1, sound* r8 or 0, bool kind1 r9b, bool kind2, bool kind3, bool kind4)",
+  "confidence": "likely",
+  "note": "script ActivatePhysicsGimmick, its only caller (0x141eb01a0). Sets every loaded physics gimmick of these kinds within the radius moving; the sound plays at the place when there was one. The pieces of an avalanche are of kind 2 and are the only ones that the memory of broken things leaves out (0x141e3ff5b, DSSharedGimmickExtraData +0x3b)"
+ },
+ {
   "name": "ConstructionManagerPtr",
   "kind": "global",
   "va": "0x14623ead8",
