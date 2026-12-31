@@ -231,6 +231,7 @@
 {"MissionRequestReset", 0x13EFB60, "48 85 D2 0F 84 ?? ?? ?? ?? 48 89 74 24 18 57 48 83 EC 40 48 89 5C 24 50", 0, 0},
 {"MissionRequestStartInSection", 0x13EF8B0, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 40 80 7C 24 70 00 49 8B F1", 0, 0},
 {"MissionRequestSuccess", 0x13EFC00, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 56 41 57 48 83 EC 40 45 8B F0 48 8B EA 48 8B F1", 0, 0},
+{"MissionResult_Close", 0x180B0A0, "4C 8B DC 53 55 57 48 83 EC 50 48 8B 51 08", 0, 0},
 {"MissionResumeFrom100", 0x13985E0, "40 56 48 83 EC 20 4C 8B 52 28 48 8B F2", 0, 0},
 {"MissionResumeFrom90", 0x1398240, "40 53 48 83 EC 20 4C 8B 52 28 48 8B DA", 0, 0},
 {"MissionStart", 0x1395CC0, "48 85 D2 0F 84 ?? ?? ?? ?? 55 53 41 56 48 8D AC 24 60 F0 FF FF", 0, 0},
