@@ -15,6 +15,7 @@
 #include "players_bodies.hpp"
 #include "players_voice_tap.hpp"
 #include "world_common.hpp"
+#include "world_holograms.hpp"
 #include "world_holograms_rules.hpp"
 
 namespace st2 {
@@ -23,6 +24,7 @@ using namespace shared_world;
 constexpr u8 kHologram = 98;                   // made(player, 0 to 2)
 constexpr u16 kEvHologram = 232;
 constexpr double kLate = 150;                  // ms: as far behind as a friend's body
+constexpr double kMouth = 1.6;                 // metres above where it stands
 
 bind::Var<u8*> Entities{"holograms", "EntityManagerPtr"};
 bind::Fn<u8*(void* unused, const Guid* id)> FindEntity{"holograms", "FindEntityByGuid"};
@@ -31,6 +33,13 @@ bind::Fn<u8*(void* container, const void* type)> FindComponent{"holograms", "Ent
 bind::Fn<void(u8* e, u8 on)> SetVisible{"holograms", "Entity_SetVisible"};
 bind::Fn<void(u8* e, u8 rate)> SetRate{"holograms", "Entity_SetUpdateFrequency"};
 bind::Fn<void(u8* e, bool a, bool b)> Wake{"holograms", "EntityRequestWake"};
+bind::Fn<void(u8* e, const bodies::Transform* t)> SetTransform{"holograms", "EntitySetWorldTransform"};
+bind::Fn<void(u8* e)> Propagate{"holograms", "EntityPropagateTransform"};
+bind::Fn<u8*(void* sound, const double* at)> SoundAt{"holograms", "Sound_At"};
+bind::Fn<u64(u8* system, u8** sound)> SoundSubmit{"holograms", "Sound_Submit"};
+bind::Fn<void(u8* sound, const double* at)> SetPosition{"holograms", "SoundInstance_SetPosition"};
+bind::Fn<void(void* object)> Release{"holograms", "RefObject_Release"};
+bind::Var<u8*> SoundSystem{"holograms", "SoundSystemPtr"};
 bind::Var<SRWLOCK> TreeLock{"holograms", "g_EntityTreeLock"};
 bind::Var<u8> ModelTable{"holograms", "SkinnedModel_vt"}, TTalk{"holograms", "RTTI_DSTalkComponent"};
 
@@ -133,6 +142,7 @@ public:
         voice_tap::on = on_ && g_world.in && Acting();
         if (!on_ || !g_world.in || !Acting()) {
             for (auto& [key, r] : rows_) Leave(r);
+            Voices();
             if (!g_world.in || !on_) { Silence(); lines_.clear(); voice_tap::Take(); }
             return;
         }
@@ -151,6 +161,7 @@ public:
             if (age < 2000) Say(*i); else ++counters["lines_too_late"];
             i = lines_.erase(i);
         }
+        Voices();
     }
     void After(float) override {
         if (!on_ || !g_world.in || !Acting()) { Silence(); return; }
@@ -181,11 +192,13 @@ public:
     }
 
 private:
-    struct Mine { holo::Who who; Guid speaker; ObjKey key = 0; u64 seen_ms = 0, told_ms = 0; };
+    struct Mine { holo::Who who; holo::At at; Guid speaker; ObjKey key = 0, told_at = 0; u64 seen_ms = 0, told_ms = 0; };
     struct Row {
         holo::Who who;
-        std::array<Bytes, holo::kFields - 1> joints;
-        bool fresh = false, over = false, shown = false;
+        std::array<Bytes, 2> joints;
+        holo::At at;
+        bodies::Transform home;                        // where it stood before
+        bool has_at = false, fresh = false, over = false, shown = false;
         Guid here;                                     // its name in this game
         std::unique_ptr<bodies::PosedPiece> posed;
         u64 look_ms = 0;
@@ -229,9 +242,14 @@ private:
         o.told_ms = now;
         const pose::PiecePose p = holo::PoseOf(joints.data(), rest, pose::kJoints);
         auto parts = pose::Write({{u8{1}, &p}});
-        if (parts.size() > holo::kFields - 1) { ++counters["too_big"]; return true; }
-        parts.resize(holo::kFields - 1);
-        for (unsigned f = 1; f < holo::kFields; ++f) session::Set(o.key, f, parts[f - 1]);
+        if (parts.size() > 2) { ++counters["too_big"]; return true; }
+        parts.resize(2);
+        for (unsigned f = 1; f < 3; ++f) session::Set(o.key, f, parts[f - 1]);
+        holo::At at;
+        const bodies::Transform& t = At<bodies::Transform>(e, 0xE8);
+        std::copy_n(t.pos, 3, at.pos);
+        std::copy_n(t.rot, 9, at.rot);
+        if (at != o.at || o.told_at != o.key) { session::Put(o.key, 3, at); o.at = at; o.told_at = o.key; }
         return true;
     }
     static void End(Mine& o) { if (o.key) session::Remove(o.key); o.key = 0; }
@@ -247,7 +265,8 @@ private:
         r.over = false;
         holo::Who w;
         if (!u.data.empty() && Load(u.data[0], w) && holo::Sane(w) && w != r.who) { Leave(r); r.who = w; r.here = {}; }
-        for (unsigned f = 1; f < holo::kFields && f < u.data.size(); ++f) if (r.joints[f - 1] != u.data[f]) { r.joints[f - 1] = u.data[f]; r.fresh = true; }
+        for (unsigned f = 1; f < 3 && f < u.data.size(); ++f) if (r.joints[f - 1] != u.data[f]) { r.joints[f - 1] = u.data[f]; r.fresh = true; }
+        if (holo::At at; u.data.size() > 3 && Load(u.data[3], at) && holo::Sane(at, r.who)) { r.at = at; r.has_at = true; }
     }
     // The one that is meant, in this game.
     Guid Find(const holo::Who& w) {
@@ -279,14 +298,19 @@ private:
                 r.posed->Set(std::move(p));
             }
         }
-        if (!r.posed) return;
+        if (!r.posed || !r.has_at) return;
         if (Asleep(e)) Wake(e, true, true);
         if (!r.shown) {
             r.shown = true;
+            r.home = At<bodies::Transform>(e, 0xE8);
             SetRate(e, 6);
             ++counters["shown"];
             Log("holograms: %s is shown, %.0f m away", Str(r.here).c_str(), metres);
         }
+        bodies::Transform t = r.home;
+        std::copy_n(r.at.pos, 3, t.pos);
+        std::copy_n(r.at.rot, 9, t.rot);
+        if (std::memcmp(&At<bodies::Transform>(e, 0xE8), &t, offsetof(bodies::Transform, pad)) != 0) { SetTransform(e, &t); Propagate(e); }
         Display(e, true);
     }
     void Leave(Row& r) {
@@ -294,25 +318,56 @@ private:
         r.fresh = true;
         u8* e = r.shown && g_world.in ? FindEntity(nullptr, &r.here) : nullptr;
         r.shown = false;
-        if (e && bodies::Usable(e)) Display(e, false);
+        if (e && bodies::Usable(e)) {
+            Display(e, false);
+            SetTransform(e, &r.home);
+            Propagate(e);
+        }
     }
-    // It says it itself: then its lips move, and the sound comes from it.
+    // Its own talk component turns a line down that no scene gave it (seen in the game). So the line is played where its mouth is.
     void Say(const holo::Line& l) {
         for (const auto& [key, r] : rows_) {
             if (!r.shown || r.who.id != l.who.id) continue;
-            u8* e = FindEntity(nullptr, &r.here);
-            u8* talk = e && bodies::Usable(e) ? TalkOf(e) : nullptr;
-            if (!talk) return;
-            if (!l.sentence) return;                   // the next line cuts this one, and the end of the scene hides who says it
+            Hush(key);                                  // it has one mouth
+            if (!l.sentence) return;
             u8* s = FindObject(nullptr, &l.sentence);
-            if (!s || std::strcmp(TypeName(s), "SentenceResource") != 0 || !At<void*>(s, 0x38)) { ++counters["line_not_here"]; return; }
-            bool said = false;
-            if (!Guarded("a hologram's line", [&] { said = Call<bool>(talk, 0x68, s, 0); })) { ++counters["line_faults"]; return; }
-            ++counters[said ? "lines_said" : "lines_refused"];
+            u8* resource = s && !std::strcmp(TypeName(s), "SentenceResource") ? At<u8*>(s, 0x38) : nullptr;
+            if (!resource) { ++counters["line_not_here"]; return; }
+            double at[3];
+            Mouth(r, at);
+            u8* sound = SoundAt(resource, at);
+            if (!sound) { ++counters["no_sound"]; return; }
+            InterlockedIncrement(&At<volatile LONG>(sound, 8));
+            Call<void>(sound, 0x90);
+            u8* given = sound;
+            SoundSubmit(*SoundSystem, &given);
+            speaking_[key] = {sound, NowMs()};
+            ++counters["lines_said"];
             return;
         }
         ++counters["lines_of_nobody"];
     }
+    static void Mouth(const Row& r, double* at) { std::copy_n(r.at.pos, 3, at); at[2] += kMouth; }
+    void Hush(ObjKey key) {
+        const auto i = speaking_.find(key);
+        if (i == speaking_.end()) return;
+        Call<void>(i->second.sound, 0x138, 50);
+        Release(i->second.sound);
+        speaking_.erase(i);
+    }
+    void Voices() {
+        for (auto i = speaking_.begin(); i != speaking_.end();) {
+            const auto [key, v] = *i++;
+            const auto r = rows_.find(key);
+            const bool over = NowMs() - v.t > 500 && !Call<bool>(v.sound, 0x38) && !Call<bool>(v.sound, 0x48);
+            if (over || r == rows_.end() || !r->second.shown) { Hush(key); continue; }
+            double at[3];
+            Mouth(r->second, at);
+            SetPosition(v.sound, at);
+        }
+    }
+    struct Speaking { u8* sound; u64 t; };
+    std::map<ObjKey, Speaking> speaking_;
 
     bool on_ = false;
     u64 look_ms_ = 0;
@@ -321,4 +376,5 @@ private:
     std::deque<holo::Line> lines_;
 } g_holograms;
 }  // namespace
+bool holograms::PlaceOf(const double* pos) { return g_world.in && !Near(pos, 10).empty(); }
 } // namespace st2

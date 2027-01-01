@@ -9,6 +9,7 @@
 
 #include "campaign.hpp"
 #include "campaign_rules.hpp"
+#include "world_holograms.hpp"
 #include "world_rules.hpp"
 
 namespace st2::campaign {
@@ -328,13 +329,20 @@ private:
         const u8* res = instance ? At<u8*>(instance, 0x58) : nullptr;
         const i32 n = res ? At<i32>(res, 0x28) : 0;
         u8** v = n > 0 ? At<u8**>(res, 0x30) : nullptr;
+        bool linked = false;
         for (i32 k = 0; v && k < n && k < 1000; ++k) {
             const u8* s = v[k] && Is(v[k], "SequenceNetworkSequenceNode") ? At<u8*>(v[k], 0x20) : nullptr;
             const i32 cast = s ? At<i32>(s, 0x1D0) : 0;
             u8** who = s ? At<u8**>(s, 0x1D8) : nullptr;
-            for (i32 i = 0; who && i < cast && i < 200; ++i) if (who[i] && Is(who[i], "DSConstructionSequenceEntityVariable")) return true;
+            for (i32 i = 0; who && i < cast && i < 200; ++i) {
+                if (!who[i]) continue;
+                if (Is(who[i], "DSConstructionSequenceEntityVariable")) return true;
+                linked |= Is(who[i], "DSLinkedSequenceEntityVariable");
+            }
         }
-        return false;
+        // Most talks name only who speaks, and he is there already: the hologram of this place.
+        const u8* carrier = linked ? At<const u8*>(instance, 0xF0) : nullptr;
+        return carrier && holograms::PlaceOf(&At<double>(carrier, 0xE8));
     }
     static u8* NodeOf(const u8* instance, const Guid& node) {
         const u8* res = At<u8*>(instance, 0x58);

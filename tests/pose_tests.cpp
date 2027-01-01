@@ -301,6 +301,10 @@ static void Hologram() {
     st2::holo::Who w{{1, 2}, {3, 4}, {10, 20, 30}, 100}, bad = w;
     bad.pos[2] = std::nan("");
     CHECK(st2::holo::Sane(w) && !st2::holo::Sane(bad) && !st2::holo::Sane({}));
+    st2::holo::At at, far_away, bent;
+    at.pos[0] = 11; at.pos[1] = 22; at.pos[2] = 30;                 // taken out of its place by the scene
+    bent = far_away = at; far_away.pos[0] = 90; bent.rot[0] = 3;
+    CHECK(st2::holo::Sane(at, w) && !st2::holo::Sane(far_away, w) && !st2::holo::Sane(bent, w));
     const double near_by[3] = {10.5, 20, 30}, other[3] = {12, 20, 30};
     CHECK(st2::holo::SameSpot(w.pos, near_by) && !st2::holo::SameSpot(w.pos, other));
 }
