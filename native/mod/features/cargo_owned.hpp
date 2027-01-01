@@ -12,13 +12,16 @@ namespace st2::cargo {
 
 #pragma pack(push, 1)
 struct Owned { u64 net = 0; State st; Kind kind; };
-struct OwnedHead { u32 mark = 0x424F5453, size = sizeof(Owned), count = 0; u64 campaign = 0, life = 0, sum = 0; };   // life: which world of which start of the host's game the numbers are from
+struct LeftAt { double pos[3]{}; u16 area = 0; u8 known = 0; };
+// life: which world of which start of the host's game the numbers are from. at: where his things lie in a save: of his last visit, and since he left.
+struct OwnedHead { u32 mark = 0x434F5453, size = sizeof(Owned), count = 0; u64 campaign = 0, life = 0; LeftAt at[2]; u64 sum = 0; };
 #pragma pack(pop)
 constexpr std::size_t kMostOwned = 256;
 
+inline u64 SumOf(OwnedHead h, const std::vector<Owned>& all) { h.sum = 0; return Hash(all.data(), all.size() * sizeof(Owned), Hash(&h, sizeof h)); }
 inline Bytes PackOwned(OwnedHead h, const std::vector<Owned>& all) {
     h.count = static_cast<u32>(all.size());
-    h.sum = Hash(all.data(), all.size() * sizeof(Owned), h.campaign ^ h.life);
+    h.sum = SumOf(h, all);
     Bytes b(sizeof h + all.size() * sizeof(Owned));
     std::memcpy(b.data(), &h, sizeof h);
     if (!all.empty()) std::memcpy(b.data() + sizeof h, all.data(), all.size() * sizeof(Owned));
@@ -31,7 +34,7 @@ inline std::optional<std::vector<Owned>> UnpackOwned(const Bytes& b, OwnedHead& 
     if (h.mark != good.mark || h.size != good.size || h.count > kMostOwned || b.size() != sizeof h + h.count * sizeof(Owned)) return {};
     std::vector<Owned> all(h.count);
     if (h.count) std::memcpy(all.data(), b.data() + sizeof h, h.count * sizeof(Owned));
-    if (h.sum != Hash(all.data(), all.size() * sizeof(Owned), h.campaign ^ h.life)) return {};
+    if (h.sum != SumOf(h, all)) return {};
     return all;
 }
 // Without what changes all the time: the condition of his boots is no reason to write a file.
@@ -77,16 +80,14 @@ inline State LaidOut(State s) {
     return s;
 }
 inline bool OfAnOrder(const Kind& k) { return (k.mission & 0x1FFFFFFF) && (k.mission >> 32 & 0x3F); }
-// Which of the pieces that lie on the ground are still the heap he left behind? What the host has carried elsewhere is where he wants it.
-inline std::vector<bool> Heap(const std::vector<State>& all) {
+// Which of the pieces that lie on the ground are still the heap he left behind? What the host has carried elsewhere, all of it or some, is where he wants it.
+constexpr double kHeapReach = 10;           // metres: they are laid out in rings
+inline std::vector<bool> Heap(const std::vector<State>& all, const LeftAt (&at)[2]) {
     std::vector<bool> in(all.size());
-    std::size_t most = 0, middle = 0;
-    const auto beside = [&](const State& a, const State& b) { return a.area == b.area && Dist(a.pos, b.pos) < 6; };
-    for (std::size_t i = 0; i < all.size(); ++i) {
-        const auto n = static_cast<std::size_t>(std::count_if(all.begin(), all.end(), [&](const State& s) { return beside(all[i], s); }));
-        if (n > most) { most = n; middle = i; }
-    }
-    for (std::size_t i = 0; i < all.size(); ++i) in[i] = beside(all[middle], all[i]);
+    for (std::size_t i = 0; i < all.size(); ++i) in[i] = std::any_of(at, at + 2, [&](const LeftAt& l) {
+        const double pos[3] = {l.pos[0], l.pos[1], l.pos[2]};      // the file's are packed
+        return l.known && l.area == all[i].area && Dist(all[i].pos, pos) < kHeapReach;
+    });
     return in;
 }
 

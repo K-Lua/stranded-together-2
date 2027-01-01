@@ -123,6 +123,7 @@ std::atomic<bool> g_quiet{false};
 std::mutex g_mutex;
 struct SavedPlace { Transform t; u16 area; };
 std::unordered_map<u64, SavedPlace> g_parked;      // local id -> where a save shall say it lies
+std::unordered_map<u64, SavedPlace> g_laid;        // the same pieces: where the last save says it
 std::unordered_set<u64> g_copies;                  // host, local ids: guests' equipment lying about, and what they delivered a moment ago; no save shall hold it
 std::vector<u64> g_delivered;                      // local ids, from the hook to After
 std::unordered_set<u64> g_led;                     // local ids of pieces that somebody else's game moves
@@ -136,7 +137,7 @@ void (*o_damage)(u8*, void*);
 
 u64 OnLoad(u8* unset, void* stream) {     // the game calls it without its first argument
     const u64 r = o_load(unset, stream);
-    { std::lock_guard l(g_mutex); g_parked.clear(); g_copies.clear(); }      // the same ids now name other pieces, session or not
+    { std::lock_guard l(g_mutex); g_parked.clear(); g_laid.clear(); g_copies.clear(); }      // the same ids now name other pieces, session or not
     u8* mgr = ManagerPtr ? *ManagerPtr : nullptr;
     if (!mgr) return r;
     g_saved_serial = At<u64>(mgr, 0x242C0);        // ids below it are the save's, above it are made here
@@ -169,6 +170,7 @@ u64 OnBuildSaved(u8* out, u8* bag) {
     At<u16>(out, 0x140) = it->second.area;
     At<u16>(out, 0x142) = 0;
     At<u8>(out, 0x171) = 1;                        // loose
+    g_laid.insert_or_assign(it->first, it->second);
     ++g_saved_as_loose;
     return r;
 }
@@ -206,6 +208,7 @@ int CarrierStands(u8* m, const u8* carrier, u64 id) {
 // address, and in that time the carrier can go away: the request goes with it.
 // The same for a save: its pieces wait in a list of their own, and the game's loader goes through it right after this. It asks for the model too, but has no end
 // (seen in a real game with kind c2e27d5: neither that save nor the session's could be loaded again). What bears the mark it takes out by itself.
+// The next save is without them, and may go over the one that had them: so nothing is taken out before there is a copy of that.
 void GiveUpLoading(u8* m) {
     static LoadStuck stuck;
     static u64 last = 0;
@@ -219,12 +222,19 @@ void GiveUpLoading(u8* m) {
         if (kind && !PickModel(m, kind)) without.push_back(list[i]);
     }
     if (!stuck.Step(passed, load ? n : 0, static_cast<int>(without.size()), game::LoadBusy())) return;
+    std::string copy;
+    if (!session::GuestRole() && !transfer::KeepLoaded(copy)) {        // a guest's world is the host's
+        LogError("cargo: the save waits for %zu pieces whose model does not come. They are not given up, because no copy of the save could be made", without.size());
+        return;
+    }
     for (u8* bag : without) {
         ++g_model_never;
         LogError("cargo: the model of kind %x did not come: the save is loaded without that piece (%llx, order %llx)", At<u32>(At<u8*>(bag, 0x38), 0x44),
                  static_cast<unsigned long long>(At<u64>(bag, 0x18)), static_cast<unsigned long long>(At<u64>(bag, 0x28)));
         InterlockedOr(reinterpret_cast<volatile long*>(bag + 0xEC), 0x80000);
     }
+    // The last error is what the launcher shows.
+    LogError("cargo: %zu pieces of cargo could not be loaded and are missing in this world%s%s", without.size(), copy.empty() ? "" : ". The save as it was is kept in saves\\", copy.c_str());
 }
 constexpr u8 kMined = 0x16;                        // why a piece is made, request +0x69: only a mine says this
 void OnMakePending(u8* m, float dt) {
@@ -1876,7 +1886,10 @@ private:
     // Host: what a guest carries and wears is written down while he is here, and is his again when he comes back. Until then it lies where he was
     // last seen, in the save too, so nothing is there twice.
     static u64 OwnerOf(PlayerId who) { const std::string name = session::Name(who); return Hash(name.data(), name.size()); }
-    static std::filesystem::path OwnedFile(PlayerId who) { return std::filesystem::path(Dir()) / L"saves" / (L"belongings-" + std::to_wstring(OwnerOf(who)) + L".st2"); }
+    struct Written { u64 mark = 0, ms = 0, owner = 0; std::unordered_set<u64> nets{}; cargo::OwnedHead head{}; std::vector<Owned> all{}; };
+    static std::wstring OwnedName(u64 campaign) { return L"belongings-" + std::to_wstring(campaign) + L"-"; }       // the friend may be in more than one
+    static std::filesystem::path OwnedFile(u64 campaign, u64 owner) { return std::filesystem::path(Dir()) / L"saves" / (OwnedName(campaign) + std::to_wstring(owner) + L".st2"); }
+    static cargo::LeftAt AtOf(const SavedPlace& p) { cargo::LeftAt at{{p.t.pos[0], p.t.pos[1], p.t.pos[2]}, p.area, 1}; return at; }
     // His things are put away until he is back, instead of lying in everybody's way. Only what is in his file, or nobody would know whose it is, and nothing
     // of an order: the others may want to finish that. In a save they lie on the ground all the same, so that none is lost with the file.
     void PutAway(u64 net, Entry& e, u64 owner, const double (&pos)[3], u16 area) {
@@ -1912,7 +1925,7 @@ private:
         if (!campaign) return;
         std::error_code err;
         for (const auto& f : std::filesystem::directory_iterator(std::filesystem::path(Dir()) / L"saves", err)) {
-            const std::wstring file = f.path().filename().wstring(), head = L"belongings-";
+            const std::wstring file = f.path().filename().wstring(), head = OwnedName(campaign);
             if (!file.starts_with(head) || f.path().extension() != L".st2") continue;
             const u64 owner = std::wcstoull(file.c_str() + head.size(), nullptr, 10);
             if (!owner || std::any_of(settled_.begin(), settled_.end(), [&](const auto& x) { return x.second.owner == owner; })) continue;
@@ -1930,7 +1943,7 @@ private:
                 nets.push_back(net);
                 lie.push_back(e->want);
             }
-            const auto heap = cargo::Heap(lie);
+            const auto heap = cargo::Heap(lie, h.at);
             int n = 0;
             for (std::size_t i = 0; i < nets.size(); ++i) if (heap[i]) { PutAway(nets[i], table_[nets[i]], owner, lie[i].pos, lie[i].area); ++n; }
             if (n) Log("cargo: %d things of a friend who is not here are put away", n);
@@ -1952,15 +1965,24 @@ private:
                 Log("cargo: two players are called %s: what the second one carries is not kept", session::Name(p).c_str());
                 continue;
             }
-            GiveBack(p);
-            settled_[p] = {.owner = OwnerOf(p)};
+            Written& his = settled_[p] = {.owner = OwnerOf(p)};
+            GiveBack(p, his);
             Release(OwnerOf(p));
         }
         if (!tidied_) Tidy();
         for (auto it = settled_.begin(); it != settled_.end();) it = std::find(here.begin(), here.end(), it->first) == here.end() ? settled_.erase(it) : std::next(it);
+        const u64 campaign = transfer::HostCampaign();
+        if (!campaign) return;                       // not known yet: the next time
+        std::unordered_map<u64, SavedPlace> laid;
+        { std::lock_guard l(g_mutex); laid.swap(g_laid); }
         for (auto& [p, last] : settled_) {
             std::vector<Owned> all;
-            for (const auto& [net, e] : table_) if (e.listed && e.want.where == kPlayer && e.want.holder == p && all.size() < cargo::kMostOwned) all.push_back({net, e.want, e.kind});
+            for (const auto& [net, e] : table_) {
+                if (!e.listed || e.want.where != kPlayer || e.want.holder != p || all.size() >= cargo::kMostOwned) continue;
+                all.push_back({net, e.want, e.kind});
+                // There was a save: until the next one they lie there, wherever he goes.
+                if (const auto at = e.local ? laid.find(e.local) : laid.end(); at != laid.end()) last.head.at[0] = AtOf(at->second), last.head.at[1] = {}, last.mark = 0;
+            }
             std::sort(all.begin(), all.end(), [](const Owned& a, const Owned& b) { return std::tie(a.st.slot, a.st.order, a.net) < std::tie(b.st.slot, b.st.order, b.net); });
             const u64 mark = Hash(&loads_, sizeof loads_, cargo::OwnedMark(all));
             if (mark == last.mark && (all.empty() || now_ - last.ms < 30000)) continue;       // how worn it is, now and then
@@ -1968,24 +1990,28 @@ private:
             last.ms = now_;
             last.nets.clear();
             for (const Owned& o : all) last.nets.insert(o.net);
-            cargo::OwnedHead h;
-            h.campaign = transfer::HostCampaign();
-            h.life = Life();
-            std::thread([path = OwnedFile(p), data = cargo::PackOwned(h, all), order = ++owned_order_] {
-                static std::mutex m;
-                static std::map<std::filesystem::path, u64> newest;
-                std::lock_guard l(m);
-                if (order < newest[path]) return;
-                newest[path] = order;
-                std::error_code e;
-                std::filesystem::create_directories(path.parent_path(), e);
-                if (!kept::WriteWhole(path, {{reinterpret_cast<const char*>(data.data()), data.size()}})) LogError("cargo: what a friend carries could not be written down");
-            }).detach();
-            ++counters["belongings_written"];
+            last.head.campaign = campaign;
+            last.head.life = Life();
+            last.all = std::move(all);
+            WriteDown(last);
         }
     }
-    void GiveBack(PlayerId who) {
-        const std::filesystem::path path = OwnedFile(who);
+    void WriteDown(const Written& w) {
+        std::thread([path = OwnedFile(w.head.campaign, w.owner), data = cargo::PackOwned(w.head, w.all), order = ++owned_order_] {
+            static std::mutex m;
+            static std::map<std::filesystem::path, u64> newest;
+            std::lock_guard l(m);
+            if (order < newest[path]) return;
+            newest[path] = order;
+            std::error_code e;
+            std::filesystem::create_directories(path.parent_path(), e);
+            if (!kept::WriteWhole(path, {{reinterpret_cast<const char*>(data.data()), data.size()}})) LogError("cargo: what a friend carries could not be written down");
+        }).detach();
+        ++counters["belongings_written"];
+    }
+    void GiveBack(PlayerId who, Written& his) {
+        const u64 campaign = transfer::HostCampaign();
+        const std::filesystem::path path = OwnedFile(campaign, OwnerOf(who));
         std::ifstream in(path, std::ios::binary);
         if (!in) return;
         const Bytes b((std::istreambuf_iterator<char>(in)), {});
@@ -1993,8 +2019,8 @@ private:
         cargo::OwnedHead h;
         const auto all = cargo::UnpackOwned(b, h);
         if (!all) { LogError("cargo: the file of what %s carried is damaged", session::Name(who).c_str()); return; }
-        const u64 campaign = transfer::HostCampaign();
-        if (h.campaign && campaign && h.campaign != campaign) { Log("cargo: what %s carried belongs to another game", session::Name(who).c_str()); return; }
+        if (h.campaign != campaign) { Log("cargo: what %s carried belongs to another game", session::Name(who).c_str()); return; }
+        std::copy_n(h.at, 2, his.head.at);         // the saves there are have them there, until the next one
         std::error_code err;                       // the one before this visit stays beside it
         std::filesystem::copy_file(path, std::filesystem::path(path) += L".before", std::filesystem::copy_options::overwrite_existing, err);
         const bool same = h.life == Life();
@@ -2041,7 +2067,11 @@ private:
                 continue;
             }
             const SavedPlace p = Beside(e.want, n++);
-            if (stow_ && his != settled_.end() && his->second.nets.contains(net) && !cargo::OfAnOrder(e.kind)) { PutAway(net, e, his->second.owner, p.t.pos, p.area); ++away; continue; }
+            if (stow_ && his != settled_.end() && his->second.nets.contains(net) && !cargo::OfAnOrder(e.kind)) {
+                if (!away++) his->second.head.at[1] = AtOf(p);
+                PutAway(net, e, his->second.owner, p.t.pos, p.area);
+                continue;
+            }
             st.where = kGround;
             st.slot = st.ctype = 0;
             st.holder = 0;
@@ -2054,7 +2084,8 @@ private:
         }
         if (n) Log("cargo: a friend left: %d of his things are put away until he is back, %d lie where he was", away, n - away);
         last_at_.erase(who);
-        settled_.erase(who);                       // the file stays as it was
+        if (away) WriteDown(his->second);          // the file stays as it was, but for the place
+        settled_.erase(who);
     }
     // Where the thing of a player who is not here lies: a ring around the place he was last seen at.
     SavedPlace Beside(const State& s, int n) const {
@@ -2131,6 +2162,7 @@ private:
             e.have = {};
             e.created_ms = 0;
             e.seq = 0;
+            e.failed = 0;                                                   // another world: the game may make it there
             e.fresh = false;
             if (!e.listed && !e.removed_ms) { it = table_.erase(it); continue; }
             // The host's own part of the world is what it loaded; what others carry stays with them.
@@ -2183,7 +2215,6 @@ private:
     u32 flown_ = 0;
     std::map<PlayerId, Allowance> new_from_;       // host: how many new pieces each guest may still tell of
     std::map<PlayerId, PresenceWire> last_at_;
-    struct Written { u64 mark = 0, ms = 0, owner = 0; std::unordered_set<u64> nets{}; };
     std::set<PlayerId> returning_;                 // host: guests who came and have not got their things yet
     std::map<PlayerId, Written> settled_;          // and those who have: what they carry is written down
     u64 owned_order_ = 0;

@@ -394,7 +394,7 @@ public:
             const Shown* s = In(*p, p->now);
             std::vector<std::vector<PinWire>> lines = s && g_ground.on ? s->lines : std::vector<std::vector<PinWire>>{};
             if (lines != on_ground_) { on_ground_ = std::move(lines); again = true; }
-        }
+        } else on_ground_.clear();      // the game makes its lines anew after a load, and has to be told of these once more
         std::shared_ptr<const Picture> old = std::move(p);      // the last reader frees it, outside the lock
         { std::lock_guard l(g_mutex); g_picture.swap(old); }
         // The game makes the lines when its own markers change: the same mark says it when another player's did.

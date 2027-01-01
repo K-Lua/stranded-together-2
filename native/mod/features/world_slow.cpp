@@ -45,6 +45,7 @@ std::atomic<bool> g_on{false};
 std::mutex g_mutex;
 std::vector<Begun> g_begun;
 std::vector<Ended> g_ended;
+std::vector<u32> g_names;                      // what the local player began, told or not
 thread_local bool g_theirs = false;            // put there for another player: not told once more
 decltype(Add)::Ptr o_add = nullptr;
 decltype(Cancel)::Ptr o_cancel = nullptr;
@@ -71,7 +72,11 @@ u32 OnAdd(u8* mgr, Entry* e) {
         for (int i = 0; i < 5; ++i) w.flags[i] = e->flags[i] != 0;
     }
     const u32 id = o_add(mgr, e);
-    if (tell) { std::lock_guard l(g_mutex); if (g_begun.size() < 16) g_begun.push_back({w, id}); }
+    if (g_on && !g_theirs && e) {
+        std::lock_guard l(g_mutex);
+        if (tell && g_begun.size() < 16) g_begun.push_back({w, id});
+        if (e->name != slow::kNoName && g_names.size() < 64) g_names.push_back(e->name);
+    }
     return id;
 }
 void OnCancel(u8* mgr, u32 id, float out) {
@@ -99,6 +104,7 @@ public:
         session::OnEvent(kEvSlowEnd, false, [this](PlayerId from, Reader& r) {
             const slow::End e = r.Pod<slow::End>();
             if (!r.done() || !(e.out >= 0 && e.out <= 5)) { ++counters["refused"]; return; }
+            slow::NotBegun(due_, from, e.name);
             const auto i = theirs_.find({from, e.name});
             if (i == theirs_.end()) return;
             if (u8* m = Manager ? *Manager : nullptr; m && g_world.in) { g_theirs = true; o_cancel(m, i->second, e.out); g_theirs = false; }
@@ -122,7 +128,9 @@ public:
     void After(float) override {
         std::vector<Begun> begun;
         std::vector<Ended> ended;
-        { std::lock_guard l(g_mutex); begun.swap(g_begun); ended.swap(g_ended); }
+        std::vector<u32> names;
+        { std::lock_guard l(g_mutex); begun.swap(g_begun); ended.swap(g_ended); names.swap(g_names); }
+        for (const u32 n : names) slow::Ours(theirs_, n);
         if (!on_ || !Acting() || !g_world.in) { told_.clear(); return; }
         // In a scene that all watch every game slows down by itself; a player's own scene, menu or room is nobody else's.
         const bool own = g_world.phase != Phase::world || g_world.bit(6) || g_world.bit(0) || g_world.bit(83);

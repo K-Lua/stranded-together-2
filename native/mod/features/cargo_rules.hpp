@@ -180,14 +180,16 @@ private:
 };
 
 // A load waits for the models of the saved pieces, without an end: one that never comes, and the save cannot be played any more. True: the pieces without a
-// model are given up. Only when nothing but them is left, none was placed any more and the game has loaded nothing for 30 s: a slow disk must not cost a piece.
+// model are given up. Only when nothing but them is left, none was placed any more and the game has loaded nothing for three
+// minutes: the piece is gone from the save for good, and a slow disk must not cost one.
 class LoadStuck {
 public:
+    static constexpr u64 kPatience = 180000;
     bool Step(u64 ms, int waiting, int without_model, bool loading) {
         const bool same = waiting > 0 && waiting == without_model && waiting == waiting_ && !loading;
         waiting_ = waiting;
         quiet_ = same ? quiet_ + std::min<u64>(ms, 100) : 0;       // a game that stood still has not looked either
-        if (quiet_ < 30000) return false;
+        if (quiet_ < kPatience) return false;
         quiet_ = 0;
         return true;
     }

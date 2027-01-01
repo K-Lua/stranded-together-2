@@ -54,6 +54,7 @@ public:
         apply_.clear();
         resting_.clear();
         waiting_.clear();
+        new_from_.Clear();               // the numbers of the players are given anew
         made_ = 0;
         for (auto& [id, r] : recs_) {
             r.made = r.applying = false;
@@ -75,7 +76,7 @@ public:
         resting_.clear();
         waiting_.clear();
         { std::lock_guard l(sh_step::mx); sh_step::steps.clear(); }
-        new_from_.clear();
+        new_from_.Clear();
         for (auto& m : marks_) m.clear();     // everything is read anew: a fact the save does not have must not pass for one that is right
         for (auto& [id, r] : recs_) r.queued = r.applying = r.seen = r.had = r.echo = false, r.asked = 0, r.step = {}, r.changed = 0, r.fights = 0, r.fight_until = 0;
         // This world starts from what the save says. Whatever a script changes from then on is news, also before the first look at it.
@@ -617,7 +618,8 @@ private:
             if (!r.seen) r.flags = a.q.flags;
             if (!Shared(r)) { Tell(a.from, kRefuseFact, a.q.name); continue; }
             // One that this game has never had is made here, and stays in the save for good.
-            if (!r.seen && ++new_from_[a.from] > 2000) { Count("facts_too_many")++; Tell(a.from, kRefuseFact, a.q.name); continue; }
+            const bool brought = !r.seen;
+            if (brought && !new_from_.Room(a.from)) { Count("facts_too_many")++; Tell(a.from, kRefuseFact, a.q.name); continue; }
             const bool both = r.seen && a.q.had && r.name.type == kInt && HigherCount(Int(a.q.base), Int(r.now), Int(a.q.v));
             if (both) {
                 Count("facts_both_raised")++;
@@ -634,6 +636,7 @@ private:
                 if (act == StepAct::wait || (act == StepAct::change && !Switch(r, *s, a.q.v))) { asks_.push_back(a); continue; }
                 r.step = {};
                 if (act == StepAct::write) Write(r, a.q.v, r.flags);
+                if (brought) new_from_.Took(a.from);
                 Count("facts_taken")++;
                 Publish(id, r, a.from, true);
             } else r.step = {}, Publish(id, r, r.now == a.q.v ? a.from : g_f.self, true);     // already so, or the host's own value stands: say which
@@ -655,7 +658,7 @@ private:
     bool echo_ = false;
     DWORD thread_ = 0;                         // the game's own: an order may start on another
     std::deque<Question> asks_;
-    std::map<PlayerId, u32> new_from_;         // host: facts this world never had, by the guest who brought them
+    BroughtFacts new_from_;                    // host: facts this world never had, by the guest who brought them
     std::deque<std::string> filtered_;
     std::vector<Guid> skip_;
     u32 part_ = 0, slot_ = 0, pass_ = 0, base_pass_ = 1;

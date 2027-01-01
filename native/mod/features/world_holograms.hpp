@@ -7,4 +7,6 @@ namespace st2::holograms {
 bool PlaceOf(const double* pos);
 // One speaks to this player, and the others near by see it.
 bool Talking();
+// The others' are shown here: not switched off, not missing in this game version, not stopped.
+bool Runs();
 } // namespace st2::holograms

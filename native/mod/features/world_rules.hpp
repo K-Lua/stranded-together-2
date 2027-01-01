@@ -205,5 +205,9 @@ inline bool SamePlace(const double* a, const float* rows_a, const double* b, con
 // Host: whose a structure is. The save's have no creator in the table; the ones the host's own game calls its own are the host's.
 inline PlayerId CreatorOf(PlayerId known, bool own_here, PlayerId host) { return known == kNobody && own_here ? host : known; }
 
+// Host: is a structure that is being built to count as done, though its builder never said so? He is gone and the copy here has come to rest, or there was
+// no word of it for two minutes: a shelter takes 13 s, and who walks about with a rope in his hand tells of it all the time.
+inline bool LeftUnfinished(bool builder_here, bool grows_here, u64 silent_ms) { return silent_ms >= 120000 || (!builder_here && !grows_here); }
+
 } // namespace shared_world
 } // namespace st2

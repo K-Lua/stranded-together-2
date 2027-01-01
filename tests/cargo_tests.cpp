@@ -410,13 +410,17 @@ static void Belongings() {
     const auto thing = [](u64 net, u64 host_id, u64 mission = 0, u8 flags = 0, u8 slot = 1) { Owned o; o.net = net; o.st.where = kPlayer; o.st.holder = 1; o.st.slot = slot; o.st.flags = flags; o.st.ammo[2] = 9; o.kind.name = 77; o.kind.host_id = host_id; o.kind.mission = mission; return o; };
     const std::vector<Owned> all = {thing(10, 10), thing(MadeId(1, 5), 60), thing(MadeId(1, 6), 0, 0, kGearCopy, 12)};
     OwnedHead h, back;
-    h.campaign = 5; h.life = 6;
+    h.campaign = 5; h.life = 6; h.at[1] = {{1, 2, 3}, 4, 1};
     Bytes b = PackOwned(h, all);
     const auto again = UnpackOwned(b, back);
-    CHECK(again && again->size() == 3 && back.campaign == 5 && back.life == 6 && OwnedMark(*again) == OwnedMark(all) && (*again)[2].st.ammo[2] == 9);
+    CHECK(again && again->size() == 3 && back.campaign == 5 && back.life == 6 && back.at[1].pos[1] == 2 && back.at[1].known && !back.at[0].known && OwnedMark(*again) == OwnedMark(all) && (*again)[2].st.ammo[2] == 9);
     CHECK(UnpackOwned(PackOwned(h, {}), back) && !UnpackOwned({}, back));
     b[b.size() - 3] ^= 1; CHECK(!UnpackOwned(b, back));
     b[b.size() - 3] ^= 1; b.pop_back(); CHECK(!UnpackOwned(b, back));
+    b = PackOwned(h, all);
+    b[offsetof(OwnedHead, at) + 1] ^= 1; CHECK(!UnpackOwned(b, back));                                                // the place counts as well
+    b = PackOwned(h, all);
+    b.erase(b.begin() + offsetof(OwnedHead, at), b.begin() + offsetof(OwnedHead, sum)); CHECK(!UnpackOwned(b, back));   // another layout
     std::vector<Owned> worn = all; worn[0].st.cond[1] = 3; CHECK(OwnedMark(worn) == OwnedMark(all));
     worn[0].st.slot = 4; CHECK(OwnedMark(worn) != OwnedMark(all));
 
@@ -435,8 +439,16 @@ static void Belongings() {
     CHECK(HowBack(all[0], &away, true, 50) == Back::take && HowBack(all[1], &away, false, 50) == Back::take);          // also of a world before the load: not twice
     CHECK(HowBack(thing(60, 60, order), &away, false, 50) == Back::take && OfAnOrder(thing(60, 60, order).kind) && !OfAnOrder(all[0].kind));
     using Flags8 = std::vector<bool>;
-    CHECK(Heap({}) == Flags8{} && Heap({Lies(3)}) == Flags8{true});
-    CHECK((Heap({Lies(100), Lies(1), Lies(2), Lies(3), Lies(2, 2)}) == Flags8{false, true, true, true, false}));       // one carried off, one in the other area
+    const u16 area = Lies(1).area;
+    const State two = Lies(2);
+    LeftAt left[2] = {{{two.pos[0], two.pos[1], two.pos[2]}, area, 1}, {}};
+    CHECK(Heap({}, left) == Flags8{} && Heap({Lies(3)}, left) == Flags8{true});
+    CHECK((Heap({Lies(100), Lies(1), Lies(2), Lies(3), Lies(2, 2)}, left) == Flags8{false, true, true, true, false}));       // one carried off, one in the other area
+    CHECK((Heap({Lies(100), Lies(101), Lies(102)}, left) == Flags8{false, false, false}));                                    // the host brought all of it home
+    std::swap(left[0], left[1]);
+    CHECK((Heap({Lies(100), Lies(1)}, left) == Flags8{false, true}));                                                         // either place
+    left[1].known = 0;
+    CHECK(Heap({Lies(2)}, left) == Flags8{false});
     const State in = InHisHands(thing(1, 1, 0, 0, 9).st, 3, 200);
     CHECK(in.where == kPlayer && in.holder == 3 && in.slot == 1 && in.area == 200);
 }
@@ -455,17 +467,17 @@ static void Foreign() {
 static void Unloadable() {
     LoadStuck s;
     const auto run = [&](u64 ms, int waiting, int without, bool loading = false) { int n = 0; for (u64 t = 0; t < ms; t += 16) n += s.Step(16, waiting, without, loading); return n; };
-    CHECK_EQ(run(29000, 1, 1), 0);
+    CHECK_EQ(run(179000, 1, 1), 0);
     CHECK_EQ(run(2000, 1, 1), 1);                       // one that never comes, once
     CHECK_EQ(run(600000, 0, 0), 0);                     // played for a while
     CHECK_EQ(run(600000, 5, 1), 0);                     // the others still wait for something else
     CHECK_EQ(run(600000, 3, 3, true), 0);               // a slow disk
-    CHECK_EQ(run(29000, 3, 3), 0);
-    CHECK_EQ(run(29000, 2, 2), 0);                      // one came: from the start
+    CHECK_EQ(run(179000, 3, 3), 0);
+    CHECK_EQ(run(179000, 2, 2), 0);                     // one came: from the start
     CHECK_EQ(run(2000, 2, 2), 1);
     LoadStuck still;
     int n = 0;
     for (int i = 0; i < 20; ++i) n += still.Step(60000, 1, 1, false);
-    CHECK_EQ(n, 0);                                     // twenty looks are not half a minute, however long each took
+    CHECK_EQ(n, 0);                                     // twenty looks are not three minutes, however long each took
 }
 int main() { Unloadable(); Foreign(); Belongings(); Names(); Rolls(); Taken(); Equipment(); Births(); Carts(); Down(); Trucks(); Rows(); Flight(); Narrow(2); Narrow(50); std::printf("ok\n"); }

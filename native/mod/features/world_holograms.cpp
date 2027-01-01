@@ -131,7 +131,15 @@ public:
         });
     }
     void Setup() override { on_ = g_set.on("holograms.on", true); if (!on_) state = FeatureState::off; }
-    void Stopped() override { voice_tap::on = false; }
+    void Stopped() override {                          // each step by itself: one of them may be what faulted
+        voice_tap::on = false;
+        for (auto& [key, r] : rows_) r.posed.reset();
+        Guarded("holograms end", [&] { Silence(); });
+        for (auto& [key, r] : rows_) Guarded("hologram leaves", [&, &r = r] { Leave(r); });
+        for (const auto& [key, v] : std::exchange(speaking_, {})) Guarded("hologram is silent", [&, &v = v] { Hush(v.sound); });
+        rows_.clear();
+        lines_.clear();
+    }
     void SessionStart() override {
         own_.clear();
         lines_.clear();
@@ -352,9 +360,12 @@ private:
     void Hush(ObjKey key) {
         const auto i = speaking_.find(key);
         if (i == speaking_.end()) return;
-        Call<void>(i->second.sound, 0x138, 50);
-        Release(i->second.sound);
+        Hush(i->second.sound);
         speaking_.erase(i);
+    }
+    static void Hush(u8* sound) {
+        Call<void>(sound, 0x138, 50);
+        Release(sound);
     }
     void Voices() {
         for (auto i = speaking_.begin(); i != speaking_.end();) {
@@ -378,5 +389,6 @@ private:
 } g_holograms;
 }  // namespace
 bool holograms::Talking() { return g_holograms.Talking(); }
+bool holograms::Runs() { const FeatureState s = g_holograms.state; return s == FeatureState::ok || s == FeatureState::degraded; }
 bool holograms::PlaceOf(const double* pos) { return g_world.in && !Near(pos, 10).empty(); }
 } // namespace st2

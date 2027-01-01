@@ -174,12 +174,19 @@ static void Held() {
     const auto nobody = [](u64) { return false; };
     const auto for_a_minute = [](u64 t) { return t < 60000; };
     CHECK(left(still, nobody) == 30 && left(still, for_a_minute) == 30);               // as before
-    CHECK(left(loop, nobody) == 30 && left(gaps, nobody) == 30);                       // it waits for what never comes here
+    CHECK(left(loop, nobody) == 90 && left(gaps, nobody) == 90);                       // it waits for what never comes here, or for a button: time to press it
     const u64 later = left(loop, for_a_minute);
-    CHECK(later >= 89 && later <= 90);                                                  // not while somebody else waits with him
+    CHECK(later >= 149 && later <= 150);                                                 // not while somebody else waits with him
     CHECK(left(film, nobody) == 999);                                                   // a long scene that he sees alone, to its end
     CHECK(left(loop, nobody, true) == 999);                                             // he has not chosen yet
     CHECK(left(loop, nobody, false, 20000) == 999);                                     // the pause menu begins it anew
+}
+static void Brought() {
+    campaign::BroughtFacts b;
+    for (u32 i = 0; i < campaign::BroughtFacts::kMost; ++i) { CHECK(b.Room(1) && b.Room(1)); b.Took(1); }      // asked as often as one likes
+    CHECK(!b.Room(1) && b.Room(2));
+    b.Clear();
+    CHECK(b.Room(1));
 }
 static void LostCargo() {
     CHECK(campaign::IsLost(0x0000000710000001) && campaign::IsLost(0x0000400712000007) && campaign::IsLost(0x0000200710000003));
@@ -366,7 +373,7 @@ static void SinceTheLoad() {
 int main() {
     StuckMenus(); StillHeld(); Held(); WhoIsWaitedFor();
     DarkAndSlow();
-    LostCargo();
+    LostCargo(); Brought();
     StepsOfAnOrder();
     StepsOnlyOnce();
     StandsStill();

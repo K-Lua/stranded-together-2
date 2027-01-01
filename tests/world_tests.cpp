@@ -138,6 +138,9 @@ static void Creators() {
     CHECK_EQ(CreatorOf(kNobody, false, 0), kNobody);           // somebody else's, from his save
     CHECK_EQ(CreatorOf(3, true, 0), 3);
     CHECK_EQ(CreatorOf(0, false, 0), 0);                       // the host's, while his copy is away
+    CHECK(!LeftUnfinished(true, true, 119000) && !LeftUnfinished(true, false, 119000));     // he is at it, or about to say that it is done
+    CHECK(LeftUnfinished(false, false, 0) && !LeftUnfinished(false, true, 5000));           // he left: as soon as the copy has come to rest
+    CHECK(LeftUnfinished(true, false, 120000) && LeftUnfinished(false, true, 120000));      // not for ever
 }
 // Two in one truck: what the driver does arrives, and the way to the other seat is smooth.
 static void SavedBeside() {
@@ -190,6 +193,19 @@ static void SlowMotion() {
     bad = w; bad.seconds = std::nanf(""); CHECK(!slow::Sane(bad));
     bad = w; bad.seconds = 1e6f; CHECK(!slow::Sane(bad));
     bad = w; bad.pos[0] = std::nan(""); CHECK(!slow::Sane(bad));
+
+    w.name = slow::kNoName;
+    std::vector<std::pair<PlayerId, slow::Wire>> due(4, {PlayerId{1}, w});
+    due[0].second.name = due[1].second.name = due[2].second.name = 5;
+    due[1].first = 2;
+    slow::NotBegun(due, PlayerId{1}, 5);                                 // over before it began here: his of that name, no other
+    CHECK(due.size() == 2 && due[0].first == 2 && due[1].second.name == slow::kNoName);
+    const PlayerId one = 1, two = 2;
+    std::map<std::pair<PlayerId, u32>, u32> theirs;
+    theirs[{one, 5u}] = 70; theirs[{two, 5u}] = 71; theirs[{one, 6u}] = 72; theirs[{one, slow::kNoName}] = 73;
+    slow::Ours(theirs, 5);
+    slow::Ours(theirs, slow::kNoName);
+    CHECK(theirs.size() == 2 && theirs.contains({one, 6u}) && theirs.contains({one, slow::kNoName}));
 }
 static void Landed() {
     const double at[3] = {100, 200, 30}, near_by[3] = {100.1, 200, 30}, off[3] = {100, 200.3, 30};

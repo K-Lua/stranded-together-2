@@ -235,7 +235,8 @@ holder's feet) before a save, or keep guests from writing campaign saves at all.
 - **Saving**: a parked piece is written as lying next to its carrier, so a save never swallows cargo.
 - **Loading**: on the host his world counts, except for what others carry. A guest drops all bindings and follows the table.
 - **Leaving**: what a player carried lies in a ring where he was last seen. A crashed player keeps it for the 5 minutes in which he may come back.
-  The host also writes it down (`saves\belongings-*.st2`, by the player's name), and gives it back when he returns: from the ground if it still lies there, made anew if the save is older than the piece.
+  The host also writes it down (`saves\belongings-<campaign>-<player>.st2`, by the player's name), and gives it back when he returns: from the ground if it still lies there, made anew if the save is older than the piece.
+  After a load what an absent friend left is put away again, but only within 10 m of where the last save or his leaving laid it: what the host carried elsewhere stays there.
 - **Delivery** runs in the game of the player at the terminal. The ids of Deliver make those pieces `gone(delivered)` everywhere, counted once per piece by the host.
 - **8 players**: every rule is per PlayerId. Another player costs parked records, and they count towards the limits per category (+0x2434a).
 
@@ -329,7 +330,9 @@ Still open:
   List item by name: 0x140b6f010 `(unused, u32 name)`, 0 for an unknown one.
 - **A saved piece without a model** ends no load: the last stage (GameModule+0x4F8 = 6, 0x14070DF68) waits for `IsAreaChanging`, and that for the list mgr+0x121b0. LIVE: a loose piece of kind c2e27d5
   of order 0000010100000046 kept the preload of the title and the load of the session waiting for minutes, with nothing left to stream. The loader takes a piece with ec 0x80000 out by itself (0x1411cb7f9): with
-  mgr+0x121c1 off, a load, it gives the record back and resets it. The mod sets that mark when only such pieces wait and nothing was loaded for 30 s. That the save loads then is not seen yet.
+  mgr+0x121c1 off, a load, it gives the record back and resets it. The mod sets that mark when only such pieces wait and nothing was loaded for 180 s (`LoadStuck`). That the save loads then is not seen yet.
+  The next save is without the piece. So the host's save is copied out of the game's buffer first, into `saves\before-<its id>.st2` (`transfer::KeepLoaded`, a spot: `save from` loads it); without that copy nothing is given up.
+  The launcher's `backups` do not cover it: they have neither the saves of the same run nor the mod's own files. The launcher shows the loss as the mod's last error.
   Why the model does not come is not known.
 - **Free saved record**: the builder is called for free records too. Id and name code all ones: 0x141184b50 looks for no item, and 0x1411e1850 enters only records whose id is
   not all ones. What a free record holds is what 0x14122e360 (reset) leaves: state 0, area 0xffff.

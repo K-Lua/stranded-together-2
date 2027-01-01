@@ -48,7 +48,7 @@ bind::Fn<void(u8* o, float delta, u8 reason)> AddDamage{"structures", "Construct
 bind::Fn<void(u8* o, u8 reason, u8 b, u8 c)> RemoveInternal{"structures", "ConstructionObject_RemoveInternal"};
 bind::Fn<u8*(u8* mgr, u32 hash, u32 area)> FindRoad{"structures", "Road_FindSection"};
 bind::Fn<void(void* unused, u32 id, float delta)> AddRailCondition{"structures", "Monorail_AddCondition"};
-bind::Fn<void(u8* rope, u8 in_hand, u8 a, u8 other_users, u8 of_level)> LayCourse{"structures", "RopeSimulate_LayCourse"};
+bind::Fn<void(u8* rope, u8 in_hand, u8 a, u8 other_users, u8 of_level)> LayCourse{"rope_course", "RopeSimulate_LayCourse"};      // only for the look of it: without it all else goes on
 bind::Fn<void(u32 from, u32 to, u8 wait, u8 hotspring)> RequestTravel{"structures", "FastTravel_Request"};
 
 #pragma pack(push, 1)
@@ -79,6 +79,7 @@ struct Thing {                       // one row of the table, as known here
     u64 lay_ms = 0;                  // not before: he laid it himself, and the table is about to say so
     bool comes_back = false;         // taken away here only to be made again
     bool begun = false;              // the game was told to build that copy: it says of a new one that it is being built, and waits for the word
+    u64 growing_ms = 0;              // host: since when there was no more word of one that is being built
     u64 grown_ms = 0;                // the copy here was made while it was being built: then; it is looked at once when both are done
 };
 struct Seen { StateWire st; u64 first_ms = 0, asked_ms = 0, paid_ms = 0, repaired_ms = 0, moved_ms = 0; u8 place[60]{}; bool held = false, early = false; u64 rope_ms = 0; Bytes rope_told; u32 level_checked = 0; };
@@ -262,6 +263,7 @@ public:
                          hook::Install(RemoveInternal, &OnRemove, &o_remove);
         ready_ = all;
         if (!all) { state = FeatureState::failed; Note("a hook is missing: structures stay as each game has them"); }
+        else if (!LayCourse) Note("a rope that somebody lays is seen once it lies: " + bind::Missing("rope_course").front() + " was not found in this game version");
     }
     void Stopped() override { g_mode = 0; }
     void SessionStart() override {
@@ -498,6 +500,7 @@ private:
             if (!t.has_state) continue;
             u8* o = FindById(m, id);
             if (o && At<u8>(o, 0x3CC)) continue;          // on its way out
+            if (t.st.growing && !t.st.gone && session::Host()) Unfinished(o, id, t, now);
             if (t.st.gone) {
                 if (!o || now < t.next_ms || !SameThing(o, t.st)) continue;
                 t.next_ms = now + 3000;
@@ -514,7 +517,7 @@ private:
                 Make(m, id, t);
             } else {
                 if (t.tries && now > t.next_ms + 600000) t.tries = 0;      // it stood for a long time: should it get lost, it is made again
-                if (t.st.growing && t.st.creator == session::Self()) continue;      // he has it in his hands: what the table says of it is older
+                if (t.st.growing && t.st.creator == session::Self() && NetOf(o) == 1) continue;      // he has it in his hands: what the table says of it is older. Not so a copy made from the table
                 if (t.laid && now >= t.lay_ms && LayAgain(m, o, id, t)) continue;
                 if (t.grown_ms && Settle(o, id, t, now)) continue;
                 if (t.grown_ms && Growing(o)) continue;                    // a word about its state would end the building at once
@@ -522,14 +525,26 @@ private:
             }
         }
     }
+    // Host: nobody will say any more that it is done. The record is of its first moment, so it is taken anew from the copy here, if that has come to rest.
+    void Unfinished(u8* o, u32 id, Thing& t, u64 now) {
+        if (!t.growing_ms) t.growing_ms = now;
+        const std::vector<PlayerId> here = session::Players();
+        if (!LeftUnfinished(std::find(here.begin(), here.end(), t.st.creator) != here.end(), !o || Growing(o), now - t.growing_ms)) return;
+        Bytes rec, rope;
+        if (o && CatOf(o) == t.st.category && CatOf(o) != kRopeCat && !Growing(o) && ReadRecord(o, rec, rope) && SaneRecord(rec, rope, id)) { t.record = rec; Done(t, rec); }
+        t.st.growing = 0;
+        t.growing_ms = 0;
+        Write(id, t);
+        ++counters["left_unfinished"];
+    }
     // Somebody used a rope and let go of it somewhere else. The game lays a rope only when it makes one: this copy goes and comes back from its record.
     bool LayAgain(u8* m, u8* o, u32 id, Thing& t) {
         if (Waits(id) || t.record.empty()) return false;
         // The table came from another game, and what it calls a rope may be something else here: its course must not be written into that.
         if (CatOf(o) != kRopeCat || t.record[0] != kRopeCat || !SaneRope(t.rope)) { t.laid = false; return false; }
-        if (t.st.growing && !t.grown_ms) return false;              // laid far away from here: as it lies in the end is enough
+        if (t.st.growing && (!t.grown_ms || !LayCourse)) return false;      // laid far away from here, or it cannot follow: as it lies in the end is enough
         const Bytes here = ReadRope(o);
-        if (t.grown_ms && At<u8*>(o, 0x430)) {                     // a friend is laying it: it follows him where it is
+        if (LayCourse && t.grown_ms && At<u8*>(o, 0x430)) {                     // a friend is laying it: it follows him where it is
             if (g_world.player && At<i32>(g_world.player, 0x290 + 0x200) == 11 && Dist(PosOf(o), g_world.pos) < 60) return false;      // this player is on a rope
             t.laid = false;
             if (!SameCourse(here, t.rope) && !Guarded("lay a rope in place", [&] { Follow(m, o, t); })) { ++counters["lay_faults"]; t.grown_ms = 0; }
@@ -594,7 +609,7 @@ private:
         t.grown_ms = 0;
         if (Waits(id) || t.record.empty()) return false;
         if (!Growing(o) && SamePlace(PosOf(o), &At<float>(o, 0x148), &At<double>(t.record.data(), 0x10), &At<float>(t.record.data(), 0x28))) return false;
-        t.st.growing = 0;
+        if (std::exchange(t.st.growing, u8{0}) && session::Host()) Write(id, t);
         t.comes_back = true;
         g_applying = true;
         Guarded("put a structure right", [&] { Virt<void>(o, 0x20, u8{1}, u8{1}, u8{0}); });
@@ -753,7 +768,7 @@ private:
                     t.record = rec;
                     Done(t, rec);
                 }
-                if (rec[0] == kRopeCat && t.st.category == kRopeCat && t.st.creator == from && !t.st.gone && t.told_rope != rope) { t.told_rope = t.rope = rope; t.laid = true; ++counters["laid_by_guests"]; }
+                if (rec[0] == kRopeCat && t.st.category == kRopeCat && t.st.creator == from && !t.st.gone && t.told_rope != rope) { t.told_rope = t.rope = rope; t.laid = true; t.growing_ms = 0; ++counters["laid_by_guests"]; }
                 Write(id, t);
                 return;
             }
@@ -908,7 +923,7 @@ private:
             if (t.st.gone) return;
             if (t.st.growing && t.st.creator == kHost) {             // this player's own, told when he began it
                 Bytes rec, rope;
-                if (Laying(o, seen_[id], now, rec, rope)) { t.record = rec; t.rope = rope; Write(id, t); return; }
+                if (Laying(o, seen_[id], now, rec, rope)) { t.record = rec; t.rope = rope; t.growing_ms = 0; Write(id, t); return; }
                 if (!Finished(o, seen_[id], now) || !ReadRecord(o, rec, rope) || !SaneRecord(rec, rope, id)) return;
                 t.record = rec;
                 if (CatOf(o) == kRopeCat) t.rope = rope;

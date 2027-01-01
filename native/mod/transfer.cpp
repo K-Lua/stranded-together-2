@@ -971,6 +971,29 @@ bool From(const std::string& path, std::string& why) {
     Log("transfer: back to a spot");
     return true;
 }
+// The game has ten autosaves and writes over the oldest, the mod goes over its own file, and the launcher copies only what is there before a start.
+bool KeepLoaded(std::string& file) {
+    const u8* b = *game::GameModule ? Buffer() : nullptr;      // no save is made while a load is under way
+    const u32 size = b ? At<u32>(b, 0x1FC) : 0;
+    const kept::Id id = b ? IdIn(b) : kept::Id{};
+    if (size < 0x1000 || size > kBuffer - kHead || id == kept::Id{}) return false;
+    file = "before-";
+    for (const u8 x : id) file += Fmt("%02x", x);
+    file += ".st2";
+    const fs::path to = SavesFolder() / file;
+    Known k;
+    if (ReadWorld(to, k)) return true;
+    const Bytes raw(b, b + kHead + size);
+    k.head = {};
+    k.head.raw = static_cast<u32>(raw.size());
+    Md5(raw.data(), raw.size(), k.head.md5);
+    k.packed = Press(raw);
+    std::error_code ec;
+    fs::create_directories(to.parent_path(), ec);
+    if (k.packed.empty() || !kept::WriteWhole(to, {{reinterpret_cast<const char*>(&k.head), sizeof k.head}, {reinterpret_cast<const char*>(k.packed.data()), k.packed.size()}})) return false;
+    Log("transfer: the save being loaded is kept in %s", file.c_str());
+    return true;
+}
 void Spoil(int copies) { g_spoil = copies; }
 bool StartKept(const std::string& ref) {
     int n = 0;

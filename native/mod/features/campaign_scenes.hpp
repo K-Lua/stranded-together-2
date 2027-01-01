@@ -649,7 +649,7 @@ private:
             return;
         }
         tried_ = true;
-        if (scene_.at.local && g_set.on("holograms.on", true) && OfBuilding(Resident(scene_.at.net))) { Count("scenes_looked_on")++; Log("campaign: scene %u is somebody's own at a terminal: looked on", scene_.serial); Status(kCannot); return; }
+        if (scene_.at.local && holograms::Runs() && OfBuilding(Resident(scene_.at.net))) { Count("scenes_looked_on")++; Log("campaign: scene %u is somebody's own at a terminal: looked on", scene_.serial); Status(kCannot); return; }
         if (seen_.contains(scene_.at.node) || !Play(scene_.at)) { Count("scenes_missed")++; Log("campaign: scene %u %s", scene_.serial, seen_.contains(scene_.at.node) ? "was seen here before" : "is not at hand here"); Status(kCannot); return; }
         joined_ = scene_.at.net;
         joined_serial_ = scene_.serial;

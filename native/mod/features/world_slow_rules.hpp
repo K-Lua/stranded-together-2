@@ -38,4 +38,10 @@ inline bool Sane(const Wire& w) {
            std::all_of(w.pos, w.pos + 3, [](double v) { return std::fabs(v) < 1e6; });
 }
 
+
+// A friend's is over. due: what he began and this game has not begun yet.
+template <class Due, class Id> void NotBegun(Due& due, Id from, u32 name) { std::erase_if(due, [&](const auto& d) { return d.first == from && d.second.name == name; }); }
+// The local player begins one of this name, and the game has one of each: a friend's end of it is not about his. Those without a name stay apart.
+template <class Theirs> void Ours(Theirs& theirs, u32 name) { if (name != kNoName) std::erase_if(theirs, [&](const auto& t) { return t.first.second == name; }); }
+
 } // namespace st2::slow
