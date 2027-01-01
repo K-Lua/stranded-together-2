@@ -342,6 +342,7 @@
 {"RideOffVehicleForcibly", 0xD9B7C0, "48 8B 05 ?? ?? ?? ?? C6 80 BB 64 22 00 01", 0, 0},
 {"RoadManagerPtr", 0x623F9F8, "48 8B 0D ?? ?? ?? ?? 48 85 C9 74 09 48 8B 01 49 8B D4 FF 50 18 48 8B 0D", 3, 7},
 {"Road_FindSection", 0x1ED5970, "48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 8B EA 41 8B F8", 0, 0},
+{"RopeSimulate_LayCourse", 0x12B9EF0, "48 8B C4 48 89 58 18 56 57 41 55 41 56 41 57 48 81 EC F0 01 00 00", 0, 0},
 {"SamLookBlockPtr", 0x623EA38, "48 8B 15 ?? ?? ?? ?? 80 7A 3A 00 74 2D 48 8B 05", 3, 7},
 {"SamLook_FromBlock", 0xEA6B40, "40 53 55 56 57 41 54 41 55 41 56 41 57 48 83 EC 38 0F B6 05", 0, 0},
 {"SamLook_ToBlock", 0xEA6830, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 56 41 57 48 83 EC 30 0F B6 81 AD 6C 01 00 48 8D 99 A0 1A 00 00", 0, 0},
