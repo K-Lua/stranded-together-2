@@ -38,7 +38,6 @@ bind::Var<u8*> Manager{"slow", "TimeScaleManagerPtr"};
 bind::Fn<u32(u8* mgr, Entry* e)> Add{"slow", "TimeScale_Add"};
 bind::Fn<void(u8* mgr, u32 id, float out)> Cancel{"slow", "TimeScale_Cancel"};
 bind::Fn<u32(u8* mgr, const u32* name)> IdOf{"slow", "TimeScale_IdOf"};
-bind::Fn<u8*(void* unused, const Guid* id)> FindObject{"slow", "FindObjectByUUID"};
 
 struct Begun { slow::Wire w; u32 id; };
 struct Ended { u32 id; float out; };
@@ -51,13 +50,21 @@ decltype(Add)::Ptr o_add = nullptr;
 decltype(Cancel)::Ptr o_cancel = nullptr;
 
 Guid NameOf(const u8* o) { return o ? At<Guid>(o, 0x10) : Guid{}; }
+// A curve: +0x20 how many points, +0x28 24 bytes each, the time and the value first. How slow it gets, for a game that does not have it.
+float Least(const u8* curve, float none) {
+    const i32 n = At<i32>(curve, 0x20);
+    const u8* p = At<const u8*>(curve, 0x28);
+    float least = 2;
+    for (i32 i = 0; p && i < n && i < 64; ++i) least = std::min(least, At<float>(p, static_cast<std::size_t>(i) * 24 + 4));
+    return least < 2 ? std::max(least, 0.01f) : none;
+}
 u32 OnAdd(u8* mgr, Entry* e) {
     slow::Wire w;
     const bool tell = g_on && !g_theirs && e && slow::Shared(e->seconds, e->scale, e->curves[0] || e->curves[1]);
     if (tell) {
         std::copy_n(e->scale, 3, w.scale);
         w.seconds = e->seconds; w.in = e->in; w.out = e->out;
-        for (int i = 0; i < 3; ++i) w.curves[i] = NameOf(e->curves[i]);
+        for (int i = 0; i < 3; ++i) if (const u8* c = e->curves[i]) { w.curves[i] = NameOf(c); w.scale[i] = Least(c, w.scale[i]); }
         w.sound = NameOf(e->sound);
         w.name = e->name;
         w.priority = e->priority;
@@ -142,6 +149,13 @@ public:
 
 private:
     struct Told { u32 name; u64 ms; };
+    static u8* InTable(u8* m, const Guid& name, const char* type) {
+        const i32 n = At<i32>(m, 0x18);
+        u8** v = At<u8**>(m, 0x20);
+        for (i32 i = 0; v && i < n && i < 1000; ++i) for (const std::size_t at : {0x40, 0x48, 0x50, 0x58})
+            if (u8* o = v[i] ? At<u8*>(v[i], at) : nullptr; o && At<Guid>(o, 0x10) == name && !std::strcmp(TypeName(o), type)) return o;
+        return nullptr;
+    }
     void Begin(PlayerId from, const slow::Wire& w) {
         u8* m = Manager ? *Manager : nullptr;
         if (!m || g_world.phase != Phase::world || g_world.bit(6) || g_world.bit(0) || g_world.bit(83) || w.area != g_world.area || Dist(w.pos, g_world.pos) > slow::kNear) { ++counters["not_for_us"]; return; }
@@ -153,11 +167,11 @@ private:
         std::copy_n(w.flags, 5, e.flags);
         e.name = w.name;
         e.priority = w.priority;
-        for (int i = 0; i < 3; ++i) if (w.curves[i]) {
-            e.curves[i] = FindObject(nullptr, &w.curves[i]);
-            if (!e.curves[i] || std::strcmp(TypeName(e.curves[i]), "CurveResource") != 0 || At<i32>(e.curves[i], 0x20) <= 0 || !At<void*>(e.curves[i], 0x28)) { ++counters["no_curve"]; return; }
-        }
-        if (w.sound) if (u8* s = FindObject(nullptr, &w.sound); s && std::strcmp(TypeName(s), "GraphSoundResource") == 0) e.sound = s;
+        // The game finds no curve by its name. But all that have a name of their own stand in one table, with their curves and sounds.
+        bool all = true;
+        for (int i = 0; i < 3; ++i) if (w.curves[i]) { e.curves[i] = InTable(m, w.curves[i], "CurveResource"); all &= e.curves[i] != nullptr; }
+        if (!all) { ++counters["no_curve"]; std::fill_n(e.curves, 3, nullptr); e.in = std::max(e.in, 0.1f); e.out = std::max(e.out, 0.2f); }      // as slow as that gets, for as long
+        if (w.sound) e.sound = InTable(m, w.sound, "GraphSoundResource");
         g_theirs = true;
         const u32 id = o_add(m, &e);
         g_theirs = false;
