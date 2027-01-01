@@ -284,7 +284,8 @@ bool Read(const Bytes& field, u8 piece, PiecePose& p) {
         const bool mine = r.U8() == piece;
         const u8 joints = r.U8();
         const unsigned rots = r.U8(), places = r.U8();
-        if (mine) p.joints = joints;
+        // Another count than before: that was another piece. What was said of its joints may lie beyond the end of this one.
+        if (mine && p.joints != joints) { p.rot.clear(); p.pos.clear(); p.joints = joints; }
         for (unsigned i = 0; i < rots && r.ok(); ++i) {
             const u8 joint = r.U8();
             if (const u8* q = r.Take(6); q && mine && joint < joints) p.rot.push_back({joint, Unpack(q)});

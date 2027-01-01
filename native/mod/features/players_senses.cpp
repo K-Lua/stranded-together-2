@@ -44,7 +44,7 @@ bind::Fn<bool(u8* paint)> PaintReady{"senses", "MeshPaint_Ready"};
 bind::Fn<void(u8* paint, const void* brush)> PaintAll{"senses", "MeshPaint_Fill"};
 bind::Fn<float(u8 kind)> DirtRate{"senses", "Player_DirtRate"};
 
-bind::Var<u8> TEffect{"senses", "RTTI_EffectComponent"};
+bind::Var<u8> TEffect{"senses", "RTTI_EffectComponent"}, TEffectResource{"senses", "RTTI_EffectComponentResource"};
 bind::Fn<void(u8* effect)> EndEffect{"senses", "Effect_End"};
 bind::Fn<void(u8* effect, const float* matrix, u8 late)> PlaceEffect{"senses", "Effect_Place"};
 
@@ -147,7 +147,7 @@ public:
         session::Define(kDirt, "dirt", t);
         session::OnEvent(kEvEffect, false, [this](PlayerId from, Reader& r) {
             const EffectWire w = r.Pod<EffectWire>();
-            if (!r.done() || !w.fine() || due_.size() >= 256) { ++counters["refused"]; return; }
+            if (!r.done() || !w.fine() || std::count_if(due_.begin(), due_.end(), [&](const auto& x) { return x.first == from; }) >= 32) { ++counters["refused"]; return; }
             due_.push_back({from, w});
         });
     }
@@ -539,7 +539,8 @@ private:
             Other& o = others_[from];
             if (w.on) {
                 u8* resource = age < 1000 && !off_ && Dist(d->pos, g_world.pos) < kSeen ? FindObject(nullptr, &w.what) : nullptr;
-                if (!resource) { ++counters["effects_not_shown"]; return true; }
+                // The name came from another PC, and everything that is loaded has one. Only an effect may be made and placed as one.
+                if (!resource || !IsA(resource, TEffectResource.at)) { ++counters["effects_not_shown"]; return true; }
                 if (u8* made = CreateComponent(d->entity, resource, 0)) {
                     alignas(16) float m[16]{};
                     for (int i = 0; i < 12; ++i) m[i / 3 * 4 + i % 3] = w.at[i];
@@ -548,7 +549,13 @@ private:
                     o.shown.push_back({w.n, made, resource});
                     ++counters["effects"];
                 }
-                if (o.shown.size() > 32) o.shown.erase(o.shown.begin());
+                if (o.shown.size() > 32) {
+                    const auto old = o.shown.front();
+                    bool there = false;
+                    EachEffect(d->entity, [&](u8* c) { there |= c == old.effect && At<void*>(c, 0x30) == old.resource; });
+                    if (there) EndEffect(old.effect);           // forgotten, it would stay on him for good
+                    o.shown.erase(o.shown.begin());
+                }
                 return true;
             }
             const auto s = std::find_if(o.shown.begin(), o.shown.end(), [&](const auto& e) { return e.n == w.n; });

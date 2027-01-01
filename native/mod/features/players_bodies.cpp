@@ -374,8 +374,8 @@ void PosedPiece::Write(u8* model, float dt) {
         Joint* j = At<Joint*>(p, 0x30);
         const Joint* rest = At<Joint*>(At<u8*>(p, 0x20), 0x28);
         std::vector<Joint> to(rest, rest + n);
-        for (const auto& [k, q] : want_.rot) to[k].rot = q;
-        for (const auto& [k, v] : want_.pos) to[k].pos = v;
+        for (const auto& [k, q] : want_.rot) if (k < n) to[k].rot = q;      // the numbers came from another PC
+        for (const auto& [k, v] : want_.pos) if (k < n) to[k].pos = v;
         const float t = now_.size() == n ? 1 - std::exp(-10 * std::clamp(dt, 0.f, 1.f)) : 1;
         if (now_.size() != n) now_ = to;
         for (u32 i = 0; i < n; ++i) {

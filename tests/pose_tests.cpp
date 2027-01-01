@@ -235,7 +235,54 @@ static void HeadThings() {
     CHECK(std::fabs(v.x) < 1e-5f && std::fabs(v.y - 0.008f) < 1e-5f && std::fabs(v.z - 0.02f) < 1e-5f);
 }
 
+// A field that another PC wrote: whatever it says, no joint lies beyond the count that is believed in the end.
+static void Foreign() {
+    const auto block = [](Writer& w, u8 piece, u8 joints, std::initializer_list<u8> rots, std::initializer_list<u8> places) {
+        w.U8(piece); w.U8(joints); w.U8(static_cast<u8>(rots.size())); w.U8(static_cast<u8>(places.size()));
+        for (const u8 j : rots) { w.U8(j); for (int i = 0; i < 6; ++i) w.U8(0x40); }
+        for (const u8 j : places) { w.U8(j); for (int i = 0; i < 3; ++i) w.U16(0); }
+    };
+    const auto inside = [](const pose::PiecePose& p) {
+        for (const auto& r : p.rot) if (r.joint >= p.joints) return false;
+        for (const auto& r : p.pos) if (r.joint >= p.joints) return false;
+        return true;
+    };
+    {   // "255 joints", one of them far out; then "4 joints"
+        Bytes f;
+        Writer w(f);
+        block(w, 1, 255, {254, 3}, {200});
+        block(w, 1, 4, {2}, {});
+        pose::PiecePose p;
+        CHECK(pose::Read(f, 1, p) && p.joints == 4 && p.rot.size() == 1 && p.pos.empty() && inside(p));
+    }
+    {   // the same in two fields
+        Bytes a, b;
+        Writer wa(a), wb(b);
+        block(wa, 1, 255, {254}, {254});
+        block(wb, 1, 4, {}, {});
+        pose::PiecePose p;
+        CHECK(pose::Read(a, 1, p) && pose::Read(b, 1, p) && p.joints == 4 && inside(p));
+    }
+    std::mt19937 rng(11);
+    for (int i = 0; i < 200000; ++i) {
+        pose::PiecePose p;
+        for (int fields = 1 + rng() % 3; fields--;) {
+            Bytes f(rng() % 64);
+            for (u8& c : f) c = static_cast<u8>(rng() % 4 ? rng() % 4 : rng());
+            pose::Read(f, 1, p);
+        }
+        CHECK(inside(p));
+    }
+    // An honest pose in several pieces comes through whole.
+    pose::PiecePose big, got;
+    big.joints = 250;
+    for (int j = 0; j < 250; ++j) { big.rot.push_back({static_cast<u8>(j), {0, 0, 0, 1}}); big.pos.push_back({static_cast<u8>(j), {0.5f, 0, 0}}); }
+    for (const Bytes& f : pose::Write({{u8{1}, &big}})) CHECK(pose::Read(f, 1, got));
+    CHECK(got.joints == 250 && got.rot.size() == 250 && got.pos.size() == 250 && inside(got));
+}
+
 int main() {
+    Foreign();
     HeadThings(); Hands();
     StepsAside();
     std::mt19937 rng(7);
