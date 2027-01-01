@@ -445,6 +445,7 @@ private:
         const Burst& b = s.b;
         u8* system = *Weapons;
         if (b.area != g_world.area || !system || !At<u8*>(system, 0x100)) { ++counters["not_here"]; return; }
+        if (b.enemy && !enemies::Of(b.enemy, s.from)) { ++counters["not_his"]; return; }      // only an enemy's bullets hurt: nobody fires them for one he does not lead
         const players::Drawn* body = b.enemy ? nullptr : BodyOf(s.from);
         u8* enemy = b.enemy ? enemies::Copy(b.enemy) : nullptr;
         double from[3];                                    // where the shooter is seen here

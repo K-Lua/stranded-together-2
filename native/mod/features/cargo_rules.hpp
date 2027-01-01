@@ -43,6 +43,13 @@ struct Op { u8 op = 0; u32 seq = 0; u64 net = 0; u32 base = 0; State st; Kind ki
 struct Answer { u8 op = kOpAnswer; u32 seq = 0; u64 net = 0; u8 ok = 0; u32 rev = 0; };
 #pragma pack(pop)
 
+// What came from another game. False: it says nothing that could be true. A number that is none becomes 0: the piece itself is still meant.
+inline bool Mend(State& s) {
+    if (s.where > kGone) return false;
+    for (double& p : s.pos) if (!(std::fabs(p) <= 1e6)) p = 0;
+    for (float& c : s.cond) if (!(std::fabs(c) <= 1e7f)) c = 0;
+    return true;
+}
 inline double Dist(const double* a, const double* b) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
 inline u64 Hash(const void* p, std::size_t n, u64 h = 14695981039346656037ull) {
     for (const u8* b = static_cast<const u8*>(p); n--; ++b) h = (h ^ *b) * 1099511628211ull;

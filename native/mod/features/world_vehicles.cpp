@@ -18,6 +18,7 @@
 #include "cargo.hpp"
 #include "ride.hpp"
 #include "ride_engine.hpp"
+#include "rate.hpp"
 #include "world_common.hpp"
 #include "vehicle_garage.hpp"
 #include "vehicle_lock.hpp"
@@ -373,7 +374,7 @@ public:
         session::OnEvent(kEvVehicle, false, [this](PlayerId from, Reader& r) {
             const std::size_t n = r.left();
             const u8* p = r.Take(n);
-            if (n && inbox_.size() < 1024) inbox_.push_back({from, Bytes(p, p + n)});
+            if (n && n <= 32768 && inbox_.size() < 1024) inbox_.push_back({from, Bytes(p, p + n)});
         });
     }
     void Setup() override {
@@ -717,7 +718,7 @@ private:
         for (const auto& [v, x] : first_) if (!here_.contains(v)) dead.push_back(v);
         for (u8* v : second_) {                              // somebody else has it: he gets off first
             if (!here_.contains(v)) continue;
-            if (Mine(v)) GetOff(now); else At<u32>(v, 0x4F4) |= 0x20000000;
+            if (Sits(v)) GetOff(now); else At<u32>(v, 0x4F4) |= 0x20000000;
         }
         for (u8* v : dead) { first_.erase(v); was_.erase(v); saved_.erase(v); tokens_.erase(v); guests_.erase(v); asked_.erase(v); stray_.erase(v); second_.erase(v); ridden_.erase(v); }
         const bool host = session::Host();
@@ -743,7 +744,7 @@ private:
             if (was_.contains(v)) {                          // its row is gone for good: the host's world has none
                 u64& since = stray_[v];
                 if (!since || rows_.empty()) since = now;    // an empty table: the host is loading
-                if (now - since > 30000 && !Mine(v)) { since = now; At<u32>(v, 0x4F4) |= 0x20000000; ++counters["strays_removed"]; }
+                if (now - since > 30000 && !Sits(v)) { since = now; At<u32>(v, 0x4F4) |= 0x20000000; ++counters["strays_removed"]; }
                 continue;
             }
             if (host) {
@@ -776,6 +777,8 @@ private:
     }
     // Does this player drive it? The game thinks so of a passenger as well.
     bool Mine(const u8* v) const { return v == puppet_ || (v == At<u8*>(*Mgr, 0x7AD8) && v != ride::Carrier()); }
+    // Or sits beside the driver. The game does not survive it when the vehicle is taken away under him: he gets off first (Beside).
+    bool Sits(const u8* v) const { return Mine(v) || v == ride::Carrier(); }
 
     static bool Watched(const Row& r) {                     // some player is near enough to have done it
         if (r.last_area == g_world.area && Dist(r.last, g_world.pos) < 150) return true;
@@ -812,7 +815,14 @@ private:
             p.moving = 0;
             const bool level = id.guid[0] | id.guid[1];
             for (const auto& [k, x] : rows_) if (level ? k == KeyOf(0, id.guid) : x.id.creator == id.creator && x.id.token == id.token) return;
+            // Each is a row for good, and perhaps a vehicle. He meets many that stand about in the world, but builds few. Refused, he says it again.
+            const auto enough = [&](std::map<PlayerId, Allowance>& all, double most, double per_second) {
+                if (all.try_emplace(from, most, per_second).first->second.Take(static_cast<double>(now))) return false;
+                ++counters["too_many"];
+                return true;
+            };
             if (level) {                                     // not met by the host yet: a row is enough, he gets it when he comes near
+                if (enough(met_, 300, 1)) return;
                 Row& x = rows_[KeyOf(0, id.guid)];
                 x.id = id;
                 x.pose = p;
@@ -823,7 +833,7 @@ private:
             }
             const u64 ticket = MadeId(id.creator, id.token);
             u64& asked = asked_guest_[ticket];
-            if ((asked && now - asked < 20000) || Waiting(ticket)) return;
+            if ((asked && now - asked < 20000) || Waiting(ticket) || enough(built_, 30, 0.1)) return;
             asked = now;
             if (Spawn(m, Place(p), id.kind, id.parts, id.colour, ticket, static_cast<i16>(p.area))) { guest_care_[ticket] = care; ++counters["built_by_guests"]; }
             return;
@@ -851,7 +861,7 @@ private:
         const ObjKey key = MakeKey(kVehicle, k);
         if (what == kRefused) { if (from == kHost) { x.used = false; if (x.v && (Mine(x.v) || x.v == ride::Carrier() || x.v == pulled_)) GetOff(now); } return; }
         if (what == kHit) {
-            if (x.owner != session::Self() || !x.v || !here_.contains(x.v) || !std::isfinite(hit) || !(hit > 0)) return;     // it changed hands meanwhile
+            if (!kShareHits || x.owner != session::Self() || !x.v || !here_.contains(x.v) || !std::isfinite(hit) || !(hit > 0)) return;     // it changed hands meanwhile
             float& life = At<float>(x.v, 0x910);
             life = std::max(0.f, life - hit);
             ++counters["hits_taken"];
@@ -1067,7 +1077,7 @@ private:
             r.last_area = At<u16>(v, 0x510);
             if (garage::Rests(v)) continue;              // on the elevator of the garage this player looks at
             if (r.id.gone) {
-                if (!Mine(v) && now >= r.next_ms && r.tries < 5) { r.next_ms = now + 5000; ++r.tries; At<u32>(v, 0x4F4) |= 0x20000000; }
+                if (!Sits(v) && now >= r.next_ms && r.tries < 5) { r.next_ms = now + 5000; ++r.tries; At<u32>(v, 0x4F4) |= 0x20000000; }
                 continue;
             }
             Look(k, r, now);
@@ -1428,6 +1438,7 @@ private:
     const u8* under_ = nullptr;                              // the friend's vehicle he stood on in the last frame, and where it was
     Transform under_at_{};
     std::vector<std::pair<PlayerId, Bytes>> inbox_;
+    std::map<PlayerId, Allowance> met_, built_;              // host: how many new vehicles each guest may still tell of
 } g_vehicles;
 }  // namespace
 

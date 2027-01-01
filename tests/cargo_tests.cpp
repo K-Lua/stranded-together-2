@@ -431,4 +431,15 @@ static void Belongings() {
     CHECK(in.where == kPlayer && in.holder == 3 && in.slot == 1 && in.area == 200);
 }
 
-int main() { Belongings(); Names(); Rolls(); Taken(); Equipment(); Births(); Carts(); Down(); Trucks(); Rows(); Flight(); Narrow(2); Narrow(50); std::printf("ok\n"); }
+// The host's word about a piece, as it may come from a game that means harm.
+static void Foreign() {
+    for (int where = 0; where < 256; ++where) { State s; s.where = static_cast<u8>(where); CHECK(Mend(s) == (where <= kGone)); }
+    State s = Lies(12.5);
+    s.pos[1] = std::nan("");
+    s.pos[2] = -1e300;
+    s.cond[0] = std::numeric_limits<float>::infinity();
+    s.cond[1] = 70;
+    CHECK(Mend(s) && s.pos[0] == 12.5 && s.pos[1] == 0 && s.pos[2] == 0 && s.cond[0] == 0 && s.cond[1] == 70);
+}
+
+int main() { Foreign(); Belongings(); Names(); Rolls(); Taken(); Equipment(); Births(); Carts(); Down(); Trucks(); Rows(); Flight(); Narrow(2); Narrow(50); std::printf("ok\n"); }

@@ -98,6 +98,17 @@ inline std::vector<Step> Steps(Animals d) {
     return gone;
 }
 
+// Another game wrote it: no more animals than there is room for, or a few bytes would be work for minutes.
+inline bool Fits(const Animals& a) {
+    i64 all = 0;
+    for (const auto& [k, n] : a) {
+        if (std::abs(i64{n}) > 2 * kShelterFull) return false;
+        all += std::abs(i64{n});
+    }
+    return all <= 2000;
+}
+constexpr std::size_t kMostBroken = 90;                   // in one message
+
 // ---- broken things of the level: key -> bit 0 how it is broken, bits 1 to 3 for how many deliveries already
 using Broken = std::map<u64, u8>;
 constexpr unsigned kBuckets = 128;                        // rows of the table: 1024 things at most, 8 to a row, and a field holds 100

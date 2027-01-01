@@ -7,6 +7,7 @@
 #include "../session.hpp"
 #include "../world.hpp"
 #include "players.hpp"
+#include "rate.hpp"
 #include "world_common.hpp"
 
 namespace st2 {
@@ -30,7 +31,7 @@ public:
         session::OnEvent(kEvScan, false, [this](PlayerId from, Reader& r) {
             double at[3];
             for (double& v : at) v = r.Pod<double>();
-            if (!r.done() || !std::isfinite(at[0] + at[1] + at[2])) { ++counters["bad"]; return; }
+            if (!r.done() || !std::isfinite(at[0] + at[1] + at[2]) || !heard_.try_emplace(from, 5, 1).first->second.Take(static_cast<double>(NowMs()))) { ++counters["bad"]; return; }
             Heard(from, at);
         });
     }
@@ -64,6 +65,7 @@ private:
         ++counters["heard"];
     }
 
+    std::map<PlayerId, Allowance> heard_;
     bool known_ = false;
     i32 scans_ = 0;
 } g_scan;

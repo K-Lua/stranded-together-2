@@ -63,7 +63,7 @@ u8* Find(u8* m, const Kind& k, bool carried) {
     }
     return any;
 }
-void Changed(u8* m, u8 list) { if (list) At<u8>(At<u8*>(m, 0x48), 0x38u * (list - 1u) + 0x30) = 1; else At<u8>(m, 0x60) = 1; }
+void Changed(u8* m, u8 list) { if (list && !ListAt(m, list)) return; if (list) At<u8>(At<u8*>(m, 0x48), 0x38u * (list - 1u) + 0x30) = 1; else At<u8>(m, 0x60) = 1; }
 // What the terminal does when the order to set one free is handed in.
 void Move(u8* m, u8* r, u8 to) {
     List* l = ListAt(m, to);
@@ -93,7 +93,7 @@ void Do(u8* m, const Step& s) {
 Totals Ever(u8* m) { return {At<u32>(m, 0x58), At<u32>(m, 0x5C)}; }
 bool Counts(Reader& r, Animals& a) {
     for (u16 n = r.U16(); n--;) { const Count c = r.Pod<Count>(); if (!r.ok() || !Sane(c.k) || c.k.list > 64) return false; a[c.k] = c.n; }
-    return r.done();
+    return r.done() && Fits(a);
 }
 void Write(Bytes& b, const Totals& t, const Animals& a) {
     things::Add(b, t);

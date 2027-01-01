@@ -54,6 +54,7 @@ public:
         line_.Open([this](PlayerId, Reader& r) {               // host: what a guest's player chose
             const WordWire w = r.Pod<WordWire>();
             if (!r.done() || w.kind >= kLookKinds || !Mgr || !*Mgr) return;
+            if (wish_.size() >= 256 && !wish_.contains(w.id)) return;
             Looks& l = wish_[w.id];
             if (u8* o = FindById(*Mgr, w.id)) l = Read(o);      // not here: he built it a moment ago, and it is on its way
             l.Put(w.kind, w.on != 0, w.value);

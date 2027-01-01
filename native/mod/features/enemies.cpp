@@ -163,8 +163,10 @@ bool CampGuid(u64 cid, Guid& g) {
     EachCamp([&](u8* info) { if (At<u64>(info, 8) != cid) return false; g = At<Guid>(info, 0xD0); return true; });
     return static_cast<bool>(g);
 }
+constexpr std::size_t kMostCamps = 1000;       // that guests can make the host write down: far more than the game has
 bool IsNew(const Guid& camp, u8 what, PlayerId who) {
     std::lock_guard l(g_hook_mutex);
+    if (who != kHost && g_served.size() >= 2 * kMostCamps && !g_served.contains({camp, what})) return false;
     if (g_served[{camp, what}].New(who, NowMs(), g_order_ms)) return true;
     ++g_same;
     return false;
@@ -278,7 +280,8 @@ public:
         session::OnEvent(kEvEnemy, false, [this](PlayerId from, Reader& r) {
             const std::size_t n = r.left();
             const u8* p = r.Take(n);
-            if (p && inbox_.size() < 1024) inbox_.push_back({from, Bytes(p, p + n), NowMs()});
+            // Everybody has his share of the room, so that one who fills it does not silence the others.
+            if (p && n <= 4096 && inbox_.size() < 4096 && std::count_if(inbox_.begin(), inbox_.end(), [&](const Inbox& i) { return i.from == from; }) < 512) inbox_.push_back({from, Bytes(p, p + n), NowMs()});
         });
     }
     void Types() override {
@@ -1328,6 +1331,7 @@ private:
             const u8 phase = r.U8();
             if (!r.ok() || !g || phase > kAlert || !SanePos(pos.data()) || !SanePos(last.data())) return;
             const u64 id = Name(2, g);
+            if (in.from != session::Self() && camps_.size() >= kMostCamps && !camps_.contains(id)) { ++counters["asks_refused"]; return; }
             CampRec& c = CampFor(id, g);
             std::memcpy(c.w.pos, pos.data(), sizeof c.w.pos);
             if (phase == kAlert) std::memcpy(c.w.seen, last.data(), sizeof c.w.seen);
@@ -1341,6 +1345,7 @@ private:
             if (!g && !did) { ++counters["asks_refused"]; return; }   // everybody's camps at one guest's word: no
             if (!(did && what == kRevive) && !IsNew(g, what, in.from)) return;   // the host's own revival was asked about before it was done
             const u64 id = g ? Name(2, g) : kEveryCamp;
+            if (!did && camps_.size() >= kMostCamps && !camps_.contains(id)) { ++counters["asks_refused"]; return; }
             CampRec& c = CampFor(id, g);
             if (what == kRevive) {
                 ++c.w.revive;
@@ -1360,7 +1365,7 @@ private:
             const auto pos = r.Pod<std::array<float, 3>>();
             const u16 map = r.U16();
             const bool on = r.U8() != 0;
-            if (r.ok() && g && SanePos(pos.data())) SetArea(in.from, g, pos.data(), map, on);
+            if (r.ok() && g && SanePos(pos.data()) && (in.from == session::Self() || bosses_.size() < kMostCamps || bosses_.contains(Name(5, g)))) SetArea(in.from, g, pos.data(), map, on);
         }
     }
 

@@ -20,4 +20,19 @@ private:
     double left_ = kPerSecond, last_ = 0;
 };
 
+// So much at once, and after that so many a second: for what an honest player does seldom, but perhaps many times in a row.
+class Allowance {
+public:
+    Allowance(double most, double per_second) : most_(most), per_second_(per_second), left_(most) {}
+    bool Take(double ms) {
+        if (last_ > 0) left_ = std::min(most_, left_ + std::max(0.0, ms - last_) * per_second_ / 1000);
+        last_ = ms;
+        if (left_ < 1) return false;
+        --left_;
+        return true;
+    }
+private:
+    double most_, per_second_, left_, last_ = 0;
+};
+
 } // namespace st2

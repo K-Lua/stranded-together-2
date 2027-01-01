@@ -148,6 +148,7 @@ private:
         if (u.removed) { if (i != rows_.end() && !i->second.over_ms) i->second.over_ms = NowMs(); return; }
         tar::Wire w;
         if (u.data.empty() || !Load(u.data[0], w) || !tar::Sane(w)) return;
+        if (i == rows_.end() && std::count_if(rows_.begin(), rows_.end(), [&](const auto& x) { return MadeBy(x.first) == MadeBy(u.key); }) >= tar::kMostEach) { ++counters["too_many"]; return; }
         Row& r = rows_[u.key];
         // It went on: made anew where it is now, since an area of tar knows its place from its start.
         if (r.made && tar::Told(w, r.w)) TakeAway(r);

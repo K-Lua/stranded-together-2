@@ -5,6 +5,7 @@
 // The game's forecast is a table per layer (0 elsewhere, 1 Mexico, 2 Australia) of 64 regions, rolled every ten minutes by a hash of the
 // clock; only a player-dependent flag makes two games drift apart. One player rolls a layer: the host, or where the host is not, the
 // lowest number that is there. Everybody else in the layer holds that player's table and clock. The time of day is always the host's.
+#include "rate.hpp"
 #include "world_common.hpp"
 
 namespace st2 {
@@ -82,7 +83,14 @@ bool Write(Entry& e, const RegionWire& w) {
     e.flags = (e.flags & ~1u) | (w.flags & 1);
     return changed;
 }
-bool Sane(const HeadWire& h) { return std::isfinite(h.clock.v) && std::isfinite(h.clock.ms) && std::isfinite(h.clock.rate) && std::isfinite(h.start) && h.slot >= 60 && h.slot <= 86400; }
+bool Sane(const ClockWire& c) { return std::fabs(c.v) < 1e9 && std::fabs(c.ms) < 1e15 && c.rate >= 0 && c.rate < 1e5f; }
+bool Sane(const HeadWire& h) { return Sane(h.clock) && std::isfinite(h.start) && h.slot >= 60 && h.slot <= 86400; }
+// The game looks the state up in a table without asking whether there is such a line (0x141ef3669). It has 14 kinds of weather.
+bool Sane(const RegionWire& w) {
+    constexpr int kKinds = 14;
+    return w.state >= 0 && w.state < kKinds && std::all_of(w.forecast, w.forecast + 32, [](u8 f) { return f < kKinds; }) && w.level <= 4 &&
+           std::isfinite(w.start) && std::isfinite(w.end) && std::isfinite(w.until);
+}
 
 // ---- the detours
 std::atomic<bool> g_follow_time{false};    // a guest's own game no longer moves its clock
@@ -286,14 +294,18 @@ private:
         if (IsMade(u.key) || u.data.empty()) return;
         if (u.id() == kTimeId) {
             ClockWire w;
-            if (Load(u.data[0], w) && std::isfinite(w.v) && std::isfinite(w.ms) && std::isfinite(w.rate)) time_ = w;
+            if (Load(u.data[0], w) && Sane(w)) time_ = w;
             return;
         }
         if (u.id() >= kLayers) return;
         HeadWire h;
         if (Load(u.data[0], h) && Sane(h)) head_[u.id()] = h;
         for (unsigned f = 1; f < u.data.size(); ++f)
-            if (u.data[f].size() == sizeof(RegionWire) * kPerField) std::memcpy(&regions_[u.id()][(f - 1) * kPerField], u.data[f].data(), u.data[f].size());
+            if (u.data[f].size() == sizeof(RegionWire) * kPerField && (f - 1) * kPerField < 64) for (unsigned i = 0; i < kPerField; ++i) {
+                RegionWire w;
+                std::memcpy(&w, u.data[f].data() + i * sizeof w, sizeof w);
+                if (Sane(w)) regions_[u.id()][(f - 1) * kPerField + i] = w; else ++counters["bad_regions"];
+            }
     }
 
     void FollowTime() {
@@ -452,6 +464,7 @@ private:
         if (!r.done() || !o_activate || !Acting() || from == session::Self() || w.area != g_world.area) return;
         if (!(w.kinds & 15) || !std::isfinite(w.radius) || w.radius <= 0 || w.radius > 2000 || !std::all_of(w.pos, w.pos + 3, [](double v) { return std::abs(v) < 1e5; })) { ++counters["bad_slides"]; return; }
         if (Again(w, NowMs())) return;
+        if (!slides_from_.try_emplace(from, 20, 0.2).first->second.Take(static_cast<double>(NowMs()))) { ++counters["slides_too_many"]; return; }
         ++counters["slides_heard"];
         Log("weather: player %u set loose things moving: kinds %u, %.0f m around %.1f, %.1f, %.1f", from, w.kinds, w.radius, w.pos[0], w.pos[1], w.pos[2]);
         g_replay = true;
@@ -483,6 +496,7 @@ private:
     }
 
     u64 next_ = 0, next_decider_ = 0, asked_ms_ = 0;
+    std::map<PlayerId, Allowance> slides_from_;
     std::vector<std::pair<SlideWire, u64>> slid_;    // what was told or heard a moment ago
     u32 serial_ = 0;
     bool following_ = false;

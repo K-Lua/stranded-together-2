@@ -494,10 +494,13 @@ private:
     // Raised as long as somebody may wait for this player, and heard of everybody else.
     void Beat() {
         const u64 ms = g_f.now - std::exchange(heard_at_, g_f.now);
-        for (const auto& u : session::All(kScene)) if (WatchWire w; IsMade(u.key) && Unpack(u, 0, w)) {
+        for (const PlayerId p : session::Players()) {          // the one object of each that counts, not all that somebody may have made
+            session::Update u;
+            WatchWire w;
+            if (!session::Get(MakeKey(kScene, MadeId(p, 0)), u) || !Unpack(u, 0, w)) continue;
             u64 word = 0;
             std::memcpy(&word, &w, sizeof w);
-            pulses_[MadeBy(u.key)].Step(ms, word);
+            pulses_[p].Step(ms, word);
         }
         if ((me_.status != kWaiting && me_.status != kWatching) || g_f.now < next_beat_ || !session::Up()) return;
         next_beat_ = g_f.now + 2000;
@@ -506,7 +509,7 @@ private:
     }
     void Learn(const session::Update& u) {
         SceneWire w;
-        if (session::HostRole() || !Unpack(u, 0, w)) return;
+        if (session::HostRole() || !Unpack(u, 0, w) || !SanePlace(w.at.pos)) return;
         Slot& s = slots_[u.id()];
         if (w.serial != s.w.serial) s.since = g_f.now;
         s.w = w;

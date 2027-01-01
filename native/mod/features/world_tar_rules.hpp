@@ -14,6 +14,7 @@ struct Wire { double pos[3]{}; float range = 0; u16 area = 0; };
 static_assert(sizeof(Wire) == 30);
 
 constexpr double kShown = 250, kKept = 300;         // metres: made within the first, taken away beyond the second
+constexpr int kMostEach = 8;                        // pools of one player: each is an entity in every game near him
 constexpr u64 kFade = 4000;                         // ms between the word that it is over and the end of it
 
 // Another game wrote it.

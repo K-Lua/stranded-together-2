@@ -156,12 +156,13 @@ public:
         TypeInfo t;
         t.interval_ms = 100;
         session::Define(kGarage, "garage", t);
+        if (!kShared) return;                  // nobody would ever take from the inbox what came
         session::OnEvent(kEvGarage, false, [this](PlayerId from, Reader& r) {
             if (session::Host()) {
                 const Wish w = r.Pod<Wish>();
                 const std::size_t n = r.left();
                 const u8* p = r.Take(n);
-                if (r.ok() && inbox_.size() < 1024) inbox_.push_back({from, w, Bytes(p, p + n)});
+                if (r.ok() && n <= 4096 && inbox_.size() < 1024) inbox_.push_back({from, w, Bytes(p, p + n)});
                 return;
             }
             const Reply a = r.Pod<Reply>();

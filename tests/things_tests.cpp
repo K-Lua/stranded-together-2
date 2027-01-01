@@ -1,5 +1,6 @@
 // The shelter, broken things, the looks of structures and signs without a game (native/mod/features/world_things_rules.hpp).
 #include "check.hpp"
+#include "mod/features/rate.hpp"
 #include "mod/features/world_things_rules.hpp"
 
 using namespace st2;
@@ -98,4 +99,18 @@ static void Signs() {
     CHECK(Without(before, now).size() == 1 && SameSign(Without(before, now)[0], a));
     CHECK(Without(now, now).empty() && HasSign(now, b) && !HasSign(now, a));
 }
-int main() { Once(); Shelter(); Things(); Appearance(); Signs(); std::printf("ok\n"); }
+// What another game says of the shelter and how often it may say something.
+static void Foreign() {
+    CHECK(Fits({}) && Fits({{{0, 0x12, 0}, kShelterFull}, {{1, 0x12, 0}, kPlaceFull}}) && Fits({{{0, 0x12, 0}, -kShelterFull}}));
+    CHECK(!Fits({{{0, 0x12, 0}, 32767}}) && !Fits({{{3, 0x12, 0}, -32768}}));
+    Animals many;
+    for (u8 list = 0; list < 64; ++list) many[{list, 0x12, 0}] = 50;
+    CHECK(!Fits(many));                                       // each is little, all of them are not
+
+    Allowance a(3, 0.5);
+    CHECK(a.Take(1000) && a.Take(1000) && a.Take(1000) && !a.Take(1000) && !a.Take(2000) && a.Take(4001) && !a.Take(4002));
+    for (int i = 0; i < 3; ++i) CHECK(a.Take(1e6));
+    CHECK(!a.Take(1e6));                                      // never more than at first, however long it was quiet
+}
+
+int main() { Foreign(); Once(); Shelter(); Things(); Appearance(); Signs(); std::printf("ok\n"); }

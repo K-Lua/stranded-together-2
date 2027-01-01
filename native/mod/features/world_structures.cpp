@@ -15,6 +15,7 @@
 #include <unordered_map>
 
 #include "../transfer.hpp"
+#include "rate.hpp"
 #include "world_common.hpp"
 #include "world_rules.hpp"
 
@@ -236,7 +237,7 @@ public:
         session::OnEvent(kEvStructure, false, [this](PlayerId from, Reader& rd) {
             const std::size_t n = rd.left();
             const u8* p = rd.Take(n);
-            if (session::Host()) { if (n && inbox_.size() < 4096) inbox_.push_back({from, Bytes(p, p + n)}); }
+            if (session::Host()) { if (n && n <= 4096 && inbox_.size() < 4096) inbox_.push_back({from, Bytes(p, p + n)}); }
             else if (from == kHost && n) Heard(Bytes(p, p + n));
         });
     }
@@ -517,7 +518,9 @@ private:
         t.comes_back = false;
         alignas(16) u8 r[kRecord + 64]{};
         std::memcpy(r, t.record.data(), kRecord);
-        r[1] = t.st.level;                                 // as it is by now, not as it was built
+        std::memset(r + 0x50, 0, 24);                      // what ReadRecord leaves out: nobody else's say either
+        std::memset(r + 0xA4, 0, 18);
+        r[1] = std::min<u8>(t.st.level, 10);               // as it is by now, not as it was built
         if (r[0] == kRopeCat && t.st.creator == session::Self()) r[2] = 1;      // his own stays his own
         std::memcpy(r + 0x84, t.st.materials, sizeof t.st.materials);
         if (Wears(r[0])) At<float>(r, 0x68) = t.st.durability;
@@ -649,6 +652,8 @@ private:
             }
             u8* here = FindById(m, id);                        // it came with the save: a row all the same, or the guest asks forever
             if (here && CatOf(here) != rec[0]) { ++counters["bad_request"]; return; }
+            // This one is made here, and is in the save then. He says it again until it has a row.
+            if (!here && !built_.try_emplace(from, 200, 0.5).first->second.Take(static_cast<double>(NowMs()))) { ++counters["too_many"]; return; }
             Thing& t = Row(id);
             t.record = rec;
             t.rope = t.told_rope = rope;
@@ -1087,6 +1092,7 @@ private:
     std::map<u64, u64> road_wrong_;                // when to set it right again
     std::unordered_map<u32, u64> road_told_;       // guest: when the host confirmed a word about it
     std::vector<std::pair<PlayerId, Bytes>> inbox_;
+    std::map<PlayerId, Allowance> built_;                  // host: how many each guest may still build
     std::deque<Open> open_;                        // guest: said, and not confirmed
     u32 said_ = 0;
     const u32 run_ = static_cast<u32>(GetTickCount64() * 2654435761u ^ GetCurrentProcessId());   // this run of this game

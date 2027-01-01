@@ -24,6 +24,7 @@
 #include "cargo_owned.hpp"
 #include "cargo_rules.hpp"
 #include "players.hpp"
+#include "rate.hpp"
 #include "world_common.hpp"
 
 namespace st2 {
@@ -94,6 +95,7 @@ struct Entry {
     double place_pos[3]{};
     u32 pass = 0, fights = 0, tries = 0;
     u64 next_ms = 0, created_ms = 0, gone_ms = 0, removed_ms = 0, touch_ms = 0, soft_ms = 0, limbo_ms = 0, sent_ms = 0, fight_ms = 0;
+    u32 failed = 0;          // how often the game made none when it was asked to
     u64 placed_ms = 0;       // host: when a guest last said where it lies
 };
 struct Stray { u32 name = 0, pass = 0; u64 mission = 0; double pos[3]{}; bool mine = false, limbo = false, npc = false; u8 slot = 0; u16 area = 0; State first; };   // first: where it was in this world at first
@@ -841,9 +843,9 @@ private:
     // This game's record of a piece, looked up every time: pointers and slots are reused.
     u8* Resolve(u8* m, u64 net, Entry& e) {
         if (e.local) {
-            if (u8* b = Named(m, e.local, e.kind.name)) { if (e.created_ms) { e.created_ms = 0; Limits(e, b); } return b; }
+            if (u8* b = Named(m, e.local, e.kind.name)) { if (e.created_ms) { e.created_ms = 0; e.failed = 0; Limits(e, b); } return b; }
             if (e.created_ms && now_ - e.created_ms < 3000) return nullptr;
-            if (e.created_ms) ++counters["create_failed"];
+            if (e.created_ms) { ++counters["create_failed"]; ++e.failed; }
             Unbind(e);
         }
         const u64 id = e.kind.host_id;             // not the net id: the host may have made the piece again
@@ -881,6 +883,7 @@ private:
     }
     bool CreateAt(u8* m, u64 net, Entry& e, const State& s) {
         if (creates_ <= 0) return Later(e, 0);
+        if (e.failed >= 10) return Later(e, 60000);      // the game has made something else each time, and keeps it: no more of that
         for (auto& [id, st] : strays_) {           // an order's piece that this game's own mission script has made as well
             if (st.name != e.kind.name || net_of_.contains(id)) continue;
             if (!(Order(st.mission) && st.mission == e.kind.mission) && !(!st.limbo && !st.mine && s.where == kGround && Apart(st.area, st.pos, s.area, s.pos) < 2)) continue;
@@ -1667,6 +1670,8 @@ private:
         }
         if (it == table_.end()) {
             if (op.op != kOpNew || !op.kind.name || st.where == kGone || (IsMade(op.net) && MadeBy(op.net) != from)) return false;
+            // Whatever it is, it is made here and is in the save then. When he comes he tells of all he has, later of a piece now and then.
+            if (!new_from_.try_emplace(from, 1500, 2).first->second.Take(static_cast<double>(now_))) { ++counters["too_many_new"]; return false; }
             // Two games made the same piece of one order: the first is it. The other finds it by its key (Ask) and lets go of his own.
             if (Order(op.kind.mission) && !(st.flags & kGearCopy))
                 for (auto& [net, t] : table_) if (t.kind.mission == op.kind.mission && t.kind.name == op.kind.name && t.want.where != kGone) return false;
@@ -1754,10 +1759,11 @@ private:
         }
         // A new object can come in two parts; the half that is here means nothing yet.
         if (u.data.size() != 3 || u.data[0].size() != cargo::kPlainState || u.data[1].size() != sizeof(Kind)) return;
-        Entry& e = table_[net];
         State st;
         Kind k;
         std::memcpy(&st, u.data[0].data(), cargo::kPlainState);
+        if (!cargo::Mend(st)) { ++counters["bad_state"]; return; }
+        Entry& e = table_[net];
         if (u.data[2].size() == sizeof st.ammo) std::copy_n(u.data[2].data(), sizeof st.ammo, st.ammo);
         std::memcpy(&k, u.data[1].data(), sizeof k);
         if (e.kind.name && e.kind.name != k.name) Unbind(e);
@@ -1804,7 +1810,8 @@ private:
             if (!session::Get(MakeKey(kPresence, MadeId(p, 0)), u) || u.data.empty() || u.data[0].size() != sizeof(PresenceWire)) continue;
             PresenceWire w;
             std::memcpy(&w, u.data[0].data(), sizeof w);
-            if (w.flags & 1) last_at_[p] = w;
+            // What he had is laid down there when he leaves, and is in the save.
+            if (w.flags & 1 && std::all_of(w.pos, w.pos + 3, [](double v) { return std::fabs(v) < 1e5; })) last_at_[p] = w;
         }
         for (auto it = last_at_.begin(); it != last_at_.end();) { const PlayerId p = (it++)->first; if (std::find(here.begin(), here.end(), p) == here.end()) Drop(p); }
         std::vector<PlayerId> lost;
@@ -2079,6 +2086,7 @@ private:
     std::unordered_map<u64, Led> leds_;
     std::map<PlayerId, Lag> lags_;
     u32 flown_ = 0;
+    std::map<PlayerId, Allowance> new_from_;       // host: how many new pieces each guest may still tell of
     std::map<PlayerId, PresenceWire> last_at_;
     struct Written { u64 mark = 0, ms = 0; };
     std::set<PlayerId> returning_;                 // host: guests who came and have not got their things yet
