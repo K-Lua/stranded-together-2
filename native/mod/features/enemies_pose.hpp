@@ -18,11 +18,19 @@ using pose::Vec;
 // Joints of a human that make up how he stands, walks, aims and falls. The fingers stay as his own game's animation has them.
 inline constexpr std::array<u16, 24> kHumanTurns{1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 36, 37, 38, 39, 63, 64, 65, 66, 68, 69, 70, 71};
 inline constexpr std::size_t kMostBody = 880;   // bytes: it has to fit one field
+// A boss has more joints than one field holds once they all move (a catcher with tentacles has 187). He is told in parts of so many joints
+// that a part always fits, each with a field and a time of its own.
+inline constexpr u16 kPartJoints = 80;
+inline constexpr u8 kParts = 8, kWhole = 0xFF;
 
 struct BodyPose {
     template <class T> struct At { u16 joint; T is; };
     bool human = false;      // the skeleton of 80 joints all humans share: then what is not told stays as it is, else it is at rest
     u16 joints = 0;          // of the skeleton: another number is another body
+    u8 part = kWhole;        // which part of it this is
+    bool cut = false;        // not all of it fitted. What is missing would be shown at rest, tentacles stretched out to their full length
+    u16 From() const { return part == kWhole ? 0 : static_cast<u16>(part * kPartJoints); }
+    u16 To() const { return part == kWhole ? joints : static_cast<u16>(std::min<int>(joints, (part + 1) * kPartJoints)); }
     std::vector<At<Quat>> rot;   // by joint, rising; both
     std::vector<At<Vec>> pos;
 };
@@ -53,11 +61,16 @@ inline Quat Unpack32(u32 bits) {
     return pose::Norm({v[0], v[1], v[2], v[3]});
 }
 
-// What is worth telling of these joints. Parents come before their children, so what does not fit any more are the ends.
-inline BodyPose TakeBody(const Joint* now, const Joint* rest, u16 joints, bool human) {
+// In how many parts a body goes. 0: whole.
+inline u8 PartsOf(u16 joints, bool human) { return human || joints <= kPartJoints || joints > kPartJoints * kParts ? 0 : static_cast<u8>((joints + kPartJoints - 1) / kPartJoints); }
+inline std::size_t BodyBytes(u16 joints, std::size_t rot, std::size_t pos) { return 8 + 2 * ((joints + 7u) / 8) + rot * 4 + pos * 6; }
+
+// What is worth telling of these joints.
+inline BodyPose TakeBody(const Joint* now, const Joint* rest, u16 joints, bool human, u8 part = kWhole) {
     BodyPose p;
     p.human = human;
     p.joints = joints;
+    p.part = part;
     if (human) {
         for (const u16 j : kHumanTurns) p.rot.push_back({j, now[j].rot});
         p.pos.push_back({1, now[1].pos});
@@ -69,17 +82,18 @@ inline BodyPose TakeBody(const Joint* now, const Joint* rest, u16 joints, bool h
         std::sort(p.rot.begin(), p.rot.end(), [](const auto& a, const auto& b) { return a.joint < b.joint; });
         return p;
     }
-    std::size_t bytes = 8 + 2 * ((joints + 7u) / 8);
-    for (u16 j = 0; j < joints && bytes + 10 <= kMostBody; ++j) {
-        if (pose::Differ(now[j], rest[j], 0.99999f, 1e6f)) { p.rot.push_back({j, now[j].rot}); bytes += 4; }
-        if (pose::Differ(now[j], rest[j], -1, 0.004f)) { p.pos.push_back({j, now[j].pos}); bytes += 6; }
+    const u16 to = p.To(), count = static_cast<u16>(to - p.From());
+    for (u16 j = p.From(); j < to; ++j) {
+        if (BodyBytes(count, p.rot.size(), p.pos.size()) + 10 > kMostBody) { p.cut = true; break; }
+        if (pose::Differ(now[j], rest[j], 0.99999f, 1e6f)) p.rot.push_back({j, now[j].rot});
+        if (pose::Differ(now[j], rest[j], -1, 0.004f)) p.pos.push_back({j, now[j].pos});
     }
     return p;
 }
 
 // Has it moved enough since that was told?
 inline bool Moved(const BodyPose& a, const BodyPose& b) {
-    if (a.human != b.human || a.joints != b.joints || a.rot.size() != b.rot.size() || a.pos.size() != b.pos.size()) return true;
+    if (a.human != b.human || a.joints != b.joints || a.part != b.part || a.rot.size() != b.rot.size() || a.pos.size() != b.pos.size()) return true;
     for (std::size_t i = 0; i < a.rot.size(); ++i) {
         const Quat &x = a.rot[i].is, &y = b.rot[i].is;
         if (a.rot[i].joint != b.rot[i].joint || std::fabs(x.x * y.x + x.y * y.y + x.z * y.z + x.w * y.w) < 0.99990f) return true;   // 1.6 degrees
@@ -92,7 +106,7 @@ inline bool Moved(const BodyPose& a, const BodyPose& b) {
 }
 
 inline BodyPose MixBody(const BodyPose& a, const BodyPose& b, float k) {
-    if (a.human != b.human || a.joints != b.joints) return b;
+    if (a.human != b.human || a.joints != b.joints || a.part != b.part) return b;
     BodyPose p = b;
     const auto mix = [k](const auto& from, auto& to) {
         auto f = from.begin();
@@ -111,7 +125,7 @@ inline void PutBody(const BodyPose& p, Joint* j, const Joint* rest, float weight
     if (!p.human) {
         auto r = p.rot.begin();
         auto v = p.pos.begin();
-        for (u16 i = 0; i < p.joints; ++i) {
+        for (u16 i = p.From(); i < p.To(); ++i) {
             const bool turned = r != p.rot.end() && r->joint == i, moved = v != p.pos.end() && v->joint == i;
             j[i].rot = pose::Blend(j[i].rot, turned ? r->is : rest[i].rot, weight);
             j[i].pos = pose::Blend(j[i].pos, moved ? v->is : rest[i].pos, weight);
@@ -128,16 +142,17 @@ inline void WriteBody(Writer& w, const BodyPose& p) {
     const auto place = [&w, &p](const Vec& v) {                 // humans: a quarter of a millimetre, up to 8 m. Others may be large
         for (const float m : {v.x, v.y, v.z}) w.U16(static_cast<u16>(static_cast<i16>(std::clamp(std::lround(m * (p.human ? 4000 : 1000)), -32767l, 32767l))));
     };
-    w.U8(p.human);
+    w.U8(p.human ? 1 : p.part == kWhole ? 0 : 2);
     w.U16(p.joints);
+    if (!p.human && p.part != kWhole) w.U8(p.part);
     if (p.human) {
         u8 hands = 0;
         for (const auto& [j, v] : p.pos) for (std::size_t i = 0; i < pose::kHands.size(); ++i) if (pose::kHands[i] == j) hands |= static_cast<u8>(1u << i);
         w.U8(hands);
     } else {
         const auto mask = [&](const auto& list) {
-            Bytes m((p.joints + 7u) / 8);
-            for (const auto& x : list) m[x.joint / 8u] |= static_cast<u8>(1u << x.joint % 8);
+            Bytes m((p.To() - p.From() + 7u) / 8);
+            for (const auto& x : list) m[(x.joint - p.From()) / 8u] |= static_cast<u8>(1u << (x.joint - p.From()) % 8);
             w.Raw(m.data(), m.size());
         };
         mask(p.rot);
@@ -148,9 +163,12 @@ inline void WriteBody(Writer& w, const BodyPose& p) {
 }
 inline bool ReadBody(Reader& r, BodyPose& p) {
     p = {};
-    p.human = r.U8() != 0;
+    const u8 kind = r.U8();
+    p.human = kind == 1;
     p.joints = r.U16();
-    if (!r.ok() || !p.joints || p.joints > 2048 || (p.human && p.joints != pose::kJoints)) return false;
+    if (kind == 2) p.part = r.U8();
+    if (!r.ok() || kind > 2 || !p.joints || p.joints > 2048 || (p.human && p.joints != pose::kJoints)) return false;
+    if (kind == 2 && p.part >= PartsOf(p.joints, false)) return false;
     if (p.human) {
         const u8 hands = r.U8();
         const auto held = [hands](u16 j) { for (std::size_t i = 0; i < pose::kHands.size(); ++i) if (pose::kHands[i] == j) return (hands >> i & 1) != 0; return false; };
@@ -161,11 +179,13 @@ inline bool ReadBody(Reader& r, BodyPose& p) {
         }
     } else {
         const auto mask = [&](auto& list) {
-            const u8* m = r.Take((p.joints + 7u) / 8);
-            for (u16 j = 0; m && j < p.joints; ++j) if (m[j / 8u] >> j % 8 & 1) list.push_back({j, {}});
+            const u16 from = p.From(), count = static_cast<u16>(p.To() - from);
+            const u8* m = r.Take((count + 7u) / 8);
+            for (u16 j = 0; m && j < count; ++j) if (m[j / 8u] >> j % 8 & 1) list.push_back({static_cast<u16>(from + j), {}});
         };
         mask(p.rot);
         mask(p.pos);
+        p.cut = BodyBytes(static_cast<u16>(p.To() - p.From()), p.rot.size(), p.pos.size()) + 10 > kMostBody;   // it was full
     }
     for (auto& x : p.rot) x.is = Unpack32(r.U32());
     const float unit = p.human ? 4000.f : 1000.f;

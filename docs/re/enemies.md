@@ -130,7 +130,7 @@ The faint gauge counts up again while the enemy lies there (0.4 to 2.4 a second,
 - An enemy's `SkinnedModel` (entity+0xC8) is animated by the same function as a player's body (0x14027D670, bodies-anim.md 6). The mod reads the joints there in the game that thinks for the enemy, and writes them there in the others,
   after the copy's own animation and before the model matrices, so that gear, IK targets and the outline follow [S].
 - Humans (80 joints, layout 0x449C2F83: bandits, armed survivalists, ghost mechs [L]): the 24 joints that make a pose, 32 bit each, the hips' place and the two hand attachments: about 120 bytes. Any other skeleton: a mask of the
-  joints that differ from the rest pose, and those (a catcher has 133 joints, a kangaroo 48). enemies_pose.hpp.
+  joints that differ from the rest pose, and those (a catcher has 133 joints, one with tentacles 187, a kangaroo 48). enemies_pose.hpp.
 - **Weapons** are child entities on an `AttachToHelperMover`; the helper (mover+0xD0) says whether it is in the hand or on the back, and animation events change it. A copy plays no such events, so the owner sends the helper and the
   local matrix (+0x60) and `Weapon_AttachTo` 0x141de4d20 hangs it there [S].
 
