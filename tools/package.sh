@@ -4,7 +4,7 @@
 cd "$(dirname "$0")/.." || exit 1
 V=$(sed -n 's/^project(StrandedTogether2 VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
 [ -n "$V" ] || { echo "no version in CMakeLists.txt"; exit 1; }
-case $V in 0.1.0|0.2.0|0.2.1|0.3.0|0.4.0|0.5.0) echo "$V is released: its files stay as they are"; exit 1;; esac
+case $V in 0.1.0|0.2.0|0.2.1|0.3.0|0.4.0|0.5.0|0.6.0) echo "$V is released: its files stay as they are"; exit 1;; esac
 mkdir -p build dist     # a fresh copy of the repository has neither, and the logs go there
 BUILD=build-package FEATURES= tools/build.sh > build/package-mod.log 2>&1 &
 mod=$!

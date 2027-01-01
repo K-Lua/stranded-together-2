@@ -106,6 +106,8 @@ You can join at any time. After a lost connection you get what changed while you
 | A friend's steps, dirt, health and what they are doing, likes for each other | new in 0.5.0, seen in one real game with simulated friends |
 | A guest keeps their own grade, likes, skills, training results, music and presets | new in 0.5.0, seen with one real guest and a simulated host |
 | Animals in the shelter, broken things, signs, hologram and music of structures | new in 0.5.0, host and guest seen one at a time |
+| Tar pools, avalanches, friends' routes on the ground, a guest's cargo and gear kept for when they come back | new in 0.6.0, played by the contributors with two real games before the last fixes |
+| Talks at a terminal, structures while they are built, slow motion, friends' lamps | new in 0.6.0, hardly played yet |
 | Not shared yet: materials in store, the garage, the ship's place, carts, the voice of a friend's Sam | each game has its own, see the [issues](https://github.com/TrollTaylor/stranded-together-2/issues) |
 | Cargo, orders, deliveries, facilities, story progress | works in the real game, with [known gaps](https://github.com/TrollTaylor/stranded-together-2/issues) |
 | Structures, roads, ropes and ladders, vehicles, weather, voidout craters | works in the real game, with known gaps |
@@ -113,9 +115,9 @@ You can join at any time. After a lost connection you get what changed while you
 | Travelling to the other map, together or apart | works in the real game. A story scene on one map does not hold up a player on the other |
 | Three real games | one run of 23 minutes without a failure |
 | Four to eight players | tested with two real games and six simulated players |
-| Steam connection between two PCs | in, but our own tests ran over the local network of one PC. [Tell us how it goes](https://github.com/TrollTaylor/stranded-together-2/issues/new) |
+| Steam connection between two PCs | in, and two players have used it between two PCs; our own tests ran over the local network of one PC. [Tell us how it goes](https://github.com/TrollTaylor/stranded-together-2/issues/new) |
 
-0.5.0 was released without a test with two real games: its new parts were seen in one real game with simulated players, and some only passed the automated tests. The long test with two real games and six simulated players was last done for 0.3.0, in two parts of 14 and 6 minutes, without a failure.
+0.6.0 was released without a test of our own in the real game. Most of its new parts come from [two contributors](https://github.com/TrollTaylor/stranded-together-2/pull/41), who played with a host and one guest, also over Steam between two PCs; the newest parts and our fixes after the review only passed the automated tests. The long test with two real games and six simulated players was last done for 0.3.0, in two parts of 14 and 6 minutes, without a failure.
 
 ## Report a problem
 
