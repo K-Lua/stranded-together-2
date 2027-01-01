@@ -577,6 +577,7 @@ public:
             const Drawn& d = *drawn;
             Dressed& b = dressed_[d.id];
             if (b.serial != d.serial) { Leave(b); b = {}; b.serial = d.serial; }
+            if (!MountsLast(d, b)) continue;
             static const Outfit nothing;
             const auto it = others_.find(d.id);
             const Outfit& o = d.id == players::kEcho ? mine_ : it != others_.end() ? it->second : nothing;
@@ -981,7 +982,7 @@ private:
     static bool Holds(const std::vector<cargo::Held>& held, u64 net) { return std::any_of(held.begin(), held.end(), [&](const cargo::Held& h) { return h.net == net; }); }
     void Dress(const Drawn& d, Dressed& b, const Outfit& o, const std::vector<cargo::Held>& held, double away) {
         const u64 now = NowMs();
-        if (!b.helpers && !(b.helpers = GiveHelpers(d.entity))) return;
+        if (!b.helpers && !(b.helpers = GiveHelpers(d))) return;
         // The body's own parts first: a look put onto the body also reaches what hangs on it.
         if (b.body_rev != o.rev[0] && now >= b.body_next) {
             if (ShowBody(d.entity, o.body)) b.body_rev = o.rev[0];
@@ -1040,12 +1041,48 @@ private:
     }
     // The bodies come without the mounts that follow the pose; the component is the local Sam's kind and needs nothing but the joints.
     // False: not yet.
-    static bool GiveHelpers(u8* body) {
-        if (FindComponent(body + 0xA0, THelpers.at)) return true;
-        u8* sam = Usable(g_world.entity) ? FindComponent(g_world.entity + 0xA0, THelpers.at) : nullptr;
-        u8* resource = sam ? At<u8*>(sam, 0x30) : nullptr;
+    bool GiveHelpers(const Drawn& d) {
+        if (FindComponent(d.entity + 0xA0, THelpers.at)) return true;
+        u8* resource = SamsMounts();
         if (!resource) return false;
-        if (!CreateComponent(body, resource, 0)) LogError("gear: a body gets no moving mounts");
+        if (!CreateComponent(d.entity, resource, 0)) { LogError("gear: a body gets no moving mounts"); return true; }
+        const Guid id = IdOf(resource);
+        if (FindObject(nullptr, &id) == resource) given_[d.id] = {IdOf(d.entity), id, resource};    // else nobody could tell when it goes
+        return true;
+    }
+    static u8* SamsMounts() {
+        u8* sam = Usable(g_world.entity) ? FindComponent(g_world.entity + 0xA0, THelpers.at) : nullptr;
+        return sam ? At<u8*>(sam, 0x30) : nullptr;
+    }
+    // False: his mounts went with their table, and nothing may hang on him until he has new ones. The game reads the table too, when something is hung on him
+    // and when he goes: the component gets the local Sam's before anything else is done with it. The old one is gone and is not counted down.
+    bool MountsLast(const Drawn& d, Dressed& b) {
+        const auto it = given_.find(d.id);
+        if (it == given_.end()) return true;
+        Given& g = it->second;
+        if (g.body != IdOf(d.entity)) { given_.erase(it); return true; }
+        u8* spare = SamsMounts();
+        const u64 now = NowMs();
+        const auto act = g.table.Step(now, FindObject(nullptr, &g.id) == g.resource, spare != nullptr);
+        if (act == players::MountTable::fine) return true;
+        if (act == players::MountTable::let_go) {
+            ++counters["mounts_gone"];
+            Log("gear: the mounts of a player were unloaded: he gets new ones");
+            Leave(b);
+            b = {};
+            b.serial = d.serial;
+        }
+        u8* c = FindComponent(d.entity + 0xA0, THelpers.at);
+        const auto take = [&] {
+            if (!c || g.taken == spare) return;          // asked by what was counted: another one can come to lie where the old one was
+            InterlockedIncrement(reinterpret_cast<long*>(spare + 8));
+            At<u8*>(c, 0x30) = g.taken = spare;
+        };
+        if (spare && IdOf(spare) == g.id) take();         // the same one, loaded again: what the component worked out from it still fits
+        if (act != players::MountTable::renew) return false;
+        take();
+        if (c) RemoveComponent(d.entity, c, 1);
+        given_.erase(it);
         return true;
     }
     static void Tend(const Drawn& d, Hung& h, float hat, bool cargo) {
@@ -1399,7 +1436,8 @@ private:
         if (!whole) {
             unfit_.insert(p.resource);
             why = "fault";
-            state = ++faults >= 3 ? FeatureState::failed : FeatureState::degraded;
+            if (moments_.Another(now)) ++faults;
+            state = faults >= 3 ? FeatureState::failed : FeatureState::degraded;
             if (faults >= 3) Note("stopped after three faults");
         }
         if (h.entity) Guarded("gear removal", [&] { Drop(h); });
@@ -1700,6 +1738,9 @@ private:
     Outfit mine_;                       // the same, for the test body
     std::array<Slot, kFields> slots_;
     std::map<PlayerId, Dressed> dressed_;
+    struct Given { Guid body, id; u8* resource = nullptr; u8* taken = nullptr; players::MountTable table; };
+    std::map<PlayerId, Given> given_;   // the mounts that a body has from us. They stay when the world changes, as the body does
+    players::FaultMoments moments_;
     std::map<Guid, Copy> copies_;
     std::set<Guid> unfit_;              // faulted while being made
     inline static players::Brought brought_;

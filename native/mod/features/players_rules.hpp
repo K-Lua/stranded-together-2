@@ -62,4 +62,33 @@ private:
     std::map<Guid, u64> on_;            // when each was last seen on him
 };
 
+// The bodies have the mounts that follow the pose from the table of the local Sam. The game can unload that at any change of scene, and then his body names
+// memory that is gone. there: the table is still loaded; spare: the local Sam has one that can take its place.
+class MountTable {
+public:
+    enum Act { fine, let_go, wait, renew };     // let_go: nothing may hang on him any more; renew: what hung is gone by now
+    Act Step(u64 now, bool there, bool spare) {
+        if (!gone_) {
+            if (there) return fine;
+            gone_ = now;
+            return let_go;
+        }
+        return spare && now - gone_ >= 500 ? renew : wait;
+    }
+private:
+    u64 gone_ = 0;
+};
+
+// Pieces that fault in the same moment have one cause, and count once.
+class FaultMoments {
+public:
+    bool Another(u64 now) {
+        if (last_ && now - last_ < 2000) return false;
+        last_ = now;
+        return true;
+    }
+private:
+    u64 last_ = 0;
+};
+
 } // namespace st2::players

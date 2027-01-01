@@ -163,6 +163,8 @@ The link struct is 0x50 bytes, 16 aligned: UUID, then Col0, Col1, Col2, Col3 as 
 - **Mounts that move with the pose** (hips, shoulders, holster, weapon ring, Dollman: 22 on Sam) are not in the model. The parent's ProceduralHelpersComponent (RTTI 0x1442057E0, resource +0x30, its
   table at +0x20: count +0x30, entries +0x38 stride 0x28 {UUID, joint UUID +0x10}) answers before the model: `Evaluate 0x140332FC0(component, Mat44* out, link, i32 joint, i32 entry, u32 which = 0)`.
   Without it the hip cases had no mount and six pieces failed on a friend. The mod gives a body that has none a component from the local Sam's resource, and asks it first. PROVEN live
+  The component counts its resource (+8), but that does not keep it: at a change of scene four pieces in a row faulted on a resource that was gone (seen once in a real game; that it was unloaded with the local
+  Sam is LIKELY). The game reads it too, for MsgEntityInit, MsgEntityUpdate and MsgGetEntityMatrixProvider. So the mod looks it up in every frame, and gives the body a new component when it is gone.
 - UUID of a joint index: the skeleton's hash table at +0x40: capacity u32 +0x4C, entries `*(skeleton+0x40)` stride 0x18 {UUID, i32 index +0x10, u32 used +0x14}. PROVEN
 - **What the mod does**, also for a matrix: `0x14013CB00(child, parent, uuid, 1)`, which sets the parent, bit 10 and the mover and sends the teleport message, then SetHelperLink on
   entity+0xC0 with the full link. The same again moves a piece to another parent. Only the link changes: SetHelperLink alone, as the game does for weapons (0x141DE4D20). PROVEN calls

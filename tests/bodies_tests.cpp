@@ -59,10 +59,26 @@ static void HostsHat() {
     CHECK(!b.Is(mask) && !b.Is(hat));
 }
 
+static void MountsGo() {
+    using players::MountTable;
+    MountTable m;
+    CHECK(m.Step(1000, true, true) == MountTable::fine && m.Step(2000, true, false) == MountTable::fine);
+    CHECK(m.Step(3000, false, true) == MountTable::let_go && m.Step(3016, false, true) == MountTable::wait);
+    CHECK(m.Step(3032, true, true) == MountTable::wait);                 // another one at the same place: what hung is not gone yet
+    CHECK(m.Step(3499, false, true) == MountTable::wait && m.Step(3500, false, false) == MountTable::wait);
+    CHECK(m.Step(9000, false, false) == MountTable::wait && m.Step(9016, false, true) == MountTable::renew);     // the local Sam was away
+}
+static void OneMoment() {
+    players::FaultMoments f;
+    CHECK(f.Another(1000) && !f.Another(1000) && !f.Another(1016) && !f.Another(2999));     // four pieces in one frame or two
+    CHECK(f.Another(3000) && !f.Another(4999) && f.Another(5000));                          // it goes on: each counts
+}
 int main() {
     GivenBack();
     ComesLate();
     HostsHat();
+    MountsGo();
+    OneMoment();
     std::puts("ok");
     return 0;
 }
