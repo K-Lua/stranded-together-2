@@ -34,6 +34,8 @@ struct LinkConfig {
     u64 keepalive_ms = 200, timeout_ms = 10000;
     std::size_t max_message = 64u << 20;      // one reliable message (a save is a few MB)
     std::size_t max_queued = 128u << 20;      // all reliable bytes waiting: beyond it the link fails instead of eating memory
+    std::size_t max_receive = 64u << 20;      // one message from the other side: a longer one is never begun
+    std::size_t max_waiting = 128u << 20;     // per channel: bytes from there that wait for a part before them
 };
 
 struct LinkStats {
@@ -153,8 +155,8 @@ private:
         std::size_t lost = 0;   // fragments to send again
     };
     struct InMessage {
-        std::vector<Bytes> parts;
-        std::size_t have = 0;
+        std::map<u32, Bytes> parts;   // those that are here. Room for all of them is not made because somebody says how many there will be
+        std::size_t count = 0;
     };
     struct InChannel {
         std::map<u32, InMessage> open;

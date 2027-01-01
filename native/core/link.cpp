@@ -237,7 +237,7 @@ bool Link::OnDatagram(const u8* data, std::size_t size, u64 now_ms) {
 
 int Link::arriving(Chan c) const {
     const auto& open = in_[static_cast<unsigned>(c)].open;
-    return open.empty() ? -1 : static_cast<int>(open.begin()->second.have * 100 / open.begin()->second.parts.size());
+    return open.empty() ? -1 : static_cast<int>(open.begin()->second.parts.size() * 100 / open.begin()->second.count);
 }
 
 void Link::OnFragment(Reader& r) {
@@ -245,22 +245,21 @@ void Link::OnFragment(Reader& r) {
     const u32 id = static_cast<u32>(r.Var());
     const std::size_t idx = static_cast<std::size_t>(r.Var()), count = static_cast<std::size_t>(r.Var());
     Bytes part = r.Blob(kFragment);
-    if (!r.ok() || chan >= kChannels || !count || idx >= count || count > kMaxFragments) return;
+    if (!r.ok() || chan >= kChannels || !count || idx >= count || count > kMaxFragments || (count - 1) * kFragment > config_.max_receive) return;
+    // Every part but the last is full, and only a message of 0 bytes has an empty one: what is written down here is never much more than what came.
+    if (idx + 1 < count ? part.size() != kFragment : count > 1 && part.empty()) return;
     InChannel& c = in_[chan];
     if (id < c.next_id) return;  // delivered already
     if (id - c.next_id > kMaxOpenMessages) return;
     InMessage& m = c.open[id];
-    if (m.parts.empty()) m.parts.resize(count);
-    if (m.parts.size() != count) return;
-    // Every part but the last is full, so an empty one means "not here yet" (a message of 0 bytes has one empty part).
-    if (!m.parts[idx].empty() || (count == 1 && m.have)) return;
+    if (!m.count) m.count = count;
+    if (m.count != count || m.parts.contains(static_cast<u32>(idx))) return;
     c.bytes += part.size();
-    if (c.bytes > config_.max_queued) { failed_ = true; return; }
-    m.parts[idx] = std::move(part);
-    ++m.have;
-    for (auto it = c.open.find(c.next_id); it != c.open.end() && it->second.have == it->second.parts.size(); it = c.open.find(c.next_id)) {
+    if (c.bytes > config_.max_waiting) { failed_ = true; return; }
+    m.parts.emplace(static_cast<u32>(idx), std::move(part));
+    for (auto it = c.open.find(c.next_id); it != c.open.end() && it->second.parts.size() == it->second.count; it = c.open.find(c.next_id)) {
         Bytes all;
-        for (Bytes& p : it->second.parts) all.insert(all.end(), p.begin(), p.end());
+        for (const auto& [at, p] : it->second.parts) all.insert(all.end(), p.begin(), p.end());
         c.bytes -= all.size();
         c.open.erase(it);
         ++c.next_id;

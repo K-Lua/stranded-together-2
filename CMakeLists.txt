@@ -28,7 +28,7 @@ endfunction()
 
 st2_test(core_tests tests/core_tests.cpp)
 # One process per group: ctest -j runs them side by side.
-foreach(t link sync eight sixteen late owner drop restart host_restart leave place churn again ended changes bulk narrow shallow lossy beside code events heal stall limits twins kept clock elsewhere)
+foreach(t link sync eight sixteen late owner drop restart host_restart leave place churn again ended changes bulk narrow shallow lossy beside code events heal stall limits twins kept clock elsewhere hostile)
   add_test(NAME core_${t} COMMAND core_tests ${t})
 endforeach()
 st2_test(net_tests tests/net_tests.cpp)

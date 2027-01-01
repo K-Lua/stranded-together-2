@@ -1,6 +1,10 @@
 // The shared world over a bad network, from two to sixteen players. Every check is "the same in EVERY game", never "in the guest's".
+#include <windows.h>
+#include <psapi.h>
+
 #include <cstring>
 #include <string>
+#include <utility>
 
 #include "check.hpp"
 #include "simnet.hpp"
@@ -895,6 +899,122 @@ static void TestElsewhere() {
     CHECK_EQ(host.Players().size(), 2u);
 }
 
+// ---- a guest who means harm: he has the join code, and writes his packets himself
+struct ByHand : Transport {
+    std::vector<std::pair<Addr, Bytes>> in;
+    std::vector<Bytes> out;
+    bool Send(Addr, const u8* d, std::size_t n) override { out.emplace_back(d, d + n); return true; }
+    void Receive(const std::function<void(Addr, const u8*, std::size_t)>& sink) override { for (const auto& [a, b] : std::exchange(in, {})) sink(a, b.data(), b.size()); }
+};
+struct Attack {
+    static constexpr Addr kHim = 42;
+    ByHand line, his;
+    u8 random = 1;
+    std::unique_ptr<Node> host;
+    u8 sid[32]{};
+    HmacKey tx;
+    u32 seq = 0;
+    u64 now = 1000;
+    Attack() {
+        NodeConfig h, g;
+        h.host = true;
+        h.secret = g.secret = "ABCDEFGHJK";
+        h.build = g.build = "b";
+        h.game = g.game = "g";
+        g.name = "Mallory\nplayer 0 joined";
+        g.host_addr = 1;
+        g.token = 7;
+        const auto rnd = [this](u8* p, std::size_t n) { while (n--) *p++ = random++; };
+        host = std::make_unique<Node>(line, h, rnd, [](const std::string& s) { CHECK(s.find('\n') == s.npos); });
+        Node asks(his, g, rnd, [](const std::string&) {});
+        asks.Tick(now);
+        line.in.push_back({kHim, his.out.at(0)});
+        host->Tick(now);
+        const Bytes& w = line.out.at(0);           // WELCOME: kind, magic, both nonces
+        const std::string key = "stranded-together-2/psk/" + h.secret;
+        HmacKey psk;
+        HmacKeyInit(psk, key.data(), key.size());
+        u8 g2h[32];
+        Kdf(psk, "sid", w.data() + 5, 32, sid);
+        Kdf(psk, "g2h", w.data() + 5, 32, g2h);
+        HmacKeyInit(tx, g2h, 32);
+    }
+    void Raw(Bytes b) { line.in.push_back({kHim, std::move(b)}); host->Tick(++now); }
+    void Packet(const std::function<void(Writer&)>& body) {
+        Bytes b;
+        Writer w(b);
+        w.U8(4); w.Raw(sid, 4); w.U32(++seq); w.U32(0);
+        for (unsigned i = 0; i < kAckBits; i += 64) w.U64(0);
+        w.U64(now); w.U32(0); w.U32(0);
+        body(w);
+        u8 tag[32];
+        Hmac(tx, b.data(), b.size(), tag);
+        w.Raw(tag, kTagSize);
+        Raw(std::move(b));
+    }
+};
+static std::size_t Megabytes() {
+    PROCESS_MEMORY_COUNTERS_EX m{};
+    K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&m), sizeof m);
+    return m.PrivateUsage >> 20;
+}
+static void TestHostile() {
+    {   // shorter than its tag, while the host waits for his first packet: the length went below zero, and the host read on for ever
+        Attack a;
+        for (std::size_t n = 1; n <= 40; ++n) { Bytes b(n); b[0] = 4; std::memcpy(b.data() + 1, a.sid, std::min<std::size_t>(4, n - 1)); a.Raw(std::move(b)); }
+        CHECK_EQ(a.host->Players().size(), 1u);
+        a.Packet([](Writer&) {});
+        CHECK_EQ(a.host->Players().size(), 2u);    // and the honest packet after all that is still his
+    }
+    {   // small pieces of messages that are said to be huge: room was made for all of each
+        Attack a;
+        const std::size_t before = Megabytes();
+        u32 id = 1;
+        for (int n = 0; n < 40; ++n) a.Packet([&](Writer& w) { while (w.size() < 1150) { w.U8(1); w.U8(1); w.Var(id++); w.Var(0); w.Var(67109); w.Var(0); } });
+        CHECK_EQ(a.host->Players().size(), 2u);
+        CHECK(Megabytes() < before + 50);
+        // whole pieces are written down, each once, and no more than that
+        for (int n = 0; n < 200; ++n) a.Packet([&](Writer& w) { w.U8(1); w.U8(2); w.Var(5); w.Var(n % 50); w.Var(67109); w.Blob(Bytes(kFragment, 1)); });
+        CHECK(Megabytes() < before + 50);
+    }
+    {   // his events pile up while the host's game loads and takes none
+        World w(2);
+        CHECK(w.Until(20000, [&] { return w.AllIn(); }));
+        for (int i = 0; i < 60; ++i) w.games[1].node->Send(kHost, 200, Bytes(1000000, 1));
+        bool away = false;
+        for (const u64 end = w.net.now + 120000; w.net.now < end && !away; w.net.now += 4) {
+            for (Game& g : w.games) g.node->Tick(w.Now(g));
+            const Bytes& state = w.R(0).Find(MakeKey(kTypePlayer, 1))->at(kPfState);
+            away = state[0] == static_cast<u8>(PlayerState::away);
+        }
+        CHECK(away);
+        std::size_t bytes = 0;
+        for (const Event& e : w.games[0].node->TakeEvents()) bytes += e.data.size();
+        CHECK(bytes > (30u << 20) && bytes <= (32u << 20));
+    }
+    {   // things without end
+        World w(2);
+        CHECK(w.Until(20000, [&] { return w.AllIn(); }));
+        const PlayerId he = w.games[1].node->self();
+        for (u32 i = 0; i < 6000; ++i) w.R(1).Create(MakeKey(kThing, MadeId(he, i)));
+        w.Run(20000, [&] { CHECK(w.R(0).Count(kThing) <= Replica::kMostMade); });
+        CHECK(w.R(0).Count(kThing) == Replica::kMostMade);
+    }
+    {   // what ended makes room: an honest player who makes many, one after another, never comes to the limit
+        World w(3);
+        CHECK(w.Until(20000, [&] { return w.AllIn(); }));
+        const PlayerId he = w.games[1].node->self();
+        for (u32 round = 0; round < 4; ++round) {
+            for (u32 i = 0; i < 1500; ++i) CHECK(w.R(1).Create(MakeKey(kThing, MadeId(he, round * 1500 + i))) != nullptr);
+            Settle(w, 60000);
+            CHECK_EQ(w.R(0).Count(kThing), 1500u);
+            for (u32 i = 0; i < 1500; ++i) CHECK(w.R(1).Remove(MakeKey(kThing, MadeId(he, round * 1500 + i))));
+            Settle(w, 60000);
+            CHECK_EQ(w.R(0).Count(kThing), 0u);
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc > 2 && std::string(argv[1]) == "seed") {  // tests/soak.sh
         const u32 seed = static_cast<u32>(std::atoi(argv[2]));
@@ -934,6 +1054,7 @@ int main(int argc, char** argv) {
     if (is("kept")) TestKept();
     if (is("clock")) TestClock();
     if (is("elsewhere")) TestElsewhere();
+    if (is("hostile")) TestHostile();
     if (!known) { std::printf("unknown test: %s\n", t.c_str()); return 1; }
     std::printf("ok\n");
 }

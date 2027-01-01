@@ -114,6 +114,8 @@ private:
         u64 lost_ms = 0;
         u64 rival_ms = 0, rival_last_ms = 0;   // somebody else with his token asks: since when, and the last time
         bool synced = false;
+        std::size_t waiting = 0;               // host: bytes of his events that the game has not taken yet
+        bool flooded = false;                  // and there were too many of them
         u16 ping_told = 0;
         u64 ping_ms = 0;
     };
