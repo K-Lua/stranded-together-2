@@ -559,11 +559,11 @@ private:
             std::memcpy(b, t.rope.data(), kRope);
             Virt<void>(d, 0x10, static_cast<u8*>(b));
         }
-        // Somebody near sees it grow. (The request's flags as a player's own build has them.)
+        // Somebody near sees it grow.
         t.grown_ms = 0;
         const double at[3] = {t.st.pos[0], t.st.pos[1], t.st.pos[2]};
         if (t.st.growing && g_set.on("structures.grow", true) && At<u16>(r, 6) == g_world.area && Dist(at, g_world.pos) < 200) {
-            if (r[0] == kLadder) At<u8>(d, 0x329) = 1, At<u8>(d, 0x32A) = 0; else At<u8>(d, 0x94) = 1;
+            At<u8>(d, r[0] == kLadder ? 0x32A : 0x94) = r[0] != kLadder;     // not landed yet; being built
             t.grown_ms = NowMs();
             ++counters["grown_here"];
         } else if (t.st.growing && r[0] == kLadder) At<u8>(d, 0x32A) = 1;      // told in the middle of its fall: here it has landed
