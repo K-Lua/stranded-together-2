@@ -273,7 +273,7 @@ shows or hides the lights (0x1407DACC0). READ IN CODE
 The lamp is a state of the Odradek's body (`OdradekBodyStateManualLight`): 0x140DE56F0 makes the component (`5e76b158-...`, two spots) and the state's end takes it away, so it is there only while it shines. On the pad it has no button: hold left, right stick down left ("Odradek Light"), A. The entry seen LIVE
 Sam's own body has four of them for scenes and effects (`9e5fed4e-`, `660cf22c-`, `6749c595-`, `1da5f0f5-`): their switch always reads 1 and nothing is lit by them. They are not told.
 A passive copy comes without them. The owner tells which ones are lit (object type `kLights`: piece, resource, colour), the others make the same component on their copy with `Entity_CreateComponent` and
-switch it. A light whose joint the body does not have stays where the entity is. Never seen live, so it is off unless `lights = true` is set under `[gear]`.
+switch it. A light whose joint the body does not have stays where the entity is. On unless `lights=0` is set under `[gear]`.
 
 ## 6c. The scan
 

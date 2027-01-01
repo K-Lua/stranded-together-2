@@ -519,7 +519,7 @@ public:
     Gear() : Feature("gear", 11) {}
     void Types() override {
         on_ = g_set.on("gear.on", true);   // the type is known either way: the others may use it
-        shines_ = g_set.on("gear.lights", false);        // lamps and what glows: never seen on a friend yet
+        shines_ = g_set.on("gear.lights", true);         // lamps and what glows
         TypeInfo t;
         t.fields = kAllFields;
         t.players_create = t.dies_with_owner = true;
