@@ -5,6 +5,7 @@
 #include "check.hpp"
 #include "mod/features/players_beside.hpp"
 #include "mod/features/players_pose.hpp"
+#include "mod/features/world_holograms_rules.hpp"
 #include "mod/features/players_solid.hpp"
 
 using namespace st2;
@@ -281,7 +282,31 @@ static void Foreign() {
     CHECK(got.joints == 250 && got.rot.size() == 250 && got.pos.size() == 250 && inside(got));
 }
 
+// A hologram's whole body, as it is told to the others and read there.
+static void Hologram() {
+    using namespace st2::pose;
+    std::array<Joint, kJoints> rest{}, now{};
+    for (int i = 0; i < kJoints; ++i) { rest[static_cast<std::size_t>(i)].pos = {0.01f * static_cast<float>(i), 0.1f, 0}; now[static_cast<std::size_t>(i)] = rest[static_cast<std::size_t>(i)]; }
+    CHECK(st2::holo::PoseOf(now.data(), rest.data(), kJoints).empty());
+    for (int i = 0; i < kJoints; ++i) now[static_cast<std::size_t>(i)].rot = Norm({0.1f, 0.002f * static_cast<float>(i), 0, 1});     // everything moves at once
+    now[1].pos = {0, 0.2f, 0.9f};
+    now[40].pos.z = 0.05f;
+    const PiecePose p = st2::holo::PoseOf(now.data(), rest.data(), kJoints);
+    CHECK(p.joints == kJoints && p.rot.size() == kJoints && p.pos.size() == 2 && p.pos[0].joint == 1 && p.pos[1].joint == 40);
+    const auto parts = Write({{st2::u8{1}, &p}});
+    CHECK(parts.size() < st2::holo::kFields);                       // it has room for that, whatever he does
+    PiecePose q;
+    for (const st2::Bytes& b : parts) CHECK(Read(b, 1, q));
+    CHECK(q.joints == kJoints && q.rot.size() == p.rot.size() && q.pos.size() == 2 && std::fabs(q.pos[0].is.z - 0.9f) < 0.001f && std::fabs(q.rot[79].is.y - now[79].rot.y) < 0.001f);
+    st2::holo::Who w{{1, 2}, {3, 4}, {10, 20, 30}, 100}, bad = w;
+    bad.pos[2] = std::nan("");
+    CHECK(st2::holo::Sane(w) && !st2::holo::Sane(bad) && !st2::holo::Sane({}));
+    const double near_by[3] = {10.5, 20, 30}, other[3] = {12, 20, 30};
+    CHECK(st2::holo::SameSpot(w.pos, near_by) && !st2::holo::SameSpot(w.pos, other));
+}
+
 int main() {
+    Hologram();
     Foreign();
     HeadThings(); Hands();
     StepsAside();

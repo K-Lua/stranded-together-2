@@ -322,6 +322,20 @@ private:
         for (i32 i = 0; v && i < n && i < 64; ++i) if (!ScenePlace(nullptr, v + i)) return false;
         return true;
     }
+    // A small scene of a building: somebody uses its terminal, or speaks to who appears there. It takes the camera and waits for what only he does, so
+    // nobody else is put into it. The others see the hologram itself (world_holograms.cpp).
+    static bool OfBuilding(const u8* instance) {
+        const u8* res = instance ? At<u8*>(instance, 0x58) : nullptr;
+        const i32 n = res ? At<i32>(res, 0x28) : 0;
+        u8** v = n > 0 ? At<u8**>(res, 0x30) : nullptr;
+        for (i32 k = 0; v && k < n && k < 1000; ++k) {
+            const u8* s = v[k] && Is(v[k], "SequenceNetworkSequenceNode") ? At<u8*>(v[k], 0x20) : nullptr;
+            const i32 cast = s ? At<i32>(s, 0x1D0) : 0;
+            u8** who = s ? At<u8**>(s, 0x1D8) : nullptr;
+            for (i32 i = 0; who && i < cast && i < 200; ++i) if (who[i] && Is(who[i], "DSConstructionSequenceEntityVariable")) return true;
+        }
+        return false;
+    }
     static u8* NodeOf(const u8* instance, const Guid& node) {
         const u8* res = At<u8*>(instance, 0x58);
         const i32 n = res ? At<i32>(res, 0x28) : 0;
@@ -595,6 +609,7 @@ private:
         if (NotExpected(t, quiet, e)) { Count("scenes_missed")++; Log("campaign: scene %u cannot be seen here", scene_.serial); Status(kCannot); return; }
         if (cut_ || t < 700 || tried_ || g_world.phase != Phase::world || !g_f.quiet || !SceneAllowed()) return;
         tried_ = true;
+        if (scene_.at.local && g_set.on("holograms.on", true) && OfBuilding(Resident(scene_.at.net))) { Count("scenes_looked_on")++; Log("campaign: scene %u is somebody's own at a terminal: looked on", scene_.serial); Status(kCannot); return; }
         if (seen_.contains(scene_.at.node) || !Play(scene_.at)) { Count("scenes_missed")++; Log("campaign: scene %u %s", scene_.serial, seen_.contains(scene_.at.node) ? "was seen here before" : "is not at hand here"); Status(kCannot); return; }
         joined_ = scene_.at.net;
         joined_serial_ = scene_.serial;

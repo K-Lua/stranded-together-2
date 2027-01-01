@@ -17,6 +17,7 @@
 #include "players.hpp"
 #include "players_bodies.hpp"
 #include "players_voice_rules.hpp"
+#include "players_voice_tap.hpp"
 #include "world_common.hpp"
 
 namespace st2 {
@@ -218,6 +219,7 @@ u8* OnBegin(u8* talk, u8* out) {
         if (g_begun.size() > 100) g_begun.pop_front();
     }
     if (!out[0]) return r;                                              // the game lets it go: neither heard nor seen
+    voice_tap::Tell(speaker, id);
     if (v.mute) ++(m.failed ? g_unmuted : g_muted);
     g_hidden += v.hide;
     if (his) { g_elsewhere += who == Who::other; g_story += who == Who::own && !known; }

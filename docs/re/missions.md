@@ -405,7 +405,10 @@ The scene is named by (network GUID, node GUID): the network whose present node 
 | 7 | not seen; the game lists it with the story scenes |
 
 Only state bits 0 (TerminalOperation) and 83 tell a terminal's scene from a small story scene. **Never send a terminal's scene to another
-player**: his game has no delivery going on, and the scene never ends. "Rest in Shelter" is chosen at the terminal but plays without those bits: network 45325cd83be24a6ea5dc2b65a833f066, at its first node
+player**: his game has no delivery going on, and the scene never ends. Who speaks there is no part of the scene: an `Entity` with 80 human joints, `DSTalkComponent` and
+`DSEntityVariableLinkComponent` that stands at the terminal all the time, invisible and asleep (flags +0x98 bits 1 and 9); seen in a running game. Each terminal can have several at one spot, told apart by the resource
+of their `ArtPartsDataComponent`. Sequence +0x3A0/+0x3A8: count and array of its cast; `SequenceResource` +0x1D0/+0x1D8 the same before it plays. `DSLinkedSequenceEntityVariableInstance` +0x38 holds the hologram (weak, -0x20),
+`DSConstructionSequenceEntityVariableInstance` the building. "Rest in Shelter" is chosen at the terminal but plays without those bits: network 45325cd83be24a6ea5dc2b65a833f066, at its first node
 3ba9bdc8c46b4b1ca864b508c10fe10c when nobody rests. It drew the player next to him into the rest (LIVE), so it is private.
 
 State bits at `DSGameState`+0x160: 6 Cutscene, 7 CutsceneGameContentInvisible, 19 Movie, 20 InGameCutscene, 3 PrivateRoom, 12 Result,
