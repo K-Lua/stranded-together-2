@@ -14,6 +14,7 @@
 
 namespace st2::campaign {
 
+inline bind::Var<void**> MenuRoot{"menus", "g_UIManager"};            // in a group of its own: without it only what Menus is for does not work
 inline bind::Var<u8*> SequenceNetworks{"campaign", "g_SequenceNetworkManager"};
 inline bind::Fn<void(u8* instance, void* node)> SceneStart{"campaign", "SeqNetStartInstance"};
 inline bind::Fn<u8*(u8* mgr, const Guid* net)> SceneFind{"campaign", "SeqNetFindByGuid"};
@@ -187,6 +188,7 @@ public:
         else key_ = {};
         if (here_ && !cut && g_f.now - LastPicture() > 4000) { if (joined_ == here_) joined_ = {}; Through(); }
         Unstick();
+        FreeMenus();
         const bool mine = scene_.on && here_ == scene_.at.net;
         if (mine && cut) { here_serial_ = scene_.serial; if (me_.status != kWatching) { Count("scenes_watched")++; Status(kWatching); } }
         else if (me_.status == kWatching && !(mine && g_f.now - LastPicture() < 4000)) Status(kFinished);
@@ -435,13 +437,31 @@ private:
         const u8* n = Busy(i) ? SceneNode(i) : nullptr;
         const bool others = Others(joined_serial_, 0, [](u8 s, bool) { return s == kWaiting || s == kWatching; });
         const Guid at = n ? At<Guid>(n, 0x10) : Guid{};
-        if (!held_.Step(g_f.now, at.a ^ at.b, frame, g_world.bit(2) || g_world.bit(30), others, n && !Is(n, "SequenceNetworkSequenceNode"))) return;
+        const Menus m = MenusNow();
+        const bool held = held_.Step(g_f.now, at.a ^ at.b, frame, g_world.bit(2) || g_world.bit(30) || m.OnScreen(), others, n && !Is(n, "SequenceNetworkSequenceNode"));
+        if (!leave_.Step(g_f.now, held, m)) return;
         joined_ = {};
         missed_[here_] = joined_serial_;
         Count("scenes_stuck")++;
-        Log("campaign: scene %u holds this player and nobody else: left", joined_serial_);
+        Log("campaign: scene %u holds this player and nobody else: left (menus %s)", joined_serial_, Show(m).c_str());
         const auto before = stands_.find(here_);
         if (before == stands_.end() || !Goto(i, before->second)) SceneStop(i, 1, 3);
+    }
+    static u8* MenuPages() { return MenuRoot && *MenuRoot && **MenuRoot ? At<u8*>(**MenuRoot, 0x19B8) : nullptr; }
+    static Menus MenusNow() {
+        const u8* p = MenuPages();
+        return p ? Menus{At<u16>(p, 0x64), At<i32>(p, 0x50), At<u8>(p, 0x124), At<u8>(p, 0x13A)} : Menus{};
+    }
+    static std::string Show(const Menus& m) { return Fmt("%x/%d/%u/%u", m.flags, m.pages, m.step, m.after); }
+    // Without the two flags the game ends by itself what it had begun (0x1414a6074, 0x1414a633a).
+    void FreeMenus() {
+        const auto bit = [](unsigned n) { return g_world.bit(n); };
+        const bool free = g_f.acting && g_world.phase == Phase::world && !cut_ && !bit(0) && !bit(1) && !bit(6) && !bit(9) && !bit(12) && !bit(19) && !bit(20) && !bit(83);
+        const Menus m = MenusNow();
+        if (!locked_.Step(g_f.now, m, free)) return;
+        At<u16>(MenuPages(), 0x64) &= static_cast<u16>(~Menus::kHeld);
+        Count("menus_freed")++;
+        Log("campaign: the menus waited for themselves (%s): freed", Show(m).c_str());
     }
     // He is alive and on the right map, but far away: he is taken to where the others' scene began.
     void Fetch(const Spot& at) {
@@ -616,6 +636,11 @@ private:
         e.dark = InDark();
         if (NotExpected(t, quiet, e)) { Count("scenes_missed")++; Log("campaign: scene %u cannot be seen here", scene_.serial); Status(kCannot); return; }
         if (cut_ || t < 700 || tried_ || g_world.phase != Phase::world || !g_f.quiet || !SceneAllowed()) return;
+        // The order that leads to it was done a moment ago, and its pages open or shut just now: a scene in between, and they never come to an end.
+        if (const Menus m = MenusNow(); !m.Idle()) {
+            if (std::exchange(waited_, scene_.serial) != scene_.serial) { Count("scenes_waited_for_menus")++; Log("campaign: scene %u waits for the menus (%s)", scene_.serial, Show(m).c_str()); }
+            return;
+        }
         tried_ = true;
         if (scene_.at.local && g_set.on("holograms.on", true) && OfBuilding(Resident(scene_.at.net))) { Count("scenes_looked_on")++; Log("campaign: scene %u is somebody's own at a terminal: looked on", scene_.serial); Status(kCannot); return; }
         if (seen_.contains(scene_.at.node) || !Play(scene_.at)) { Count("scenes_missed")++; Log("campaign: scene %u %s", scene_.serial, seen_.contains(scene_.at.node) ? "was seen here before" : "is not at hand here"); Status(kCannot); return; }
@@ -693,6 +718,9 @@ private:
     Guid joined_;                     // the network of the scene of the session that the mod started here, and the scene's number
     u32 joined_serial_ = 0;
     HeldScene held_;
+    LeaveScene leave_;
+    LockedMenus locked_;
+    u32 waited_ = 0;                  // the scene that had to wait for the menus
     bool own_ = false;                // the scenes that play now belong to a death
     bool together_ = false;           // he saw the last one with others, and has not stood in the world since
 };

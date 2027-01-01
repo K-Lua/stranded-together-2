@@ -132,6 +132,22 @@ static void DarkAndSlow() {
     CHECK(campaign::Missed(false, 30000, false));                    // somewhere else
     CHECK(!campaign::Missed(false, 30000, true));                    // he was here before: nothing leads him back
 }
+// The menus after a scene that was left while a terminal's pages were being shut, as they stood in a real game.
+static void StuckMenus() {
+    using campaign::Menus;
+    const Menus idle{}, open{0xA, 1, 0, 0}, shutting{0xA, 0, 2, 0}, half{0x2, 0, 2, 0}, loading{0x100A, 0, 2, 1}, map{0, 1, 0, 0};
+    CHECK(idle.Idle() && map.Idle() && !open.Idle() && !shutting.Idle() && !half.Idle());
+    CHECK(shutting.Locked() && !open.Locked() && !half.Locked() && !idle.Locked() && !loading.Locked());      // a load ends it by itself
+    campaign::LockedMenus w;
+    CHECK(!w.Step(1000, shutting, true) && !w.Step(10999, shutting, true) && w.Step(11000, shutting, true));
+    CHECK(!w.Step(20000, shutting, false) && !w.Step(21000, shutting, true) && !w.Step(30999, shutting, true) && w.Step(31000, shutting, true));   // at a terminal it is as it should be
+    CHECK(!w.Step(32000, idle, true) && !w.Step(33000, shutting, true));
+    campaign::LeaveScene l;
+    CHECK(l.Step(1000, true, idle) && l.Step(1000, true, map));                                                // as before
+    CHECK(!l.Step(2000, true, open) && !l.Step(500000, true, open));                                           // he reads, or chooses
+    CHECK(!l.Step(600000, true, shutting) && !l.Step(689999, true, shutting) && l.Step(690000, true, shutting));
+    CHECK(!l.Step(700000, false, shutting) && !l.Step(700001, true, shutting) && l.Step(700002, true, idle));
+}
 // When does a scene that the mod started let go of him? f(t) is the picture that shows, after(t) whether the others are in it still.
 static void Held() {
     const auto left = [](auto frame, auto others, bool choice = false, u64 pause = 0) {
@@ -337,7 +353,7 @@ static void SinceTheLoad() {
     CHECK(!NewsSinceLoad(false, false, false, false) && !NewsSinceLoad(false, true, false, false));
 }
 int main() {
-    Held(); WhoIsWaitedFor();
+    StuckMenus(); Held(); WhoIsWaitedFor();
     DarkAndSlow();
     LostCargo();
     StepsOfAnOrder();

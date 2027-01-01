@@ -243,6 +243,39 @@ private:
     bool round_ = false;
 };
 
+// The game's menus. Whoever opens a terminal's pages holds two flags until he is through with them, and shutting them has steps: in the second one it waits
+// for the one flag, which the game takes back itself, but only when the other is gone and no step is left. Is he who held them gone by then, a scene that was
+// stopped or begun in between, it waits for itself for good: the mouse is free and the player cannot do a thing (seen in a real game over Steam).
+struct Menus {
+    static constexpr u16 kHeld = 0xA;       // 2 and 8
+    u16 flags = 0;
+    i32 pages = 0;
+    u8 step = 0, after = 0;                 // after: a load or the title waits for the pages to be shut
+    bool Idle() const { return !(flags & kHeld) && !step; }
+    bool OnScreen() const { return pages > 0 && (flags & kHeld); }
+    bool Locked() const { return pages <= 0 && (flags & kHeld) == kHeld && step == 2 && !after; }
+};
+// True: they wait for themselves, and nobody is there who could still end it. free: the player stands in the world, in no scene and at no terminal.
+struct LockedMenus {
+    bool Step(u64 now, const Menus& m, bool free) {
+        if (!free || !m.Locked()) { since_ = 0; return false; }
+        if (!since_) since_ = now;
+        return now - since_ >= 10000;
+    }
+private:
+    u64 since_ = 0;
+};
+// A scene holds him (HeldScene). With a page before him he may take his time; if the menus are only busy, they get a while to come to an end.
+struct LeaveScene {
+    bool Step(u64 now, bool held, const Menus& m) {
+        if (!held || m.OnScreen()) { since_ = 0; return false; }
+        if (!since_) since_ = now;
+        return m.Idle() || now - since_ >= 90000;
+    }
+private:
+    u64 since_ = 0;
+};
+
 // What a player says about a scene holds only while his game goes on: with every word comes a beat, a new one every 2 s. The line has a thread of its own
 // and stays up when the game stands still. Time in which this game itself stood still and read nothing does not count against him.
 struct Pulse {
