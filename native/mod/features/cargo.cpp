@@ -204,6 +204,28 @@ int CarrierStands(u8* m, const u8* carrier, u64 id) {
 // starts while its things are not there. The game's own loader asks the same question and waits, and so do we, before it makes the piece.
 // Not for ever: the game puts off saves and terminals while a piece is still to be made. A request may name the carrier the piece goes to by its
 // address, and in that time the carrier can go away: the request goes with it.
+// The same for a save: its pieces wait in a list of their own, and the game's loader goes through it right after this. It asks for the model too, but has no end
+// (seen in a real game with kind c2e27d5: neither that save nor the session's could be loaded again). What bears the mark it takes out by itself.
+void GiveUpLoading(u8* m) {
+    static LoadStuck stuck;
+    static u64 last = 0;
+    const u64 ms = NowMs(), passed = ms - std::exchange(last, ms);
+    const i32 n = At<i32>(m, 0x121B0);
+    u8** list = At<u8**>(m, 0x121B8);
+    const bool load = n > 0 && n <= 0x2400 && list && !At<u8>(m, 0x121C1);       // not on the way to another area: those pieces live already
+    std::vector<u8*> without;
+    for (i32 i = 0; load && i < n; ++i) {
+        u8* kind = list[i] ? At<u8*>(list[i], 0x38) : nullptr;
+        if (kind && !PickModel(m, kind)) without.push_back(list[i]);
+    }
+    if (!stuck.Step(passed, load ? n : 0, static_cast<int>(without.size()), game::LoadBusy())) return;
+    for (u8* bag : without) {
+        ++g_model_never;
+        LogError("cargo: the model of kind %x did not come: the save is loaded without that piece (%llx, order %llx)", At<u32>(At<u8*>(bag, 0x38), 0x44),
+                 static_cast<unsigned long long>(At<u64>(bag, 0x18)), static_cast<unsigned long long>(At<u64>(bag, 0x28)));
+        InterlockedOr(reinterpret_cast<volatile long*>(bag + 0xEC), 0x80000);
+    }
+}
 constexpr u8 kMined = 0x16;                        // why a piece is made, request +0x69: only a mine says this
 void OnMakePending(u8* m, float dt) {
     constexpr std::size_t kSize = 0xF0;
@@ -211,6 +233,7 @@ void OnMakePending(u8* m, float dt) {
     static std::unordered_map<u64, Held> since;
     static u64 clock = 0, last = 0;                // runs only while pieces are made: not through a load or an area change
     static u32 loads = 0;
+    GiveUpLoading(m);
     i32& n = At<i32>(m, 0x12168);
     if (n <= 0 || loads != g_loads) since.clear(); // a load begins to count the ids anew
     loads = g_loads;

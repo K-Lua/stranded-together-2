@@ -442,4 +442,20 @@ static void Foreign() {
     CHECK(Mend(s) && s.pos[0] == 12.5 && s.pos[1] == 0 && s.pos[2] == 0 && s.cond[0] == 0 && s.cond[1] == 70);
 }
 
-int main() { Foreign(); Belongings(); Names(); Rolls(); Taken(); Equipment(); Births(); Carts(); Down(); Trucks(); Rows(); Flight(); Narrow(2); Narrow(50); std::printf("ok\n"); }
+static void Unloadable() {
+    LoadStuck s;
+    const auto run = [&](u64 ms, int waiting, int without, bool loading = false) { int n = 0; for (u64 t = 0; t < ms; t += 16) n += s.Step(16, waiting, without, loading); return n; };
+    CHECK_EQ(run(29000, 1, 1), 0);
+    CHECK_EQ(run(2000, 1, 1), 1);                       // one that never comes, once
+    CHECK_EQ(run(600000, 0, 0), 0);                     // played for a while
+    CHECK_EQ(run(600000, 5, 1), 0);                     // the others still wait for something else
+    CHECK_EQ(run(600000, 3, 3, true), 0);               // a slow disk
+    CHECK_EQ(run(29000, 3, 3), 0);
+    CHECK_EQ(run(29000, 2, 2), 0);                      // one came: from the start
+    CHECK_EQ(run(2000, 2, 2), 1);
+    LoadStuck still;
+    int n = 0;
+    for (int i = 0; i < 20; ++i) n += still.Step(60000, 1, 1, false);
+    CHECK_EQ(n, 0);                                     // twenty looks are not half a minute, however long each took
+}
+int main() { Unloadable(); Foreign(); Belongings(); Names(); Rolls(); Taken(); Equipment(); Births(); Carts(); Down(); Trucks(); Rows(); Flight(); Narrow(2); Narrow(50); std::printf("ok\n"); }

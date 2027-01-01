@@ -325,6 +325,10 @@ Still open:
 - **Model**: 0x1411dcb00 `(mgr, list item)` gives the EntityResource, 0 while it is not loaded. The loader 0x1411ca900 asks and waits. 0x1411c8180 does not:
   it calls 0x141236ca0 and the spawn follows a null reference (c0000005 at 0x1426da00e, V). Leaving out the entity there would not do, the loop uses bag+0xf8 later.
   List item by name: 0x140b6f010 `(unused, u32 name)`, 0 for an unknown one.
+- **A saved piece without a model** ends no load: the last stage (GameModule+0x4F8 = 6, 0x14070DF68) waits for `IsAreaChanging`, and that for the list mgr+0x121b0. LIVE: a loose piece of kind c2e27d5
+  of order 0000010100000046 kept the preload of the title and the load of the session waiting for minutes, with nothing left to stream. The loader takes a piece with ec 0x80000 out by itself (0x1411cb7f9): with
+  mgr+0x121c1 off, a load, it gives the record back and resets it. The mod sets that mark when only such pieces wait and nothing was loaded for 30 s. That the save loads then is not seen yet.
+  Why the model does not come is not known.
 - **Free saved record**: the builder is called for free records too. Id and name code all ones: 0x141184b50 looks for no item, and 0x1411e1850 enters only records whose id is
   not all ones. What a free record holds is what 0x14122e360 (reset) leaves: state 0, area 0xffff.
 
