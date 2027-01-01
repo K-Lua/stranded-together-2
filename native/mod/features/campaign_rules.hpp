@@ -265,6 +265,23 @@ struct LockedMenus {
 private:
     u64 since_ = 0;
 };
+// The game has a state for the time between a beaten boss and the scene after it, in which the player may do nothing. Left in between, nobody ends it: he
+// stands in the world and cannot move (seen in the same game). Only after a scene that the mod left, and when no other has come in the meantime.
+struct LeftLocked {
+    static constexpr unsigned kAfterBoss = 17;
+    void Left() { left_ = true; since_ = 0; }
+    bool Step(u64 now, bool on, bool free) {
+        if (!left_ || !free) { since_ = 0; return false; }
+        if (!on) { left_ = false; return false; }
+        if (!since_) since_ = now;
+        if (now - since_ < 10000) return false;
+        left_ = false;
+        return true;
+    }
+private:
+    u64 since_ = 0;
+    bool left_ = false;
+};
 // A scene holds him (HeldScene). With a page before him he may take his time; if the menus are only busy, they get a while to come to an end.
 struct LeaveScene {
     bool Step(u64 now, bool held, const Menus& m) {

@@ -467,6 +467,8 @@ Several instances can share one resource GUID, and 0x1404990D0 returns the first
   a button or a choice runs in a loop, so its picture moves (watched for a minute).
 - **Or that goes round without end**: 588a6f68f76b4fcf8197093bca0d2ceb, node a6f60de8 (16 frames) waits for a fact that the other game had and this one was not told of. The others were in the next scene by then. It is left
   too, 30 s after the last of the others is out of it, but never at a choice (`HeldScene`). Found in a real game over Steam; that it is left there is not seen yet.
+- **What a left scene leaves behind.** LIVE with 8efeb66fd1224172b06e41a87512bb39: state bit 17 (AfterBeatBoss) stayed on, and the player could not move. While one of the state bits 0, 4, 5, 9, 17, 18, 45, 48 or 74 is on, the
+  player's controller holds the lock 0x64186850, which takes all actions but two (0x140F67003; locks at controller+0x6F68, 8 of 0x70 bytes: name +0, on +0x6D). The mod clears bit 17 after 10 s (`LeftLocked`). That this frees him follows from the code and is not seen yet.
 
 ### 6.5 Movies
 

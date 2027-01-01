@@ -148,6 +148,17 @@ static void StuckMenus() {
     CHECK(!l.Step(600000, true, shutting) && !l.Step(689999, true, shutting) && l.Step(690000, true, shutting));
     CHECK(!l.Step(700000, false, shutting) && !l.Step(700001, true, shutting) && l.Step(700002, true, idle));
 }
+static void StillHeld() {
+    campaign::LeftLocked l;
+    CHECK(!l.Step(1000, true, true) && !l.Step(60000, true, true));                                            // the game's own affair: the mod left nothing
+    l.Left();
+    CHECK(!l.Step(70000, true, false) && !l.Step(70016, true, true) && !l.Step(80015, true, true) && l.Step(80016, true, true));
+    CHECK(!l.Step(80032, true, true) && !l.Step(200000, true, true));                                          // once
+    l.Left();
+    CHECK(!l.Step(300000, true, true) && !l.Step(305000, true, false) && !l.Step(311000, true, true) && !l.Step(320999, true, true) && l.Step(321000, true, true));   // another scene came
+    l.Left();
+    CHECK(!l.Step(400000, false, true) && !l.Step(400016, true, true) && !l.Step(500000, true, true));         // the game ended it itself: a later one is not ours
+}
 // When does a scene that the mod started let go of him? f(t) is the picture that shows, after(t) whether the others are in it still.
 static void Held() {
     const auto left = [](auto frame, auto others, bool choice = false, u64 pause = 0) {
@@ -353,7 +364,7 @@ static void SinceTheLoad() {
     CHECK(!NewsSinceLoad(false, false, false, false) && !NewsSinceLoad(false, true, false, false));
 }
 int main() {
-    StuckMenus(); Held(); WhoIsWaitedFor();
+    StuckMenus(); StillHeld(); Held(); WhoIsWaitedFor();
     DarkAndSlow();
     LostCargo();
     StepsOfAnOrder();

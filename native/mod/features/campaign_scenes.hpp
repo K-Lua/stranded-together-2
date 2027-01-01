@@ -15,6 +15,7 @@
 namespace st2::campaign {
 
 inline bind::Var<void**> MenuRoot{"menus", "g_UIManager"};            // in a group of its own: without it only what Menus is for does not work
+inline bind::Fn<void(u8* state, u32 bit)> StateClear{"menus", "GameStateClear"};
 inline bind::Var<u8*> SequenceNetworks{"campaign", "g_SequenceNetworkManager"};
 inline bind::Fn<void(u8* instance, void* node)> SceneStart{"campaign", "SeqNetStartInstance"};
 inline bind::Fn<u8*(u8* mgr, const Guid* net)> SceneFind{"campaign", "SeqNetFindByGuid"};
@@ -446,6 +447,7 @@ private:
         Log("campaign: scene %u holds this player and nobody else: left (menus %s)", joined_serial_, Show(m).c_str());
         const auto before = stands_.find(here_);
         if (before == stands_.end() || !Goto(i, before->second)) SceneStop(i, 1, 3);
+        left_.Left();
     }
     static u8* MenuPages() { return MenuRoot && *MenuRoot && **MenuRoot ? At<u8*>(**MenuRoot, 0x19B8) : nullptr; }
     static Menus MenusNow() {
@@ -457,6 +459,11 @@ private:
     void FreeMenus() {
         const auto bit = [](unsigned n) { return g_world.bit(n); };
         const bool free = g_f.acting && g_world.phase == Phase::world && !cut_ && !bit(0) && !bit(1) && !bit(6) && !bit(9) && !bit(12) && !bit(19) && !bit(20) && !bit(83);
+        if (left_.Step(g_f.now, bit(LeftLocked::kAfterBoss), free) && StateClear && game::GameState && *game::GameState) {
+            StateClear(*game::GameState, LeftLocked::kAfterBoss);
+            Count("states_freed")++;
+            Log("campaign: the scene that was left still held this player: freed");
+        }
         const Menus m = MenusNow();
         if (!locked_.Step(g_f.now, m, free)) return;
         At<u16>(MenuPages(), 0x64) &= static_cast<u16>(~Menus::kHeld);
@@ -720,6 +727,7 @@ private:
     HeldScene held_;
     LeaveScene leave_;
     LockedMenus locked_;
+    LeftLocked left_;
     u32 waited_ = 0;                  // the scene that had to wait for the menus
     bool own_ = false;                // the scenes that play now belong to a death
     bool together_ = false;           // he saw the last one with others, and has not stood in the world since
