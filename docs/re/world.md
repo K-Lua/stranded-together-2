@@ -72,7 +72,7 @@ and so what a joining player needs. If joiners load the host's save (see `save-f
 | +0x218 | float durability |
 | +0x280 | int[6] own materials |
 | +0x380 | SRWLOCK for materials and durability |
-| +0x3b7, +0x3bc, +0x3cc | building, usable, removing. Building is copied from the request (+0x94) at 0x14127b566 and cleared at 0x141288431. READ IN CODE |
+| +0x3b7, +0x3bc, +0x3cc | building, usable, removing. Building is copied from the request (+0x94) at 0x14127b566 and cleared at 0x141288431. That alone never ends: vt+0x238 (object, i32 level, u8, u8) starts the building, vt+0x240 ends it. LIVE, a shelter of net type 1 and one of 2, 13 s |
 | ladder +0x4f8, +0x4fc | let go (always 1 for net type 2), landed. From the request +0x32b, +0x32a. A player's own, watched in a running game: both 0, +0x4fb 0, never +0x3b7; it turned for 1.0 s, then +0x4fc became 1 |
 | +0x3cb | "materials changed": the update works out the level again |
 | +0x3f5 | u8 level |

@@ -78,6 +78,7 @@ struct Thing {                       // one row of the table, as known here
     bool laid = false;               // a rope whose course in the table may be another than here
     u64 lay_ms = 0;                  // not before: he laid it himself, and the table is about to say so
     bool comes_back = false;         // taken away here only to be made again
+    bool begun = false;              // the game was told to build that copy: it says of a new one that it is being built, and waits for the word
     u64 grown_ms = 0;                // the copy here was made while it was being built: then; it is looked at once when both are done
 };
 struct Seen { StateWire st; u64 first_ms = 0, asked_ms = 0, paid_ms = 0, repaired_ms = 0, moved_ms = 0; u8 place[60]{}; bool held = false, early = false; u64 rope_ms = 0; Bytes rope_told; u32 level_checked = 0; };
@@ -516,6 +517,7 @@ private:
                 if (t.st.growing && t.st.creator == session::Self()) continue;      // he has it in his hands: what the table says of it is older
                 if (t.laid && now >= t.lay_ms && LayAgain(m, o, id, t)) continue;
                 if (t.grown_ms && Settle(o, id, t, now)) continue;
+                if (t.grown_ms && Growing(o)) continue;                    // a word about its state would end the building at once
                 if (session::Guest()) Apply(o, id, t, now);
             }
         }
@@ -582,8 +584,13 @@ private:
     }
     // A copy that was built along with the original has its own fall behind it. True: it came to lie elsewhere, or never got done, and is made again.
     bool Settle(u8* o, u32 id, Thing& t, u64 now) {
+        if (!t.begun && At<u8>(o, 0x3B7) && At<u8>(o, 0x34) == 3 && At<u8*>(o, 0x38)) {       // it has its entity
+            t.begun = true;
+            Guarded("build along", [&] { Virt<void>(o, 0x238, static_cast<i32>(std::max<u8>(At<u8>(o, 0x3F5), 1)), u8{0}, u8{1}); });
+            ++counters["built_along"];
+        }
         if (t.st.growing && now - t.grown_ms < 120000) return false;
-        if (Growing(o) && now - t.grown_ms < 30000) return false;
+        if (Growing(o) && now - t.grown_ms < 90000) return false;              // a shelter takes 13 s
         t.grown_ms = 0;
         if (Waits(id) || t.record.empty()) return false;
         if (!Growing(o) && SamePlace(PosOf(o), &At<float>(o, 0x148), &At<double>(t.record.data(), 0x10), &At<float>(t.record.data(), 0x28))) return false;
@@ -616,6 +623,7 @@ private:
             if (r[0] == kRopeCat) t.laid = false;
             else At<u8>(d, r[0] == kLadder ? 0x32A : 0x94) = r[0] != kLadder;     // not landed yet; being built
             t.grown_ms = NowMs();
+            t.begun = false;
             ++counters["grown_here"];
         } else if (t.st.growing && r[0] == kLadder) At<u8>(d, 0x32A) = 1;      // told in the middle of its fall: here it has landed
         RequestCreate(m, d);
