@@ -132,6 +132,28 @@ static void DarkAndSlow() {
     CHECK(campaign::Missed(false, 30000, false));                    // somewhere else
     CHECK(!campaign::Missed(false, 30000, true));                    // he was here before: nothing leads him back
 }
+// When does a scene that the mod started let go of him? f(t) is the picture that shows, after(t) whether the others are in it still.
+static void Held() {
+    const auto left = [](auto frame, auto others, bool choice = false, u64 pause = 0) {
+        campaign::HeldScene h;
+        h.Begin(1000);
+        for (u64 t = 0; t < 200000; t += 16) if (h.Step(1000 + t, 7, frame(t), pause && t % pause < 16, others(t), choice)) return t / 1000;
+        return u64{999};
+    };
+    const auto loop = [](u64 t) { return static_cast<int>(t / 33 % 16) + 1; };
+    const auto gaps = [](u64 t) { const int f = static_cast<int>(t / 33 % 18); return f < 16 ? f : -1; };
+    const auto film = [](u64 t) { return static_cast<int>(t / 33); };
+    const auto still = [](u64) { return 5; };
+    const auto nobody = [](u64) { return false; };
+    const auto for_a_minute = [](u64 t) { return t < 60000; };
+    CHECK(left(still, nobody) == 30 && left(still, for_a_minute) == 30);               // as before
+    CHECK(left(loop, nobody) == 30 && left(gaps, nobody) == 30);                       // it waits for what never comes here
+    const u64 later = left(loop, for_a_minute);
+    CHECK(later >= 89 && later <= 90);                                                  // not while somebody else waits with him
+    CHECK(left(film, nobody) == 999);                                                   // a long scene that he sees alone, to its end
+    CHECK(left(loop, nobody, true) == 999);                                             // he has not chosen yet
+    CHECK(left(loop, nobody, false, 20000) == 999);                                     // the pause menu begins it anew
+}
 static void LostCargo() {
     CHECK(campaign::IsLost(0x0000000710000001) && campaign::IsLost(0x0000400712000007) && campaign::IsLost(0x0000200710000003));
     CHECK(!campaign::IsLost(0x0000000700000000) && !campaign::IsLost(0x0000000110000001));       // no number; an order of the story
@@ -315,7 +337,7 @@ static void SinceTheLoad() {
     CHECK(!NewsSinceLoad(false, false, false, false) && !NewsSinceLoad(false, true, false, false));
 }
 int main() {
-    WhoIsWaitedFor();
+    Held(); WhoIsWaitedFor();
     DarkAndSlow();
     LostCargo();
     StepsOfAnOrder();

@@ -104,6 +104,7 @@ public:
         if (!loaded) return;
         seen_.clear();
         stands_.clear();
+        joined_ = {};
         parked_.clear();
         missed_.clear();
         late_.clear();
@@ -169,6 +170,7 @@ public:
                 seen_.insert(at.node);
                 const bool part = here_ == at.net && g_f.now - LastPicture() < 4000;      // a long scene has many parts, with short gaps
                 if (here_ != at.net) Through(), here_serial_ = 0;
+                if (joined_ != at.net) joined_ = {};
                 here_ = at.net;
                 missed_.erase(here_);
                 late_.erase(here_);
@@ -182,7 +184,7 @@ public:
         cut_ = cut;
         if (cut) cut_at_ = g_f.now;
         else key_ = {};
-        if (here_ && !cut && g_f.now - LastPicture() > 4000) Through();
+        if (here_ && !cut && g_f.now - LastPicture() > 4000) { if (joined_ == here_) joined_ = {}; Through(); }
         Unstick();
         const bool mine = scene_.on && here_ == scene_.at.net;
         if (mine && cut) { here_serial_ = scene_.serial; if (me_.status != kWatching) { Count("scenes_watched")++; Status(kWatching); } }
@@ -308,9 +310,10 @@ private:
         });
         return at;
     }
-    static bool Waits(const u8* node) {
+    static bool Waits(const u8* node) { return Is(node, "SequenceNetworkWaitLoadingNode"); }
+    static bool Is(const u8* node, const char* name) {
         const char* type = At<const char*>(reinterpret_cast<u8* (*)(const u8*)>((*reinterpret_cast<void** const*>(node))[0])(node), 0x40);
-        return type && !std::strcmp(type, "SequenceNetworkWaitLoadingNode");
+        return type && !std::strcmp(type, name);
     }
     // Are the places it waits for on this map? They need not be loaded.
     static bool OnThisMap(const u8* node) {
@@ -401,17 +404,20 @@ private:
             ++k;
         }
     }
-    // A scene that the mod started here, not the game's own scripts: should its pictures not move for half a minute, it does not hold him.
+    // A scene that the mod started here, not the game's own scripts, does not hold him for good (HeldScene). The others may be in the next one long since.
     void Unstick() {
-        u8* i = joined_ && cut_ && here_ == scene_.at.net ? Resident(here_) : nullptr;
-        const u8* playing = i ? At<u8*>(i, 0x128) : nullptr;
+        u8* i = joined_ && cut_ && here_ == joined_ ? Resident(here_) : nullptr;
+        if (!i) { held_.Begin(g_f.now); return; }
+        const u8* playing = At<u8*>(i, 0x128);
         const i32 frame = playing ? At<i32>(playing, 0x34C - 0x20) : -1;
-        if (!i || frame != frame_ || g_world.bit(2) || g_world.bit(30)) { frame_ = frame; moved_at_ = g_f.now; return; }
-        if (g_f.now - moved_at_ < 30000) return;
-        joined_ = false;
-        missed_[here_] = scene_.serial;
+        const u8* n = Busy(i) ? SceneNode(i) : nullptr;
+        const bool others = Others(joined_serial_, 0, [](u8 s, bool) { return s == kWaiting || s == kWatching; });
+        const Guid at = n ? At<Guid>(n, 0x10) : Guid{};
+        if (!held_.Step(g_f.now, at.a ^ at.b, frame, g_world.bit(2) || g_world.bit(30), others, n && !Is(n, "SequenceNetworkSequenceNode"))) return;
+        joined_ = {};
+        missed_[here_] = joined_serial_;
         Count("scenes_stuck")++;
-        Log("campaign: scene %u stands still here: left", scene_.serial);
+        Log("campaign: scene %u holds this player and nobody else: left", joined_serial_);
         const auto before = stands_.find(here_);
         if (before == stands_.end() || !Goto(i, before->second)) SceneStop(i, 1, 3);
     }
@@ -551,7 +557,7 @@ private:
         // Whoever is in the next scene already is through with this one: a wish to skip that waited for the others is granted.
         if (sh::wish && cut_ && here_ != scene_.at.net) skip_ = key_;
         sh::wish = false;
-        joined_ = false;
+        if (joined_ == scene_.at.net && joined_serial_ != scene_.serial) joined_ = {};
         if (!late) missed_.erase(scene_.at.net);
         Status(late ? kCannot : kWaiting);
         Log("campaign: scene %u: network %s, begun by player %u%s", scene_.serial, Str(scene_.at.net).c_str(), scene_.by, late ? ", too late for this game" : "");
@@ -590,8 +596,9 @@ private:
         if (cut_ || t < 700 || tried_ || g_world.phase != Phase::world || !g_f.quiet || !SceneAllowed()) return;
         tried_ = true;
         if (seen_.contains(scene_.at.node) || !Play(scene_.at)) { Count("scenes_missed")++; Log("campaign: scene %u %s", scene_.serial, seen_.contains(scene_.at.node) ? "was seen here before" : "is not at hand here"); Status(kCannot); return; }
-        joined_ = true;
-        moved_at_ = g_f.now;
+        joined_ = scene_.at.net;
+        joined_serial_ = scene_.serial;
+        held_.Begin(g_f.now);
         Count("scenes_joined")++;
     }
     struct Parked { Guid before, at; u64 again = 0; unsigned tries = 0; };
@@ -659,9 +666,10 @@ private:
     std::map<Guid, u64> told_;        // host: the nodes announced in this world, and when
     Guid looked_, looked_net_;        // the sequence whose network was looked up last, while he wakes
     Waking waking_;
-    bool cut_ = false, tried_ = false, joined_ = false;    // joined: the scene of the session was started here by the mod
-    i32 frame_ = -1;                  // the picture of it that shows, and since when it does
-    u64 moved_at_ = 0;
+    bool cut_ = false, tried_ = false;
+    Guid joined_;                     // the network of the scene of the session that the mod started here, and the scene's number
+    u32 joined_serial_ = 0;
+    HeldScene held_;
     bool own_ = false;                // the scenes that play now belong to a death
     bool together_ = false;           // he saw the last one with others, and has not stood in the world since
 };

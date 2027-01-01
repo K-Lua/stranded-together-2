@@ -224,6 +224,25 @@ inline bool DarkForAMoment(bool in_it, bool same_map, u64 since_picture) { retur
 // before or just out of it, comes to it later and sees it from its start. Who has seen it follows his own game.
 inline bool Missed(bool in_scene, u64 since_picture, bool seen) { return !in_scene && since_picture > 8000 && !seen; }
 
+// Does a scene that the mod started here hold the player for good? Its picture stands still for half a minute, or it goes round and round that long while
+// nobody else is in it any more: it waits for something that only the game it began in has. At a choice it waits for him, and may.
+struct HeldScene {
+    void Begin(u64 now) { what_ = 0; frame_ = last_ = -1; round_ = false; moved_ = alone_ = now; }
+    bool Step(u64 now, u64 what, int frame, bool paused, bool others, bool choice) {
+        if (what != what_ || paused) { Begin(now); what_ = what; frame_ = last_ = frame; return false; }
+        if (frame != frame_) moved_ = now;
+        if (frame >= 0) { round_ |= frame < last_; last_ = frame; }      // -1: between two rounds there may be no picture
+        frame_ = frame;
+        if (others || choice) alone_ = now;
+        return now - moved_ >= 30000 || (round_ && now - alone_ >= 30000);
+    }
+
+private:
+    u64 what_ = 0, moved_ = 0, alone_ = 0;
+    int frame_ = -1, last_ = -1;
+    bool round_ = false;
+};
+
 // What a player says about a scene holds only while his game goes on: with every word comes a beat, a new one every 2 s. The line has a thread of its own
 // and stays up when the game stands still. Time in which this game itself stood still and read nothing does not count against him.
 struct Pulse {

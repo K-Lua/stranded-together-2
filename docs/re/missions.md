@@ -462,6 +462,8 @@ Several instances can share one resource GUID, and 0x1404990D0 returns the first
   The wish is about that one sequence: the next can begin before the mod's own step has seen it, and once was skipped 50 ms after it began, so the skip event compares its sequence (+0x40) with the agreed one.
 - **A scene that the mod started here and whose picture stands still for 30 s** (frame +0x34C, not paused) is left. LIVE with 9e3e9375145a4ad38f5ff108d1c97ae6, a waiting picture inside a facility. A scene that waits for
   a button or a choice runs in a loop, so its picture moves (watched for a minute).
+- **Or that goes round without end**: 588a6f68f76b4fcf8197093bca0d2ceb, node a6f60de8 (16 frames) waits for a fact that the other game had and this one was not told of. The others were in the next scene by then. It is left
+  too, 30 s after the last of the others is out of it, but never at a choice (`HeldScene`). Found in a real game over Steam; that it is left there is not seen yet.
 
 ### 6.5 Movies
 
