@@ -54,7 +54,8 @@ bind::Fn<void(u32 from, u32 to, u8 wait, u8 hotspring)> RequestTravel{"structure
 struct StateWire {
     u8 gone = 0, level = 0, category = 0, reason = 0, creator = kNobody;
     u8 worn = 0;                     // nothing but its durability changed since the load: transfer.cpp does not save for that
-    u8 pad[2]{};
+    u8 growing = 0;                  // its builder's game still builds it, or his ladder still falls: a copy made now does the same
+    u8 pad = 0;
     i32 materials[6]{};
     float durability = 0;
     float pos[3]{};
@@ -76,8 +77,9 @@ struct Thing {                       // one row of the table, as known here
     bool laid = false;               // a rope whose course in the table may be another than here
     u64 lay_ms = 0;                  // not before: he laid it himself, and the table is about to say so
     bool comes_back = false;         // taken away here only to be made again
+    u64 grown_ms = 0;                // the copy here was made while it was being built: then; it is looked at once when both are done
 };
-struct Seen { StateWire st; u64 first_ms = 0, asked_ms = 0, paid_ms = 0, repaired_ms = 0, moved_ms = 0; u8 place[60]{}; bool held = false; u32 level_checked = 0; };
+struct Seen { StateWire st; u64 first_ms = 0, asked_ms = 0, paid_ms = 0, repaired_ms = 0, moved_ms = 0; u8 place[60]{}; bool held = false, early = false; u32 level_checked = 0; };
 struct Open { u32 seq, id; u8 what; Bytes data; };        // a guest's word the host has not confirmed
 struct Note1 { u32 id; u8 what, category, reason, net; i32 m[6]; double pos[3]; u16 area; };
 
@@ -218,6 +220,14 @@ bool DurabilityMoved(float a, float b) { return std::fabs(a - b) >= std::max(1.f
 bool SameThing(const u8* o, const StateWire& s) {
     const double p[3] = {s.pos[0], s.pos[1], s.pos[2]};
     return CatOf(o) == s.category && Dist(PosOf(o), p) < 3;
+}
+
+// A record of something that is still being built carries the flag that says nothing in another game ("was visible").
+constexpr u8 kGrowing = 0x10;
+// The game's own signs of it: a structure is printed, a ladder that was put down stands upright and falls over. A rope has an end in a hand: not here.
+bool Growing(const u8* o) {
+    static const bool wanted = g_set.on("structures.grow", true);
+    return wanted && CatOf(o) != kRopeCat && (At<u8>(o, 0x3B7) || (CatOf(o) == kLadder && !At<u8>(o, 0x4FC)));
 }
 
 class Structures : public Feature {
@@ -493,6 +503,7 @@ private:
             } else {
                 if (t.tries && now > t.next_ms + 600000) t.tries = 0;      // it stood for a long time: should it get lost, it is made again
                 if (t.laid && now >= t.lay_ms && LayAgain(o, id, t)) continue;
+                if (t.grown_ms && Settle(o, id, t, now)) continue;
                 if (session::Guest()) Apply(o, id, t, now);
             }
         }
@@ -514,6 +525,23 @@ private:
         ++counters["laid_again"];
         return true;
     }
+    // A copy that was built along with the original has its own fall behind it. True: it came to lie elsewhere, or never got done, and is made again.
+    bool Settle(u8* o, u32 id, Thing& t, u64 now) {
+        if (t.st.growing && now - t.grown_ms < 120000) return false;
+        if (Growing(o) && now - t.grown_ms < 30000) return false;
+        t.grown_ms = 0;
+        if (Waits(id) || t.record.empty()) return false;
+        if (!Growing(o) && SamePlace(PosOf(o), &At<float>(o, 0x148), &At<double>(t.record.data(), 0x10), &At<float>(t.record.data(), 0x28))) return false;
+        t.st.growing = 0;
+        t.comes_back = true;
+        g_applying = true;
+        Guarded("put a structure right", [&] { Virt<void>(o, 0x20, u8{1}, u8{1}, u8{0}); });
+        g_applying = false;
+        t.next_ms = 0;
+        t.tries = 0;
+        ++counters["put_right"];
+        return true;
+    }
     void Make(u8* m, u32 id, Thing& t) {
         t.comes_back = false;
         alignas(16) u8 r[kRecord + 64]{};
@@ -531,6 +559,14 @@ private:
             std::memcpy(b, t.rope.data(), kRope);
             Virt<void>(d, 0x10, static_cast<u8*>(b));
         }
+        // Somebody near sees it grow. (The request's flags as a player's own build has them.)
+        t.grown_ms = 0;
+        const double at[3] = {t.st.pos[0], t.st.pos[1], t.st.pos[2]};
+        if (t.st.growing && g_set.on("structures.grow", true) && At<u16>(r, 6) == g_world.area && Dist(at, g_world.pos) < 200) {
+            if (r[0] == kLadder) At<u8>(d, 0x329) = 1, At<u8>(d, 0x32A) = 0; else At<u8>(d, 0x94) = 1;
+            t.grown_ms = NowMs();
+            ++counters["grown_here"];
+        } else if (t.st.growing && r[0] == kLadder) At<u8>(d, 0x32A) = 1;      // told in the middle of its fall: here it has landed
         RequestCreate(m, d);
         ++counters["created_here"];
         Log("structures: %s %u of player %u", Name(r[0]), id, t.st.creator);
@@ -646,6 +682,10 @@ private:
             if (const auto row = table_.find(id); row != table_.end()) {
                 // Said again, for he has not seen the row yet. Meanwhile he may have laid his rope elsewhere.
                 Thing& t = row->second;
+                if (t.st.growing && t.st.creator == from && !t.st.gone && rec[0] == t.st.category && !(rec[5] & kGrowing)) {       // now it is done
+                    t.record = rec;
+                    Done(t, rec);
+                }
                 if (rec[0] == kRopeCat && t.st.category == kRopeCat && t.st.creator == from && !t.st.gone && t.told_rope != rope) { t.told_rope = t.rope = rope; t.laid = true; ++counters["laid_by_guests"]; }
                 Write(id, t);
                 return;
@@ -664,6 +704,7 @@ private:
             t.st.durability = At<float>(rec.data(), 0x68);
             for (int i = 0; i < 3; ++i) t.st.pos[i] = static_cast<float>(At<double>(rec.data(), 0x10 + i * 8u));
             if (here) { t.st = ReadState(here); t.st.creator = from; }
+            else if (rec[5] & kGrowing) { t.st.growing = 1; t.record[5] &= static_cast<u8>(~kGrowing); t.next_ms = 0; }
             Write(id, t);
             ++counters["built_by_guests"];
             return;
@@ -726,8 +767,11 @@ private:
     void Census(u8* m, u64 now) {
         const u32 count = At<u32>(m, 0xB8), chunk = count / 30 + 1;      // everything about twice a second
         if (cursor_ >= count) { cursor_ = 0; missing_shown_ = missing_; missing_ = 0; }
-        for (u8* o : Objects(m, cursor_, chunk)) if (!At<u8>(o, 0x3CC) && CatOf(o) != kShell) { Levels(o); session::Host() ? LookHost(o, now) : LookGuest(o, now); }
+        const auto look = [&](u8* o) { if (!At<u8>(o, 0x3CC) && CatOf(o) != kShell) { Levels(o); session::Host() ? LookHost(o, now) : LookGuest(o, now); } };
+        for (u8* o : Objects(m, cursor_, chunk)) look(o);
         cursor_ += chunk;
+        // What was just begun is at the end of the list, and a ladder falls within a second.
+        if (count > 4 && cursor_ < count - 4) for (u8* o : Objects(m, count - 4, 4)) if (Made(IdOf(o)) && NetOf(o) == 1 && Growing(o)) look(o);
     }
     // Host: another course for a rope that is known, or that came with the save and has no row or record yet. o: nullptr while it is away here.
     bool Lay(u8* o, u32 id, const Bytes& rope) {
@@ -760,7 +804,7 @@ private:
     static bool Finished(u8* o, Seen& s, u64 now) {
         if (CatOf(o) == kRopeCat && Held(ReadRope(o))) { s.first_ms = s.moved_ms = now; s.held = true; return false; }
         if (!s.moved_ms || std::memcmp(s.place, o + 0xF0, sizeof s.place)) { std::memcpy(s.place, o + 0xF0, sizeof s.place); s.moved_ms = now; }
-        return (!At<u8>(o, 0x3B7) && now - s.moved_ms >= 1000) || now - s.first_ms > 15000;
+        return (!Growing(o) && now - s.moved_ms >= 1000) || now - s.first_ms > (s.early ? 60000 : 15000);
     }
     // Paid for by somebody on the map where this player was not: the game works a level out only near its player, on a mark no save holds.
     void Levels(u8* o) {
@@ -769,13 +813,30 @@ private:
         MarkMaterials(o);
         ++counters["level_nudged"];
     }
+    // It stands, or lies, as this record has it.
+    static void Done(Thing& t, const Bytes& rec) {
+        t.st.growing = 0;
+        t.st.level = rec[1];
+        std::memcpy(t.st.materials, rec.data() + 0x84, sizeof t.st.materials);
+        t.st.durability = At<float>(rec.data(), 0x68);
+        for (int i = 0; i < 3; ++i) t.st.pos[i] = static_cast<float>(At<double>(rec.data(), 0x10 + i * 8u));
+    }
     void LookHost(u8* o, u64 now) {
         const u32 id = IdOf(o);
         const StateWire cur = ReadState(o);
         const auto it = table_.find(id);
         if (it != table_.end()) {
             Thing& t = it->second;
-            if (t.st.gone || !SameThing(o, t.st)) return;
+            if (t.st.gone) return;
+            if (t.st.growing && t.st.creator == kHost) {             // this player's own, told when he began it
+                Bytes rec, rope;
+                if (!Finished(o, seen_[id], now) || !ReadRecord(o, rec, rope) || !SaneRecord(rec, rope, id)) return;
+                t.record = rec;
+                Done(t, rec);
+                Write(id, t);
+                return;
+            }
+            if (!SameThing(o, t.st)) return;
             if (CatOf(o) == kRopeCat) LookRope(o, id, seen_[id]);
             const bool same = cur.level == t.st.level && std::memcmp(cur.materials, t.st.materials, sizeof cur.materials) == 0;
             if (same && !(Wears(cur.category) && DurabilityMoved(cur.durability, t.st.durability))) return;
@@ -792,12 +853,16 @@ private:
         const i32 number = static_cast<i32>(id - kFirstMade);
         const bool since_load = Made(id) && RangeOf(id) == 0 && number >= std::min(g_saved_count.load(), At<i32>(*Mgr, 0xB0));
         if (since_load) {
-            if (NetOf(o) != 1 || !Finished(o, s, now)) return;            // 0: a mission's, which every game makes for itself
+            if (NetOf(o) != 1) return;                                    // 0: a mission's, which every game makes for itself
+            s.early = Growing(o) && now - s.first_ms < 10000;
+            if (!s.early && !Finished(o, s, now)) return;
             Thing t;
             if (!ReadRecord(o, t.record, t.rope) || !SaneRecord(t.record, t.rope, id)) { if (!s.asked_ms) { s.asked_ms = now; ++counters["cannot_copy"]; } return; }
             t.st = cur;
             t.st.creator = kHost;
+            t.st.growing = s.early;
             s.held = false;
+            if (s.early) ++counters["begun_here"];
             Write(id, Row(id) = std::move(t));
             ++counters["built_here"];
             return;
@@ -816,12 +881,18 @@ private:
         const StateWire cur = ReadState(o);
         Seen& s = seen_[id];
         if (!s.first_ms) { s.first_ms = now; s.st = cur; }
-        if (Made(id) && NetOf(o) == 1 && RangeOf(id) != 0 && !table_.contains(id)) {
-            if (!Finished(o, s, now) || (s.asked_ms && now - s.asked_ms < 5000)) return;
+        const auto row = table_.find(id);
+        const bool told = row != table_.end();
+        if (Made(id) && NetOf(o) == 1 && RangeOf(id) != 0 && (!told || (row->second.st.growing && !row->second.st.gone && InMyRange(id)))) {
+            const bool early = !told && Growing(o) && now - s.first_ms < 10000;       // at once: the others see it grow
+            s.early |= early;
+            if (!early && !Finished(o, s, now)) return;
+            if (s.asked_ms && now - s.asked_ms < (told ? 1500 : s.early && !early ? 1000 : 5000)) return;
             s.asked_ms = now;
             Bytes rec, rope;
             if (!ReadRecord(o, rec, rope) || !SaneRecord(rec, rope, id)) { ++counters["cannot_copy"]; return; }
             s.held = false;                                               // taken up again before the row is here: told as a new course then
+            if (early) { rec[5] |= kGrowing; ++counters["begun_told"]; }
             Say(kBuilt, id, [&](Writer& w) { w.Blob(rec); w.Blob(rope); });
             ++counters["built_told"];
         } else {
