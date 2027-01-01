@@ -523,6 +523,8 @@ private:
     // Somebody used a rope and let go of it somewhere else. The game lays a rope only when it makes one: this copy goes and comes back from its record.
     bool LayAgain(u8* m, u8* o, u32 id, Thing& t) {
         if (Waits(id) || t.record.empty()) return false;
+        // The table came from another game, and what it calls a rope may be something else here: its course must not be written into that.
+        if (CatOf(o) != kRopeCat || t.record[0] != kRopeCat || !SaneRope(t.rope)) { t.laid = false; return false; }
         if (t.st.growing && !t.grown_ms) return false;              // laid far away from here: as it lies in the end is enough
         const Bytes here = ReadRope(o);
         if (t.grown_ms && At<u8*>(o, 0x430)) {                     // a friend is laying it: it follows him where it is
