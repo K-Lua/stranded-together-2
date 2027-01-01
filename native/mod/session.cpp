@@ -109,6 +109,7 @@ void Loop() {
     c.name = s.name;
     c.token = s.token;
     c.max_players = static_cast<unsigned>(std::clamp(s.max_players, 2, 250));
+    if (host) { c.link.max_receive = 1u << 20; c.link.max_waiting = 16u << 20; }       // only the host sends anything big: his world
     if (!c.token) Random(reinterpret_cast<u8*>(&c.token), 8);
     std::string bad = c.secret.empty() ? "no session secret in st2.ini" : "";
 

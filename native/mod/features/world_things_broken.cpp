@@ -112,6 +112,7 @@ public:
         line_.Open([this](PlayerId, Reader& r) {               // host: what a guest's player broke, or that he delivered something
             const u8 deliveries = r.U8();
             std::vector<std::pair<u64, u8>> put;
+            if (r.left() > kMostBroken * sizeof(Entry)) return;
             while (r.left()) { const Entry e = r.Pod<Entry>(); if (!r.ok() || !e.key) return; put.emplace_back(e.key, e.v); }
             if (!Mgr || !*Mgr) return;
             Remember(put);
@@ -221,7 +222,7 @@ private:
             const u8 d = static_cast<u8>(std::min(deliveries, 5u));      // five make everything whole
             things::Add(b, d);
             deliveries = 0;
-            for (const std::size_t end = std::min(fresh.size(), i + 90); i < end; ++i) things::Add(b, Entry{fresh[i].first, fresh[i].second});
+            for (const std::size_t end = std::min(fresh.size(), i + kMostBroken); i < end; ++i) things::Add(b, Entry{fresh[i].first, fresh[i].second});
             line_.Say(std::move(b));
             ++counters["told"];
         }

@@ -5,6 +5,7 @@
 #include "check.hpp"
 #include "mod/features/players_beside.hpp"
 #include "mod/features/players_pose.hpp"
+#include "mod/features/world_holograms_rules.hpp"
 #include "mod/features/players_solid.hpp"
 
 using namespace st2;
@@ -235,7 +236,82 @@ static void HeadThings() {
     CHECK(std::fabs(v.x) < 1e-5f && std::fabs(v.y - 0.008f) < 1e-5f && std::fabs(v.z - 0.02f) < 1e-5f);
 }
 
+// A field that another PC wrote: whatever it says, no joint lies beyond the count that is believed in the end.
+static void Foreign() {
+    const auto block = [](Writer& w, u8 piece, u8 joints, std::initializer_list<u8> rots, std::initializer_list<u8> places) {
+        w.U8(piece); w.U8(joints); w.U8(static_cast<u8>(rots.size())); w.U8(static_cast<u8>(places.size()));
+        for (const u8 j : rots) { w.U8(j); for (int i = 0; i < 6; ++i) w.U8(0x40); }
+        for (const u8 j : places) { w.U8(j); for (int i = 0; i < 3; ++i) w.U16(0); }
+    };
+    const auto inside = [](const pose::PiecePose& p) {
+        for (const auto& r : p.rot) if (r.joint >= p.joints) return false;
+        for (const auto& r : p.pos) if (r.joint >= p.joints) return false;
+        return true;
+    };
+    {   // "255 joints", one of them far out; then "4 joints"
+        Bytes f;
+        Writer w(f);
+        block(w, 1, 255, {254, 3}, {200});
+        block(w, 1, 4, {2}, {});
+        pose::PiecePose p;
+        CHECK(pose::Read(f, 1, p) && p.joints == 4 && p.rot.size() == 1 && p.pos.empty() && inside(p));
+    }
+    {   // the same in two fields
+        Bytes a, b;
+        Writer wa(a), wb(b);
+        block(wa, 1, 255, {254}, {254});
+        block(wb, 1, 4, {}, {});
+        pose::PiecePose p;
+        CHECK(pose::Read(a, 1, p) && pose::Read(b, 1, p) && p.joints == 4 && inside(p));
+    }
+    std::mt19937 rng(11);
+    for (int i = 0; i < 200000; ++i) {
+        pose::PiecePose p;
+        for (int fields = 1 + rng() % 3; fields--;) {
+            Bytes f(rng() % 64);
+            for (u8& c : f) c = static_cast<u8>(rng() % 4 ? rng() % 4 : rng());
+            pose::Read(f, 1, p);
+        }
+        CHECK(inside(p));
+    }
+    // An honest pose in several pieces comes through whole.
+    pose::PiecePose big, got;
+    big.joints = 250;
+    for (int j = 0; j < 250; ++j) { big.rot.push_back({static_cast<u8>(j), {0, 0, 0, 1}}); big.pos.push_back({static_cast<u8>(j), {0.5f, 0, 0}}); }
+    for (const Bytes& f : pose::Write({{u8{1}, &big}})) CHECK(pose::Read(f, 1, got));
+    CHECK(got.joints == 250 && got.rot.size() == 250 && got.pos.size() == 250 && inside(got));
+}
+
+// A hologram's whole body, as it is told to the others and read there.
+static void Hologram() {
+    using namespace st2::pose;
+    std::array<Joint, kJoints> rest{}, now{};
+    for (int i = 0; i < kJoints; ++i) { rest[static_cast<std::size_t>(i)].pos = {0.01f * static_cast<float>(i), 0.1f, 0}; now[static_cast<std::size_t>(i)] = rest[static_cast<std::size_t>(i)]; }
+    CHECK(st2::holo::PoseOf(now.data(), rest.data(), kJoints).empty());
+    for (int i = 0; i < kJoints; ++i) now[static_cast<std::size_t>(i)].rot = Norm({0.1f, 0.002f * static_cast<float>(i), 0, 1});     // everything moves at once
+    now[1].pos = {0, 0.2f, 0.9f};
+    now[40].pos.z = 0.05f;
+    const PiecePose p = st2::holo::PoseOf(now.data(), rest.data(), kJoints);
+    CHECK(p.joints == kJoints && p.rot.size() == kJoints && p.pos.size() == 2 && p.pos[0].joint == 1 && p.pos[1].joint == 40);
+    const auto parts = Write({{st2::u8{1}, &p}});
+    CHECK(parts.size() < st2::holo::kFields);                       // it has room for that, whatever he does
+    PiecePose q;
+    for (const st2::Bytes& b : parts) CHECK(Read(b, 1, q));
+    CHECK(q.joints == kJoints && q.rot.size() == p.rot.size() && q.pos.size() == 2 && std::fabs(q.pos[0].is.z - 0.9f) < 0.001f && std::fabs(q.rot[79].is.y - now[79].rot.y) < 0.001f);
+    st2::holo::Who w{{1, 2}, {3, 4}, {10, 20, 30}, 100}, bad = w;
+    bad.pos[2] = std::nan("");
+    CHECK(st2::holo::Sane(w) && !st2::holo::Sane(bad) && !st2::holo::Sane({}));
+    st2::holo::At at, far_away, bent;
+    at.pos[0] = 11; at.pos[1] = 22; at.pos[2] = 30;                 // taken out of its place by the scene
+    bent = far_away = at; far_away.pos[0] = 90; bent.rot[0] = 3;
+    CHECK(st2::holo::Sane(at, w) && !st2::holo::Sane(far_away, w) && !st2::holo::Sane(bent, w));
+    const double near_by[3] = {10.5, 20, 30}, other[3] = {12, 20, 30};
+    CHECK(st2::holo::SameSpot(w.pos, near_by) && !st2::holo::SameSpot(w.pos, other));
+}
+
 int main() {
+    Hologram();
+    Foreign();
     HeadThings(); Hands();
     StepsAside();
     std::mt19937 rng(7);

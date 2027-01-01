@@ -43,6 +43,13 @@ struct Op { u8 op = 0; u32 seq = 0; u64 net = 0; u32 base = 0; State st; Kind ki
 struct Answer { u8 op = kOpAnswer; u32 seq = 0; u64 net = 0; u8 ok = 0; u32 rev = 0; };
 #pragma pack(pop)
 
+// What came from another game. False: it says nothing that could be true. A number that is none becomes 0: the piece itself is still meant.
+inline bool Mend(State& s) {
+    if (s.where > kGone) return false;
+    for (double& p : s.pos) if (!(std::fabs(p) <= 1e6)) p = 0;
+    for (float& c : s.cond) if (!(std::fabs(c) <= 1e7f)) c = 0;
+    return true;
+}
 inline double Dist(const double* a, const double* b) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
 inline u64 Hash(const void* p, std::size_t n, u64 h = 14695981039346656037ull) {
     for (const u8* b = static_cast<const u8*>(p); n--; ++b) h = (h ^ *b) * 1099511628211ull;
@@ -170,6 +177,23 @@ private:
     u64 salt_ = 0;
     std::unordered_set<u64> common_;
     std::unordered_map<u64, u64> here_, name_;
+};
+
+// A load waits for the models of the saved pieces, without an end: one that never comes, and the save cannot be played any more. True: the pieces without a
+// model are given up. Only when nothing but them is left, none was placed any more and the game has loaded nothing for 30 s: a slow disk must not cost a piece.
+class LoadStuck {
+public:
+    bool Step(u64 ms, int waiting, int without_model, bool loading) {
+        const bool same = waiting > 0 && waiting == without_model && waiting == waiting_ && !loading;
+        waiting_ = waiting;
+        quiet_ = same ? quiet_ + std::min<u64>(ms, 100) : 0;       // a game that stood still has not looked either
+        if (quiet_ < 30000) return false;
+        quiet_ = 0;
+        return true;
+    }
+private:
+    u64 quiet_ = 0;
+    int waiting_ = 0;
 };
 
 } // namespace st2::cargo

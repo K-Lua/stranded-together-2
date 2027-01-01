@@ -38,6 +38,8 @@ struct Pieces { i32 count, capacity; const Piece* data; };
 bind::Fn<u8*()> MapData{"map_lines", "MapData_Get"};
 bind::Fn<void(u8* lines, float dt)> UpdateLines{"map_lines", "MapLines_Update"};
 bind::Fn<void(u8* lines, i32 slot, const Pieces* pieces)> DrawLine{"map_lines", "MapLines_Draw"};
+bind::Fn<void(u8* manager)> RebuildGround{"map_ground", "MarkerLines_Rebuild"};
+decltype(RebuildGround)::Ptr o_ground;
 decltype(CollectIcons)::Ptr o_icons;
 decltype(BuildTitle)::Ptr o_title;
 decltype(FindMarker)::Ptr o_find;
@@ -72,7 +74,7 @@ std::shared_ptr<const Picture> Now() {
 }
 
 struct Part { const char* name; std::atomic<bool> ready{false}, on{false}; };
-Part g_players{"players"}, g_pins{"pins"}, g_hud{"pins_hud"}, g_compass{"compass"}, g_lines{"lines"};
+Part g_players{"players"}, g_pins{"pins"}, g_hud{"pins_hud"}, g_compass{"compass"}, g_lines{"lines"}, g_ground{"ground"};
 template <class F> void Run(std::initializer_list<Part*> parts, const char* what, F&& f) {
     if (!Guarded(what, f)) for (Part* p : parts) p->ready = p->on = false;
 }
@@ -314,6 +316,24 @@ void OnLines(u8* lines, float dt) {
     });
 }
 
+// The lines on the ground. The manager is lent for this one call: a copy whose table has the others' routes in the groups this player does not
+// use. So his own table, which the save and other threads read, never has a foreign point in it. What the call makes is given to the real one.
+std::atomic<u32> g_grounded{0};
+void OnGround(u8* manager) {
+    constexpr std::size_t kSize = 0x7B20, kTable = 0x7620, kMade = 0x7A50, kMadeEnd = 0x7AC8;
+    const auto p = Now();
+    const Shown* s = g_ground.on ? In(*p, p->now) : nullptr;
+    u8* own = At<u8*>(manager, kTable);
+    if (!s || s->lines.empty() || !own) { g_grounded = 0; o_ground(manager); return; }
+    alignas(16) static u8 table[kMarkers * kMarkerSize], stand_in[kSize];
+    std::memcpy(table, own, sizeof table);
+    g_grounded = static_cast<u32>(Lend(table, s->lines));
+    std::memcpy(stand_in, manager, kSize);
+    At<u8*>(stand_in, kTable) = table;
+    Run({&g_ground}, "map lines on the ground", [&] { o_ground(stand_in); });
+    std::memcpy(manager + kMade, stand_in + kMade, kMadeEnd - kMade);
+}
+
 std::string NameOf(PlayerId id) {
     if (id == players::kEcho) return "Echo";
     const std::string s = text::Clean(session::Name(id));
@@ -348,7 +368,8 @@ public:
         }
         // First what counts the game's slots: without it ours would overwrite them.
         if (lines && Found("map_pins") && Found("map_lines") && hook::Install(DrawLine, &OnLine, &o_line) && hook::Install(UpdateLines, &OnLines, &o_lines)) g_lines.ready = g_lines.on = true;
-        counters["parts"] = g_players.on + g_pins.on + g_hud.on + g_compass.on + g_lines.on;
+        if (g_set.on("map.ground", true) && Found("map_pins") && Found("map_ground") && hook::Install(RebuildGround, &OnGround, &o_ground)) g_ground.ready = g_ground.on = true;
+        counters["parts"] = g_players.on + g_pins.on + g_hud.on + g_compass.on + g_lines.on + g_ground.on;
     }
     void SessionStart() override {
         session::Create(Key(session::Self()));
@@ -361,6 +382,7 @@ public:
         const u64 now = NowMs();
         g_beat = now;
         auto p = std::make_shared<Picture>();
+        bool again = false;
         if (g_world.in) {
             p->now = g_world.area;
             p->hidden = g_world.bits[1] & kMarkersHidden;
@@ -369,9 +391,14 @@ public:
             if (!session::Updates(kPins).empty()) changed_ = true;
             if (changed_ || now >= next_pins_) { changed_ = false; next_pins_ = now + 500; Pins(); }
             p->pins = pins_;
+            const Shown* s = In(*p, p->now);
+            std::vector<std::vector<PinWire>> lines = s && g_ground.on ? s->lines : std::vector<std::vector<PinWire>>{};
+            if (lines != on_ground_) { on_ground_ = std::move(lines); again = true; }
         }
         std::shared_ptr<const Picture> old = std::move(p);      // the last reader frees it, outside the lock
         { std::lock_guard l(g_mutex); g_picture.swap(old); }
+        // The game makes the lines when its own markers change: the same mark says it when another player's did.
+        if (again && Markers && *Markers) InterlockedOr(&At<volatile LONG>(*Markers, 0x7638), 4);
     }
 
     // The player's own markers, for the others.
@@ -403,7 +430,7 @@ public:
                 return Ok();
             }
         }
-        for (Part* p : {&g_players, &g_pins, &g_hud, &g_compass, &g_lines}) {
+        for (Part* p : {&g_players, &g_pins, &g_hud, &g_compass, &g_lines, &g_ground}) {
             if (c != p->name || a.size() != 2 || (a[1] != "on" && a[1] != "off")) continue;
             if (!p->ready) return Fail("not there: off in st2.ini, not found in this game version, or stopped after a fault");
             p->on = a[1] == "on";
@@ -523,7 +550,8 @@ private:
     std::string State() const {
         const auto p = Now();
         Json j;
-        for (const Part* x : {&g_players, &g_pins, &g_hud, &g_compass, &g_lines}) j.Bool(x->name, x->on);
+        for (const Part* x : {&g_players, &g_pins, &g_hud, &g_compass, &g_lines, &g_ground}) j.Bool(x->name, x->on);
+        j.Int("grounded", g_grounded);
         j.Int("area", g_world.area).Raw("blips", JsonList(p->blips, [](const Blip& b) { return Json().Int("who", b.who).Int("area", b.area).Raw("pos", Fmt("[%.1f,%.1f,%.1f]", b.pos[0], b.pos[1], b.pos[2])).Object(); }));
         j.Raw("own", Show(own_)).Raw("mine", Show(mine_)).Raw("others", JsonList(session::All(kPins), [](const session::Update& u) {
             Table t;
@@ -546,6 +574,7 @@ private:
     std::array<Bytes, kGroups> sent_;
     std::shared_ptr<const ByArea> pins_;
     std::vector<Foreign> fake_;
+    std::vector<std::vector<PinWire>> on_ground_;     // the routes the ground lines were last made of
     u64 next_own_ = 0, next_pins_ = 0;
     bool changed_ = false;
     double far_metres_ = 0;

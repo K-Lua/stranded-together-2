@@ -11,6 +11,7 @@
 #include "../transfer.hpp"
 #include "../world.hpp"
 #include "enemies_area.hpp"
+#include "rate.hpp"
 #include "world_common.hpp"
 #include "world_rules.hpp"
 
@@ -161,9 +162,14 @@ public:
     Craters() : Feature("craters", 43) {}
     void Types() override {
         session::Define(kCrater, "crater", TypeInfo{});
-        session::OnEvent(kEvCrater, false, [this](PlayerId, Reader& r) {
+        session::OnEvent(kEvCrater, false, [this](PlayerId from, Reader& r) {
             const TellWire w = r.Pod<TellWire>();
-            if (session::Host() && r.done() && Sane(w.c) && w.world == transfer::World()) Heard(w.c);
+            if (!session::Host() || !r.done() || !Sane(w.c) || w.world != transfer::World()) return;
+            // The one says where nobody may stand when it opens, the other where it opens.
+            if (AreaFromCampaign(static_cast<u16>(w.c.campaign)) != w.c.map) { ++counters["bad"]; return; }
+            // A voidout is a rare thing. Said again it costs nothing.
+            if (!rows_.contains(w.c.place) && (rows_.size() >= 500 || !from_.try_emplace(from, 12, 1 / 60.0).first->second.Take(static_cast<double>(NowMs())))) { ++counters["too_many"]; return; }
+            Heard(w.c);
         });
     }
     void Setup() override {
@@ -361,6 +367,7 @@ private:
         ++counters["added"];
     }
 
+    std::map<PlayerId, Allowance> from_;                      // host: how many new ones each may still tell of
     std::map<Guid, Row> rows_;
     std::map<Guid, Told> told_;                               // guest: made here, and not in the table yet
     u64 world_ = 0, next_ms_ = 0;

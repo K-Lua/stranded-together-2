@@ -14,6 +14,7 @@
 #include "players_beside.hpp"
 #include "players_bodies.hpp"
 #include "ride.hpp"
+#include "world_holograms.hpp"
 #include "world_common.hpp"
 
 namespace st2 {
@@ -292,7 +293,9 @@ private:
         // Who died lies there for the others too, until he is in the Seam (25 m above the ground) or in a scene of his own.
         const bool lies = g_world.phase == Phase::dead && !g_world.bit(6) && !g_world.bit(10) && !g_world.bit(20);
         // In a hot spring he sits undressed, and his body here has its suit on: nobody is better than that, and his name says where he is.
-        f.flags = g_world.in && (g_world.phase == Phase::world || lies) && !g_world.bit(27) && (transfer::InSession() || !session::Up()) ? 1 : 0;
+        // Who speaks to a hologram is in a scene, but one that the others look on: he stands before it.
+        const bool talks = g_world.phase == Phase::cutscene && holograms::Talking();
+        f.flags = g_world.in && (g_world.phase == Phase::world || lies || talks) && !g_world.bit(27) && (transfer::InSession() || !session::Up()) ? 1 : 0;
         if (!g_world.in || !bodies::Usable(g_world.entity)) { f.flags = 0; f.pose = pose_; return true; }
         const Transform t = At<Transform>(g_world.entity, 0xE8);
         std::copy(t.pos, t.pos + 3, f.pos);

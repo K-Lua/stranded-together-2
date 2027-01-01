@@ -996,6 +996,11 @@ u64 World() {
     if (!g_world_id) g_world_id = NewWorld();
     return g_world_id;
 }
+u64 HostCampaign() {                               // the buffer holds the save that was loaded or written last, a copy for a guest too
+    const u8* b = session::HostRole() && g_world.in ? Buffer() : nullptr;
+    const kept::Id id = b ? IdIn(b, 0x138) : kept::Id{};
+    return id == kept::Id{} ? 0 : kept::Mix(1, id.data(), id.size()) | 1;
+}
 u64 Campaign() {
     if (!session::GuestRole() || !World() || !g_blob || g_blob->raw.size() < 0x148) return 0;
     return kept::Mix(1, g_blob->raw.data() + 0x138, 16) | 1;

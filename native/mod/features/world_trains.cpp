@@ -172,7 +172,7 @@ private:
             for (std::size_t at = sizeof h; at < b.size(); at += sizeof(TrainWire)) {
                 TrainWire w;
                 std::memcpy(&w, b.data() + at, sizeof w);
-                if (!std::isfinite(w.t.at) || !std::isfinite(w.t.speed) || !std::isfinite(w.t.waited)) return;
+                if (!(std::fabs(w.t.at) < 1e6f) || !(std::fabs(w.t.speed) < 1e3f) || !(std::fabs(w.t.waited) < 1e6f)) return;      // what comes of them is a train's step in time: never beyond all numbers
                 if (w.t.speed > 0) w.t.at = Later(w.t, w.backwards, late); else w.t.waited += late;
                 lines[{w.line, w.backwards}].second.push_back(w);
             }

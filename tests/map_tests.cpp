@@ -275,6 +275,23 @@ static Table Full(float at, u8 points) {
     }
     return t;
 }
+// Other players' routes on the ground: only in groups and places the player does not use, and his own points stay as they are.
+static void Ground() {
+    std::vector<u8> own(kMarkers * kMarkerSize), table;
+    for (int i = 0; i < 3; ++i) { u8* m = own.data() + i * 2 * kMarkerSize; m[0x30] = 1; m[0x60] = 1; m[0x61] = static_cast<u8>(i); }
+    const auto route = [](int n, float x) { std::vector<PinWire> r; for (int i = 0; i < n; ++i) r.push_back({static_cast<u8>(i), static_cast<u8>(i + 1), 3, 0, {x, static_cast<float>(i), 5}}); return r; };
+    table = own;
+    CHECK(Lend(table.data(), {}) == 0 && table == own);
+    CHECK(Lend(table.data(), {route(1, 1), route(3, 10), route(20, 20)}) == 2);       // a single point is no line
+    int in[kGroups]{};
+    for (std::size_t i = 0; i < kMarkers; ++i) if (const u8* m = table.data() + i * kMarkerSize; m[0x30] & 1) ++in[m[0x60]];
+    CHECK(in[0] == 3 && in[1] == 3 && in[2] == 20 && in[3] == 0 && in[4] == 0);
+    for (int i = 0; i < 3; ++i) CHECK(!std::memcmp(table.data() + i * 2 * kMarkerSize, own.data() + i * 2 * kMarkerSize, kMarkerSize));
+    table = own;
+    CHECK(Lend(table.data(), {route(20, 1), route(20, 2), route(20, 3), route(20, 4), route(20, 5), route(20, 6)}) == 4);
+    table = own;
+    CHECK(Lend(table.data(), {route(21, 1)}) == 0 && table == own);
+}
 static void Choosing() {
     const Table none;
     CHECK(Choose({}, none, 100).pins.empty());
@@ -316,6 +333,7 @@ static void Choosing() {
 }
 
 int main() {
+    Ground();
     Reading();
     OnTheLine();
     Ids();

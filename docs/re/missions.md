@@ -405,7 +405,10 @@ The scene is named by (network GUID, node GUID): the network whose present node 
 | 7 | not seen; the game lists it with the story scenes |
 
 Only state bits 0 (TerminalOperation) and 83 tell a terminal's scene from a small story scene. **Never send a terminal's scene to another
-player**: his game has no delivery going on, and the scene never ends. "Rest in Shelter" is chosen at the terminal but plays without those bits: network 45325cd83be24a6ea5dc2b65a833f066, at its first node
+player**: his game has no delivery going on, and the scene never ends. Who speaks there is no part of the scene: an `Entity` with 80 human joints, `DSTalkComponent` and
+`DSEntityVariableLinkComponent` that stands at the terminal all the time, invisible and asleep (flags +0x98 bits 1 and 9); seen in a running game. Each terminal can have several at one spot, told apart by the resource
+of their `ArtPartsDataComponent`. Sequence +0x3A0/+0x3A8: count and array of its cast; `SequenceResource` +0x1D0/+0x1D8 the same before it plays. `DSLinkedSequenceEntityVariableInstance` +0x38 holds the hologram (weak, -0x20),
+`DSConstructionSequenceEntityVariableInstance` the building, but most talks have only the first. The talk takes the hologram out of its place: 0.5 m up, 0.2 m back and turned to the player (LIVE, South Fort Knot, 0296e07f75ce4d26b2c113d504137a32). "Rest in Shelter" is chosen at the terminal but plays without those bits: network 45325cd83be24a6ea5dc2b65a833f066, at its first node
 3ba9bdc8c46b4b1ca864b508c10fe10c when nobody rests. It drew the player next to him into the rest (LIVE), so it is private.
 
 State bits at `DSGameState`+0x160: 6 Cutscene, 7 CutsceneGameContentInvisible, 19 Movie, 20 InGameCutscene, 3 PrivateRoom, 12 Result,
@@ -462,6 +465,10 @@ Several instances can share one resource GUID, and 0x1404990D0 returns the first
   The wish is about that one sequence: the next can begin before the mod's own step has seen it, and once was skipped 50 ms after it began, so the skip event compares its sequence (+0x40) with the agreed one.
 - **A scene that the mod started here and whose picture stands still for 30 s** (frame +0x34C, not paused) is left. LIVE with 9e3e9375145a4ad38f5ff108d1c97ae6, a waiting picture inside a facility. A scene that waits for
   a button or a choice runs in a loop, so its picture moves (watched for a minute).
+- **Or that goes round without end**: 588a6f68f76b4fcf8197093bca0d2ceb, node a6f60de8 (16 frames) waits for a fact that the other game had and this one was not told of. The others were in the next scene by then. It is left
+  too, 30 s after the last of the others is out of it, but never at a choice (`HeldScene`). Found in a real game over Steam; that it is left there is not seen yet.
+- **What a left scene leaves behind.** LIVE with 8efeb66fd1224172b06e41a87512bb39: state bit 17 (AfterBeatBoss) stayed on, and the player could not move. While one of the state bits 0, 4, 5, 9, 17, 18, 45, 48 or 74 is on, the
+  player's controller holds the lock 0x64186850, which takes all actions but two (0x140F67003; locks at controller+0x6F68, 8 of 0x70 bytes: name +0, on +0x6D). The mod clears bit 17 after 10 s (`LeftLocked`). That this frees him follows from the code and is not seen yet.
 
 ### 6.5 Movies
 

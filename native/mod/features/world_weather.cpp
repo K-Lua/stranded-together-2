@@ -5,13 +5,14 @@
 // The game's forecast is a table per layer (0 elsewhere, 1 Mexico, 2 Australia) of 64 regions, rolled every ten minutes by a hash of the
 // clock; only a player-dependent flag makes two games drift apart. One player rolls a layer: the host, or where the host is not, the
 // lowest number that is there. Everybody else in the layer holds that player's table and clock. The time of day is always the host's.
+#include "rate.hpp"
 #include "world_common.hpp"
 
 namespace st2 {
 namespace {
 using namespace shared_world;
 
-constexpr u16 kEvQuake = 142;
+constexpr u16 kEvQuake = 142, kEvSlide = 149;
 constexpr unsigned kLayers = 3, kPerField = 16;
 constexpr u64 kTimeId = 0x100;
 constexpr float kGrace = 6;               // a follower rolls by itself only this long after the next slot should have come
@@ -29,6 +30,7 @@ bind::Fn<void(u8* event, u32 how, float dt)> SceneTimeEnd{"weather", "TimeEvent_
 bind::Fn<void(u8* event)> SceneTimeLapse{"weather", "TimeEvent_Lapse"};
 bind::Fn<u64(u8* quake, const Guid* resource, u8 flag)> QuakeStart{"weather", "Earthquake_Start"};
 bind::Fn<void(const Guid* resource, u8 flag)> QuakeScript{"weather", "Earthquake_ScriptStart"};
+bind::Fn<void(const double* pos, float radius, u8* sound, u8 one, u8 two, u8 three, u8 four)> ActivatePhysics{"slides", "Gimmick_ActivatePhysics"};
 
 #pragma pack(push, 1)
 struct HeadWire {
@@ -48,6 +50,7 @@ struct RegionWire {
     float until = 0;
 };
 struct QuakeWire { Guid id; u8 flag; u16 area; };
+struct SlideWire { double pos[3]; float radius; u16 area; u8 kinds; };      // kinds: a bit for each of the four
 #pragma pack(pop)
 static_assert(sizeof(RegionWire) * kPerField <= kMaxField);
 
@@ -80,7 +83,14 @@ bool Write(Entry& e, const RegionWire& w) {
     e.flags = (e.flags & ~1u) | (w.flags & 1);
     return changed;
 }
-bool Sane(const HeadWire& h) { return std::isfinite(h.clock.v) && std::isfinite(h.clock.ms) && std::isfinite(h.clock.rate) && std::isfinite(h.start) && h.slot >= 60 && h.slot <= 86400; }
+bool Sane(const ClockWire& c) { return std::fabs(c.v) < 1e9 && std::fabs(c.ms) < 1e15 && c.rate >= 0 && c.rate < 1e5f; }
+bool Sane(const HeadWire& h) { return Sane(h.clock) && std::isfinite(h.start) && h.slot >= 60 && h.slot <= 86400; }
+// The game looks the state up in a table without asking whether there is such a line (0x141ef3669). It has 14 kinds of weather.
+bool Sane(const RegionWire& w) {
+    constexpr int kKinds = 14;
+    return w.state >= 0 && w.state < kKinds && std::all_of(w.forecast, w.forecast + 32, [](u8 f) { return f < kKinds; }) && w.level <= 4 &&
+           std::isfinite(w.start) && std::isfinite(w.end) && std::isfinite(w.until);
+}
 
 // ---- the detours
 std::atomic<bool> g_follow_time{false};    // a guest's own game no longer moves its clock
@@ -89,6 +99,19 @@ std::atomic<u64> g_scene_ms{0};            // when one last did
 std::atomic<int> g_quake_mode{0};          // 0 leave alone, 1 tell the others, 2 only the one who decides for this area may start one
 thread_local bool g_replay = false;
 std::mutex g_quake_mutex;
+// Avalanches and falling rocks: a script of the level sets all loose things around a place moving, when a player comes near. The other games have the
+// same things at the same place, but nobody near them, and the game does not even remember the pieces as broken. So the call itself is told.
+std::atomic<bool> g_slides_on{false};
+std::vector<SlideWire> g_slides;                 // with the lock of the quakes
+decltype(ActivatePhysics)::Ptr o_activate = nullptr;
+void OnActivate(const double* pos, float radius, u8* sound, u8 one, u8 two, u8 three, u8 four) {
+    if (g_slides_on && !g_replay && pos && std::isfinite(radius)) {
+        SlideWire w{{pos[0], pos[1], pos[2]}, radius, 0, static_cast<u8>((one ? 1 : 0) | (two ? 2 : 0) | (three ? 4 : 0) | (four ? 8 : 0))};
+        std::lock_guard l(g_quake_mutex);
+        if (g_slides.size() < 16) g_slides.push_back(w);
+    }
+    o_activate(pos, radius, sound, one, two, three, four);
+}
 std::vector<QuakeWire> g_quakes;
 void (*o_advance)(u8*, float) = nullptr;
 u64 (*o_quake)(u8*, const Guid*, u8) = nullptr;
@@ -125,16 +148,18 @@ public:
         t.interval_ms = 100;
         session::Define(kWeather, "weather", t);
         session::OnEvent(kEvQuake, false, [this](PlayerId from, Reader& r) { Quake(from, r); });
+        session::OnEvent(kEvSlide, false, [this](PlayerId from, Reader& r) { Slide(from, r); });
     }
     void Setup() override {
         hook::Install(TimeAdvance, &OnAdvance, &o_advance);
         hook::Install(QuakeStart, &OnQuake, &o_quake);
+        if (g_set.on("weather.slides", true) && !(bind::Missing("slides").empty() && hook::Install(ActivatePhysics, &OnActivate, &o_activate))) Feature::Note("avalanches stay each game's own");
         const bool scenes = hook::Install(SceneTimeStart, &OnSceneStart, &o_scene_start) & hook::Install(SceneTimeEnd, &OnSceneEnd, &o_scene_end) &
                             hook::Install(SceneTimeLapse, &OnSceneLapse, &o_scene_lapse);
         if (!o_advance) o_advance = TimeAdvance.ptr();
         if (!o_quake || !scenes) state = FeatureState::degraded;
     }
-    void Stopped() override { g_follow_time = false; g_quake_mode = 0; }
+    void Stopped() override { g_follow_time = false; g_quake_mode = 0; g_slides_on = false; }
     void SessionStart() override {
         session::Create(MakeKey(kWeather, MadeId(session::Self(), 0)));
         clock_.Reset();
@@ -166,6 +191,8 @@ public:
     void After(float) override {
         if (!session::Up()) return;
         SendQuakes();
+        g_slides_on = o_activate && Acting();
+        SendSlides();
         const u64 now = NowMs();
         if (now < next_) return;
         next_ = now + 250;
@@ -267,14 +294,18 @@ private:
         if (IsMade(u.key) || u.data.empty()) return;
         if (u.id() == kTimeId) {
             ClockWire w;
-            if (Load(u.data[0], w) && std::isfinite(w.v) && std::isfinite(w.ms) && std::isfinite(w.rate)) time_ = w;
+            if (Load(u.data[0], w) && Sane(w)) time_ = w;
             return;
         }
         if (u.id() >= kLayers) return;
         HeadWire h;
         if (Load(u.data[0], h) && Sane(h)) head_[u.id()] = h;
         for (unsigned f = 1; f < u.data.size(); ++f)
-            if (u.data[f].size() == sizeof(RegionWire) * kPerField) std::memcpy(&regions_[u.id()][(f - 1) * kPerField], u.data[f].data(), u.data[f].size());
+            if (u.data[f].size() == sizeof(RegionWire) * kPerField && (f - 1) * kPerField < 64) for (unsigned i = 0; i < kPerField; ++i) {
+                RegionWire w;
+                std::memcpy(&w, u.data[f].data() + i * sizeof w, sizeof w);
+                if (Sane(w)) regions_[u.id()][(f - 1) * kPerField + i] = w; else ++counters["bad_regions"];
+            }
     }
 
     void FollowTime() {
@@ -407,6 +438,40 @@ private:
         g_replay = false;
     }
 
+    // The same place again within a while: a script may say it in every frame, and both players may walk into one trigger.
+    bool Again(const SlideWire& w, u64 now) {
+        std::erase_if(slid_, [now](const auto& x) { return now - x.second > 10000; });
+        if (std::any_of(slid_.begin(), slid_.end(), [&](const auto& x) { return x.first.area == w.area && std::hypot(x.first.pos[0] - w.pos[0], x.first.pos[1] - w.pos[1], x.first.pos[2] - w.pos[2]) < 1; })) return true;
+        slid_.emplace_back(w, now);
+        return false;
+    }
+    void SendSlides() {
+        std::vector<SlideWire> all;
+        { std::lock_guard l(g_quake_mutex); all.swap(g_slides); }
+        if (!Acting()) return;
+        for (SlideWire& w : all) {
+            w.area = g_world.area;
+            if (Again(w, NowMs())) continue;
+            Log("weather: loose things start to move here: kinds %u, %.0f m around %.1f, %.1f, %.1f", w.kinds, w.radius, w.pos[0], w.pos[1], w.pos[2]);
+            Bytes b(sizeof w);
+            std::memcpy(b.data(), &w, sizeof w);
+            session::Send(kEverybody, kEvSlide, b);
+            ++counters["slides_sent"];
+        }
+    }
+    void Slide(PlayerId from, Reader& r) {
+        const SlideWire w = r.Pod<SlideWire>();
+        if (!r.done() || !o_activate || !Acting() || from == session::Self() || w.area != g_world.area) return;
+        if (!(w.kinds & 15) || !std::isfinite(w.radius) || w.radius <= 0 || w.radius > 2000 || !std::all_of(w.pos, w.pos + 3, [](double v) { return std::abs(v) < 1e5; })) { ++counters["bad_slides"]; return; }
+        if (Again(w, NowMs())) return;
+        if (!slides_from_.try_emplace(from, 20, 0.2).first->second.Take(static_cast<double>(NowMs()))) { ++counters["slides_too_many"]; return; }
+        ++counters["slides_heard"];
+        Log("weather: player %u set loose things moving: kinds %u, %.0f m around %.1f, %.1f, %.1f", from, w.kinds, w.radius, w.pos[0], w.pos[1], w.pos[2]);
+        g_replay = true;
+        Guarded("avalanche", [&] { o_activate(w.pos, w.radius, nullptr, w.kinds & 1, w.kinds >> 1 & 1, w.kinds >> 2 & 1, w.kinds >> 3 & 1); });
+        g_replay = false;
+    }
+
     static u64 LocalHash(u8* m, int layer) {
         const u64 mask = At<u64>(m, 0x58);
         u64 h = Hash(&mask, 8);
@@ -431,6 +496,8 @@ private:
     }
 
     u64 next_ = 0, next_decider_ = 0, asked_ms_ = 0;
+    std::map<PlayerId, Allowance> slides_from_;
+    std::vector<std::pair<SlideWire, u64>> slid_;    // what was told or heard a moment ago
     u32 serial_ = 0;
     bool following_ = false;
     double clock_error_ = 0, time_error_ = 0;

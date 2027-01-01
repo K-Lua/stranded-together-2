@@ -264,6 +264,8 @@ void Replica::Purge(ObjKey key) {
         p.objs.erase(po);
     }
     if (self_ != kHost) Bury(key, 0, it->second.epoch);
+    else if (const TypeInfo* t = Type(KeyType(key)); t && t->players_create && IsMade(key))
+        if (auto m = made_.find(MadeBy(key)); m != made_.end() && m->second) --m->second;
     objects_.erase(it);
 }
 void Replica::Bury(ObjKey key, u32 ver, u16 epoch) {
@@ -511,6 +513,9 @@ void Replica::ApplyFromGuest(PlayerId from, ObjKey key, u8 flags, u16 epoch, u32
             anew = it->second.dead || (it->second.owner == from && Later(epoch, it->second.epoch));
         }
         if (anew) {
+            u32& made = made_[from];
+            if (it == objects_.end() && made >= kMostMade) { ++rejected_; return; }
+            if (it == objects_.end()) ++made;
             if (it != objects_.end()) {
                 if (!it->second.dead) Note(key, 0, false, true, false);   // its end never came: the features still know the one before
                 it->second.dead = true;

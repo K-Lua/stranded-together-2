@@ -190,8 +190,10 @@ private:
         const PlayerId who = MadeBy(u.key);
         if (who == session::Self()) return;
         if (u.removed) { if (const auto it = theirs_.find(u.key); it != theirs_.end()) it->second.ended = true; return; }
+        const bool fresh = !theirs_.contains(u.key);
+        if (fresh && std::count_if(theirs_.begin(), theirs_.end(), [&](const auto& x) { return MadeBy(x.first) == who; }) >= static_cast<std::ptrdiff_t>(2 * props::kMost)) { ++counters["too_many_of_his"]; return; }
         Theirs& t = theirs_[u.key];
-        for (unsigned f = 0; f < kFields && f < u.data.size(); ++f) if (all || u.added || u.has(f)) Field(t, f, u.data[f], 0);
+        for (unsigned f = 0; f < kFields && f < u.data.size(); ++f) if (all || fresh || u.added || u.has(f)) Field(t, f, u.data[f], 0);
         if (!t.way.empty() && u.has(kWhere)) lag_[who].Heard(Clock() - t.way.last(), 50);
     }
     void Field(Theirs& t, unsigned f, const Bytes& b, double aside) {
@@ -216,7 +218,7 @@ private:
         Reader r(t.what);
         const u16 area = r.U16();
         const bool over = t.ended && ms > t.way.last();
-        if (over || area != g_world.area || !t.way.At(ms, m) || Away(m.pos, g_world.pos) > props::kSight) { Gone(t); return false; }
+        if (over || !r.ok() || area != g_world.area || !t.way.At(ms, m) || Away(m.pos, g_world.pos) > props::kSight) { Gone(t); return false; }
         t.shown = m;
         Transform at;
         std::copy(m.pos, m.pos + 3, at.pos);

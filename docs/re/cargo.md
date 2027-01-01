@@ -235,6 +235,7 @@ holder's feet) before a save, or keep guests from writing campaign saves at all.
 - **Saving**: a parked piece is written as lying next to its carrier, so a save never swallows cargo.
 - **Loading**: on the host his world counts, except for what others carry. A guest drops all bindings and follows the table.
 - **Leaving**: what a player carried lies in a ring where he was last seen. A crashed player keeps it for the 5 minutes in which he may come back.
+  The host also writes it down (`saves\belongings-*.st2`, by the player's name), and gives it back when he returns: from the ground if it still lies there, made anew if the save is older than the piece.
 - **Delivery** runs in the game of the player at the terminal. The ids of Deliver make those pieces `gone(delivered)` everywhere, counted once per piece by the host.
 - **8 players**: every rule is per PlayerId. Another player costs parked records, and they count towards the limits per category (+0x2434a).
 
@@ -273,6 +274,8 @@ Seen live (V):
   at another; delivered count 4 and equal tables afterwards. The terminal opens when X is held for about a second.
 - **What a guest carries, in the host's save**: the host's game was started alone from an autosave made meanwhile. The two pieces lay at the guest's last place
   and could be picked up, none of his 14 copies of equipment was there.
+- **What a guest left behind** is put away (not seen live yet): `kStowed`, cargo_owned.hpp, a holder that no player is, so every game parks it as what somebody else holds. Saves have it on the ground where he
+  was; after a load the host puts the heap away again from the guest's file (`Tidy`). Pieces of an order and what is not in the file lie on the ground. `stow=0` under `[cargo]` in st2.ini: all of it does.
 - **A guest who leaves**: his copies went at once, on the ground, in a locker and on him; the save's pieces he carried lay where he had stood.
 - **The host's game restarted while a guest stays**: he keeps the same 14 pieces of equipment in the same slots.
 - **A guest beside a porter** through a load of the host: the porters' pieces stayed in their slots in both games, and the guest reported nothing.
@@ -324,6 +327,10 @@ Still open:
 - **Model**: 0x1411dcb00 `(mgr, list item)` gives the EntityResource, 0 while it is not loaded. The loader 0x1411ca900 asks and waits. 0x1411c8180 does not:
   it calls 0x141236ca0 and the spawn follows a null reference (c0000005 at 0x1426da00e, V). Leaving out the entity there would not do, the loop uses bag+0xf8 later.
   List item by name: 0x140b6f010 `(unused, u32 name)`, 0 for an unknown one.
+- **A saved piece without a model** ends no load: the last stage (GameModule+0x4F8 = 6, 0x14070DF68) waits for `IsAreaChanging`, and that for the list mgr+0x121b0. LIVE: a loose piece of kind c2e27d5
+  of order 0000010100000046 kept the preload of the title and the load of the session waiting for minutes, with nothing left to stream. The loader takes a piece with ec 0x80000 out by itself (0x1411cb7f9): with
+  mgr+0x121c1 off, a load, it gives the record back and resets it. The mod sets that mark when only such pieces wait and nothing was loaded for 30 s. That the save loads then is not seen yet.
+  Why the model does not come is not known.
 - **Free saved record**: the builder is called for free records too. Id and name code all ones: 0x141184b50 looks for no item, and 0x1411e1850 enters only records whose id is
   not all ones. What a free record holds is what 0x14122e360 (reset) leaves: state 0, area 0xffff.
 

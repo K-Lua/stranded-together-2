@@ -195,6 +195,13 @@ inline Word InOrder(bool known, u32 last, u32 seq) { return !known || seq == las
 // would drop those before it, lost on the way or said while the host loaded.
 inline u32 HeardBefore(const std::map<u32, u32>& heard, u32 run, u32 first) { const auto i = heard.find(run); return i == heard.end() ? first - 1 : i->second; }
 
+// A copy that fell over or was built by itself: does it stand where the original does? pos in metres, rows: its three axes.
+inline bool SamePlace(const double* a, const float* rows_a, const double* b, const float* rows_b) {
+    if (std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) > 0.15) return false;
+    for (int i = 0; i < 9; ++i) if (!(std::fabs(rows_a[i] - rows_b[i]) <= 0.04f)) return false;
+    return true;
+}
+
 // Host: whose a structure is. The save's have no creator in the table; the ones the host's own game calls its own are the host's.
 inline PlayerId CreatorOf(PlayerId known, bool own_here, PlayerId host) { return known == kNobody && own_here ? host : known; }
 

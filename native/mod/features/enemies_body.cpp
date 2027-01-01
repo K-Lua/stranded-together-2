@@ -89,15 +89,19 @@ void Puppet::Clock(double ms) {
 i64 Puppet::Spent() { return g_spent.exchange(0); }
 void Puppet::Setup() { bodies::g_on_animated = &Animated; }
 bool Puppet::Watch() { const Try l(&lock_); return l && (want_ = true); }
-bool Puppet::Seen(BodyPose& out, double& ms) {
+bool Puppet::Seen(std::vector<BodyPose>& out, double& ms, bool parts) {
     const Try l(&lock_);
     if (!l || seen_.empty()) return false;
     ms = seen_ms_;
-    out = TakeBody(seen_.data(), rest_.data(), static_cast<u16>(seen_.size()), human_);
+    const u16 joints = static_cast<u16>(seen_.size());
+    const u8 n = parts ? PartsOf(joints, human_) : 0;
+    out.clear();
+    if (!n) out.push_back(TakeBody(seen_.data(), rest_.data(), joints, human_));
+    for (u8 k = 0; k < n; ++k) out.push_back(TakeBody(seen_.data(), rest_.data(), joints, false, k));
     seen_.clear();
     return true;
 }
-void Puppet::Show(BodyPose p) { if (const Try l(&lock_); l) { show_ = std::move(p); shows_ = true; } }
+void Puppet::Show(std::vector<BodyPose> parts) { if (const Try l(&lock_); l) { show_ = std::move(parts); shows_ = true; } }
 void Puppet::Free() { shows_ = false; }
 
 void Puppet::Animated(u8* model) {
@@ -130,8 +134,8 @@ void Puppet::Work(u8* p, u16 joints) {
     const float step = static_cast<float>(std::min<u64>(now - last_ms_, 100)) / 250;
     last_ms_ = now;
     weight_ = std::clamp(weight_ + (shows_ ? step : -step), 0.f, 1.f);
-    if (weight_ <= 0 || show_.joints != joints) return;
-    PutBody(show_, j, rest, weight_);
+    if (weight_ <= 0 || show_.empty() || show_[0].joints != joints) return;
+    for (const BodyPose& part : show_) if (part.joints == joints) PutBody(part, j, rest, weight_);
     ModelMatrices(p, 0, joints);
     At<u32>(p, 0x28) = 3;
     if (At<u32>(model_, 0x358)) Bounds(p, model_ + 0x328, model_ + 0x300);

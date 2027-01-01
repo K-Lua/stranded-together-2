@@ -129,6 +129,8 @@ public:
     std::vector<PlayerId> peers() const;
     std::size_t Records(PlayerId peer) const;   // objects kept track of for this peer
     u64 rejected() const { return rejected_; }
+    // Host: so many objects that he made himself a guest may have at a time. Honest ones have some dozens.
+    static constexpr u32 kMostMade = 4096;
 
 private:
     struct PeerObj {
@@ -195,6 +197,7 @@ private:
     std::size_t grave_next_ = 0;
     bool baseline_seen_ = false;
     u64 rejected_ = 0;
+    std::map<PlayerId, u32> made_;   // host: how many records there are of objects that guests made, by who made them
 };
 
 } // namespace st2

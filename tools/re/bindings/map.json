@@ -1,5 +1,13 @@
 [
  {
+  "name": "MarkerLines_Rebuild",
+  "kind": "func",
+  "va": "0x140c0c4b0",
+  "proto": "void(DSMarkerManager* rcx)",
+  "confidence": "likely",
+  "note": "makes the lines on the ground anew: one object for each group, *(rcx+0x7a50+g*8) (0 = none), its points in order in the list rcx+0x7a78+g*0x10. Reads the table *(rcx+0x7620) and the flags +0x7638 (bit 1 lines are wanted). Called from 0x140c0d190 on the main thread when bit 2 of the flags is set"
+ },
+ {
   "name": "MarkerManager_Find",
   "kind": "func",
   "va": "0x140c05ba0",

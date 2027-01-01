@@ -151,6 +151,42 @@ inline std::string Title(const std::string& name, unsigned group, unsigned numbe
 // ---- the scanner
 constexpr u16 kMarkerIcon = 0x110;
 constexpr u8 kOwnMarker = 3;                    // the kind of a marker the player set himself
+// ---- the lines on the ground
+// The game has a line for each of the player's five groups and makes it from his table. Here is a copy of that table: every group he does not use
+// takes a route of somebody else's. How many found a place.
+inline std::size_t Lend(u8* table, const std::vector<std::vector<PinWire>>& routes) {
+    const auto used = [&](std::size_t i) { return (table[i * kMarkerSize + 0x30] & 1) != 0; };
+    bool taken[kGroups]{};
+    for (std::size_t i = 0; i < kMarkers; ++i) if (const u8 g = table[i * kMarkerSize + 0x60]; used(i) && g < kGroups) taken[g] = true;
+    std::size_t lent = 0, at = 0, group = 0;
+    for (const auto& route : routes) {
+        if (route.size() < 2 || route.size() > kPoints) continue;
+        while (group < kGroups && taken[group]) ++group;
+        if (group == kGroups) break;
+        std::vector<std::size_t> places;
+        for (; at < kMarkers && places.size() < route.size(); ++at) if (!used(at)) places.push_back(at);
+        if (places.size() < route.size()) break;
+        for (std::size_t i = 0; i < route.size(); ++i) {
+            u8* m = table + places[i] * kMarkerSize;
+            std::memset(m, 0, kMarkerSize);
+            const auto put = [m](std::size_t to, const auto& v) { std::memcpy(m + to, &v, sizeof v); };
+            const float pos[4] = {route[i].pos[0], route[i].pos[1], route[i].pos[2], route[i].pos[2]};
+            put(0x10, pos);
+            m[0x28] = 3;                        // as the player's own
+            put(0x2A, kNowhere);                // the present area
+            put(0x2C, u32{kOnMap | kInHud});
+            m[0x30] = 1;
+            m[0x40] = 1;                        // its height is known
+            m[0x60] = static_cast<u8>(group);
+            m[0x61] = static_cast<u8>(i);
+            m[0x62] = route[i].number;
+        }
+        taken[group] = true;
+        ++lent;
+    }
+    return lent;
+}
+
 // What the compass and its plate are shown as a marker, copied from one of the game's. Nothing ever counts its users down to zero.
 inline void StandIn(u8* m, const u8* real, u64 id, const float* pos) {
     std::memcpy(m, real, kMarkerSize);

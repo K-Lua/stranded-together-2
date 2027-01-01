@@ -19,8 +19,8 @@ public:
     static std::shared_ptr<Puppet> Of(u8* entity);   // nullptr: it has no model, or not now. The last one to let go of it frees the enemy
     Puppet(const Puppet&) = delete;
     bool Watch();                                    // keep the joints of its next animation. False: not now
-    bool Seen(BodyPose& out, double& ms);            // once each: what was kept, and when
-    void Show(BodyPose p);                           // stands like this instead, from its next animation on
+    bool Seen(std::vector<BodyPose>& out, double& ms, bool parts);   // once each: what was kept, and when. parts: a large one may be taken in parts
+    void Show(std::vector<BodyPose> parts);          // stands like this instead, from its next animation on
     void Free();                                     // moves by itself again
     static void Clock(double session_ms);            // every frame, also takes out those that were let go
     static i64 Spent();                              // nanoseconds since the last call, on the threads that animate
@@ -37,7 +37,7 @@ private:
     double seen_ms_ = 0;
     bool want_ = false, human_ = false;
     std::vector<Joint> rest_;
-    BodyPose show_;
+    std::vector<BodyPose> show_;
     float weight_ = 0;                               // how much of it is seen: it goes over into it and back smoothly
     u64 last_ms_ = 0;
 };

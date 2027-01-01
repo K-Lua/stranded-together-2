@@ -13,6 +13,7 @@ constexpr std::size_t kHelloSize = 400;  // larger than any answer to it: the ho
 constexpr std::size_t kMac = 16;
 constexpr u64 kSilent = 3000;            // a line that says nothing for so long is gone: a living one speaks five times a second
 constexpr u16 kEvBaselineDone = 1, kEvDigest = 2, kEvKicked = 3;
+constexpr std::size_t kMaxWaiting = 32u << 20;   // bytes of one guest's events that wait for the host's game
 
 void AddMac(Bytes& b, const HmacKey& key) {
     u8 tag[kSha256Size];
@@ -24,6 +25,11 @@ bool MacOk(const u8* d, std::size_t n, const HmacKey& key) {
     u8 tag[kSha256Size];
     Hmac(key, d, n - kMac, tag);
     return ConstantTimeEqual(tag, d + n - kMac, kMac);
+}
+// A name comes from another PC and goes into logs, one line each.
+std::string OneLine(std::string s) {
+    for (char& c : s) if (static_cast<unsigned char>(c) < 0x20 || c == 0x7F) c = ' ';
+    return s;
 }
 HmacKey Psk(const std::string& secret) {
     const std::string key = "stranded-together-2/psk/" + secret;
@@ -95,7 +101,7 @@ void Node::SetState(PlayerId id, PlayerState state) {
 }
 std::string Node::PlayerName(PlayerId id) const {
     const Object* o = replica_.Find(MakeKey(kTypePlayer, id));
-    return o ? std::string(o->at(kPfName).begin(), o->at(kPfName).end()) : std::string();
+    return o ? OneLine(std::string(o->at(kPfName).begin(), o->at(kPfName).end())) : std::string();
 }
 std::vector<PlayerId> Node::Players() const {
     std::vector<PlayerId> v;
@@ -168,9 +174,9 @@ void Node::OnHello(Addr from, const u8* data, std::size_t size, u64 now_ms) {
     u8 ng[16];
     std::memcpy(ng, r.Take(16), 16);
     if (!MacOk(data, size, psk_)) { Reject(from, RejectReason::bad_code, ng); return; }
-    const std::string build = r.Str(40);
+    const std::string build = OneLine(r.Str(40));
     const u64 token = r.U64();
-    const std::string name = r.Str(64), game = r.Str(40);
+    const std::string name = OneLine(r.Str(64)), game = OneLine(r.Str(40));
     if (!r.ok()) return;
     if (proto != kProtocol || build != config_.build) {
         log_("refused " + name + ": mod version " + build + ", ours is " + config_.build);
@@ -281,7 +287,7 @@ void Node::OnReject(Addr from, const u8* data, std::size_t size, u64 now_ms) {
     if (std::memcmp(ng, ng_, 16) != 0 || state_ == State::up) return;
     // With another secret the host cannot prove itself; believed for showing only: asking goes on, slower.
     if (!MacOk(data, size, psk_) && why != RejectReason::bad_code) return;
-    const std::string build = r.Str(40), game = r.Str(40);
+    const std::string build = OneLine(r.Str(40)), game = OneLine(r.Str(40));
     if (reject_ != why) log_(std::string("the host refused: ") + RejectName(why) + " (his version " + build + ", game " + game + ")");
     host_build_ = why == RejectReason::version ? build : "";
     host_game_ = why == RejectReason::game ? game : "";
@@ -300,7 +306,8 @@ void Node::Commit(Pending& p, u64 now_ms) {
     peer.name = p.name;
     peer.addr = p.addr;
     peer.lost_ms = peer.rival_last_ms = 0;
-    peer.synced = false;
+    peer.synced = peer.flooded = false;
+    peer.waiting = 0;
     peer.link = MakeLink(p.id, p.addr, p.keys, now_ms);
     PublishPlayer(p.id, p.name, p.addr, PlayerState::joining);
     replica_.AddPeer(p.id);
@@ -385,12 +392,20 @@ void Node::OnMessage(PlayerId peer, Chan chan, const Bytes& m) {
             return;
         }
     }
+    if (config_.host) {
+        // The game's thread takes them once a frame, but not while it loads: one guest must not fill the memory meanwhile.
+        auto it = peers_.find(peer);
+        if (it == peers_.end() || it->second.flooded) return;
+        it->second.waiting += data.size() + sizeof(Event);
+        if (it->second.waiting > kMaxWaiting) { it->second.flooded = true; return; }
+    }
     events_.push_back({id, from, std::move(data)});
 }
 
 std::vector<Event> Node::TakeEvents() {
     std::vector<Event> v;
     v.swap(events_);
+    for (auto& [id, p] : peers_) p.waiting = 0;
     return v;
 }
 std::size_t Node::BulkLeft(PlayerId to) const {
@@ -421,9 +436,10 @@ void Node::OnDatagram(Addr from, const u8* data, std::size_t size, u64 now_ms) {
     for (std::size_t i = 0; i < pending_.size(); ++i) {
         Pending& p = pending_[i];
         if (p.addr != from || p.keys.sid != sid) continue;
+        if (size <= kTagSize) return;              // before the subtraction below: too short a packet must not become a huge length
         u8 tag[kSha256Size];
         Hmac(p.keys.rx, data, size - kTagSize, tag);
-        if (size <= kTagSize || !ConstantTimeEqual(tag, data + size - kTagSize, kTagSize)) return;
+        if (!ConstantTimeEqual(tag, data + size - kTagSize, kTagSize)) return;
         Pending q = std::move(p);
         pending_.erase(pending_.begin() + static_cast<std::ptrdiff_t>(i));
         Commit(q, now_ms);
@@ -471,7 +487,8 @@ void Node::Tick(u64 now_ms) {
                 continue;
             }
             if (p.link->peer_closed()) { leave.push_back(id); continue; }
-            if (p.link->failed()) { Lose(p, "too much was waiting to be sent", now_ms); continue; }
+            if (p.link->failed()) { Lose(p, "too much was waiting", now_ms); continue; }
+            if (p.flooded) { p.link->SendClose(now_ms); Lose(p, "he sent more than this game could take", now_ms); continue; }
             if (p.link->TimedOut(now_ms)) { Lose(p, "nothing heard for 10 s", now_ms); continue; }
             if (replica_.TakeResync(id)) { p.link->SendClose(now_ms); Lose(p, "its copy of the world differed, starting afresh", now_ms); continue; }
             if (replica_.TakeBaselineDone(id)) {

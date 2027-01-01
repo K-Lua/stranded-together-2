@@ -75,6 +75,7 @@ public:
         resting_.clear();
         waiting_.clear();
         { std::lock_guard l(sh_step::mx); sh_step::steps.clear(); }
+        new_from_.clear();
         for (auto& m : marks_) m.clear();     // everything is read anew: a fact the save does not have must not pass for one that is right
         for (auto& [id, r] : recs_) r.queued = r.applying = r.seen = r.had = r.echo = false, r.asked = 0, r.step = {}, r.changed = 0, r.fights = 0, r.fight_until = 0;
         // This world starts from what the save says. Whatever a script changes from then on is news, also before the first look at it.
@@ -609,11 +610,14 @@ private:
             const Question a = asks_.front();
             asks_.pop_front();
             const u64 id = IdOf(a.q.name);
+            if (!recs_.contains(id) && recs_.size() > 200000) { Tell(a.from, kRefuseFact, a.q.name); continue; }
             Rec& r = recs_[id];
             r.name = a.q.name;
             ReadNow(r);      // the scan rested while the host was in a scene or a menu
             if (!r.seen) r.flags = a.q.flags;
             if (!Shared(r)) { Tell(a.from, kRefuseFact, a.q.name); continue; }
+            // One that this game has never had is made here, and stays in the save for good.
+            if (!r.seen && ++new_from_[a.from] > 2000) { Count("facts_too_many")++; Tell(a.from, kRefuseFact, a.q.name); continue; }
             const bool both = r.seen && a.q.had && r.name.type == kInt && HigherCount(Int(a.q.base), Int(r.now), Int(a.q.v));
             if (both) {
                 Count("facts_both_raised")++;
@@ -651,6 +655,7 @@ private:
     bool echo_ = false;
     DWORD thread_ = 0;                         // the game's own: an order may start on another
     std::deque<Question> asks_;
+    std::map<PlayerId, u32> new_from_;         // host: facts this world never had, by the guest who brought them
     std::deque<std::string> filtered_;
     std::vector<Guid> skip_;
     u32 part_ = 0, slot_ = 0, pass_ = 0, base_pass_ = 1;

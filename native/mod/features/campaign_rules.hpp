@@ -224,6 +224,75 @@ inline bool DarkForAMoment(bool in_it, bool same_map, u64 since_picture) { retur
 // before or just out of it, comes to it later and sees it from its start. Who has seen it follows his own game.
 inline bool Missed(bool in_scene, u64 since_picture, bool seen) { return !in_scene && since_picture > 8000 && !seen; }
 
+// Does a scene that the mod started here hold the player for good? Its picture stands still for half a minute, or it goes round and round that long while
+// nobody else is in it any more: it waits for something that only the game it began in has. At a choice it waits for him, and may.
+struct HeldScene {
+    void Begin(u64 now) { what_ = 0; frame_ = last_ = -1; round_ = false; moved_ = alone_ = now; }
+    bool Step(u64 now, u64 what, int frame, bool paused, bool others, bool choice) {
+        if (what != what_ || paused) { Begin(now); what_ = what; frame_ = last_ = frame; return false; }
+        if (frame != frame_) moved_ = now;
+        if (frame >= 0) { round_ |= frame < last_; last_ = frame; }      // -1: between two rounds there may be no picture
+        frame_ = frame;
+        if (others || choice) alone_ = now;
+        return now - moved_ >= 30000 || (round_ && now - alone_ >= 30000);
+    }
+
+private:
+    u64 what_ = 0, moved_ = 0, alone_ = 0;
+    int frame_ = -1, last_ = -1;
+    bool round_ = false;
+};
+
+// The game's menus. Whoever opens a terminal's pages holds two flags until he is through with them, and shutting them has steps: in the second one it waits
+// for the one flag, which the game takes back itself, but only when the other is gone and no step is left. Is he who held them gone by then, a scene that was
+// stopped or begun in between, it waits for itself for good: the mouse is free and the player cannot do a thing (seen in a real game over Steam).
+struct Menus {
+    static constexpr u16 kHeld = 0xA;       // 2 and 8
+    u16 flags = 0;
+    i32 pages = 0;
+    u8 step = 0, after = 0;                 // after: a load or the title waits for the pages to be shut
+    bool Idle() const { return !(flags & kHeld) && !step; }
+    bool OnScreen() const { return pages > 0 && (flags & kHeld); }
+    bool Locked() const { return pages <= 0 && (flags & kHeld) == kHeld && step == 2 && !after; }
+};
+// True: they wait for themselves, and nobody is there who could still end it. free: the player stands in the world, in no scene and at no terminal.
+struct LockedMenus {
+    bool Step(u64 now, const Menus& m, bool free) {
+        if (!free || !m.Locked()) { since_ = 0; return false; }
+        if (!since_) since_ = now;
+        return now - since_ >= 10000;
+    }
+private:
+    u64 since_ = 0;
+};
+// The game has a state for the time between a beaten boss and the scene after it, in which the player may do nothing. Left in between, nobody ends it: he
+// stands in the world and cannot move (seen in the same game). Only after a scene that the mod left, and when no other has come in the meantime.
+struct LeftLocked {
+    static constexpr unsigned kAfterBoss = 17;
+    void Left() { left_ = true; since_ = 0; }
+    bool Step(u64 now, bool on, bool free) {
+        if (!left_ || !free) { since_ = 0; return false; }
+        if (!on) { left_ = false; return false; }
+        if (!since_) since_ = now;
+        if (now - since_ < 10000) return false;
+        left_ = false;
+        return true;
+    }
+private:
+    u64 since_ = 0;
+    bool left_ = false;
+};
+// A scene holds him (HeldScene). With a page before him he may take his time; if the menus are only busy, they get a while to come to an end.
+struct LeaveScene {
+    bool Step(u64 now, bool held, const Menus& m) {
+        if (!held || m.OnScreen()) { since_ = 0; return false; }
+        if (!since_) since_ = now;
+        return m.Idle() || now - since_ >= 90000;
+    }
+private:
+    u64 since_ = 0;
+};
+
 // What a player says about a scene holds only while his game goes on: with every word comes a beat, a new one every 2 s. The line has a thread of its own
 // and stays up when the game stands still. Time in which this game itself stood still and read nothing does not count against him.
 struct Pulse {

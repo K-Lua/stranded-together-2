@@ -163,6 +163,8 @@ The link struct is 0x50 bytes, 16 aligned: UUID, then Col0, Col1, Col2, Col3 as 
 - **Mounts that move with the pose** (hips, shoulders, holster, weapon ring, Dollman: 22 on Sam) are not in the model. The parent's ProceduralHelpersComponent (RTTI 0x1442057E0, resource +0x30, its
   table at +0x20: count +0x30, entries +0x38 stride 0x28 {UUID, joint UUID +0x10}) answers before the model: `Evaluate 0x140332FC0(component, Mat44* out, link, i32 joint, i32 entry, u32 which = 0)`.
   Without it the hip cases had no mount and six pieces failed on a friend. The mod gives a body that has none a component from the local Sam's resource, and asks it first. PROVEN live
+  The component counts its resource (+8), but that does not keep it: at a change of scene four pieces in a row faulted on a resource that was gone (seen once in a real game; that it was unloaded with the local
+  Sam is LIKELY). The game reads it too, for MsgEntityInit, MsgEntityUpdate and MsgGetEntityMatrixProvider. So the mod looks it up in every frame, and gives the body a new component when it is gone.
 - UUID of a joint index: the skeleton's hash table at +0x40: capacity u32 +0x4C, entries `*(skeleton+0x40)` stride 0x18 {UUID, i32 index +0x10, u32 used +0x14}. PROVEN
 - **What the mod does**, also for a matrix: `0x14013CB00(child, parent, uuid, 1)`, which sets the parent, bit 10 and the mover and sends the teleport message, then SetHelperLink on
   entity+0xC0 with the full link. The same again moves a piece to another parent. Only the link changes: SetHelperLink alone, as the game does for weapons (0x141DE4D20). PROVEN calls
@@ -273,7 +275,7 @@ shows or hides the lights (0x1407DACC0). READ IN CODE
 The lamp is a state of the Odradek's body (`OdradekBodyStateManualLight`): 0x140DE56F0 makes the component (`5e76b158-...`, two spots) and the state's end takes it away, so it is there only while it shines. On the pad it has no button: hold left, right stick down left ("Odradek Light"), A. The entry seen LIVE
 Sam's own body has four of them for scenes and effects (`9e5fed4e-`, `660cf22c-`, `6749c595-`, `1da5f0f5-`): their switch always reads 1 and nothing is lit by them. They are not told.
 A passive copy comes without them. The owner tells which ones are lit (object type `kLights`: piece, resource, colour), the others make the same component on their copy with `Entity_CreateComponent` and
-switch it. A light whose joint the body does not have stays where the entity is. Never seen live, so it is off unless `lights = true` is set under `[gear]`.
+switch it. A light whose joint the body does not have stays where the entity is. On unless `lights=0` is set under `[gear]`.
 
 ## 6c. The scan
 

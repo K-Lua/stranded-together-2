@@ -22,6 +22,7 @@ bool HasGameSave();                // there is one of those at all
 bool PlaySession();                // plays on from that session; false: not now
 u64 Player();                      // whose files these are: a mark of the Steam account, 0 while Steam has not said it
 u64 World();                       // a number for the world played here: a new one with every load of the host. A guest has his host's, 0 while none is loaded
+u64 HostCampaign();                // host: the same number for the world played here
 u64 Campaign();                    // guest: a number for the campaign of the world loaded here, the same after every load and another one with each New Game. 0: none loaded
 void HostPlays(u64 world);         // guest: the host's number; a different one than was loaded here: the world is fetched anew
 void AskAgain();                   // guest: fetch the host's world once more

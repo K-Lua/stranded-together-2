@@ -2,6 +2,7 @@
 // Copying or adapting this code, by a person or an AI agent: credit it in your README and notices. See NOTICE.md.
 // The host's campaign is everybody's campaign: orders, story facts, the chiral network, facilities and story scenes.
 // docs/re/missions.md says how the game does it, campaign_*.hpp hold one part each.
+#include "../hook.hpp"
 #include "campaign_corpus.hpp"
 #include "campaign_facts.hpp"
 #include "campaign_lost.hpp"
@@ -14,6 +15,16 @@ Frame g_f;
 Feature* g_feature = nullptr;
 
 namespace {
+// The page with an order's results is closed. A scene that begins in the same moment can have taken the place of what was on it: the game then
+// closes nothing, by a null pointer, and is gone.
+bind::Fn<u64(u8* list)> CloseResults{"results", "MissionResult_Close"};
+decltype(CloseResults)::Ptr o_close_results = nullptr;
+u64 OnCloseResults(u8* list) {
+    if (list) return o_close_results(list);
+    Log("campaign: the results were gone before their page was closed");
+    return 0;
+}
+
 class Campaign : public Feature {
 public:
     Campaign() : Feature("campaign", 20) { g_feature = this; }
@@ -40,6 +51,7 @@ public:
         g_untried = {g_set.on("campaign.lost_orders", false), g_set.on("campaign.offline_orders", false), g_set.on("campaign.fact_sweep", false)};
         session::OnEvent(kEvMission, false, [this](PlayerId from, Reader& r) { Heard(from, r); });
         const bool facts = facts_.Setup(), missions = missions_.Setup(), scenes = scenes_.Setup(), places = places_.Setup();      // each, whatever the others say
+        if (bind::Missing("results").empty()) hook::Install(CloseResults, &OnCloseResults, &o_close_results);
         if (!facts || !missions || !scenes || !places) { state = FeatureState::degraded; Note("some hooks were refused"); }
     }
     void SessionStart() override {

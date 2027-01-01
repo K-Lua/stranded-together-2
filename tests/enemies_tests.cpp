@@ -244,6 +244,32 @@ static void Bodies() {
     Round(TakeBody(dog.data(), bones.data(), 300, false), bytes);
     CHECK(bytes + 4 <= kMostBody);                             // with its time in one field
 
+    // A catcher with tentacles: 187 joints, 110 of them out of place. Whole it is cut, and what is missing would be seen at rest; in parts all of it arrives.
+    std::vector<Joint> still(187), boss;
+    for (std::size_t i = 0; i < still.size(); ++i) still[i].pos = {0, 3.5f, 0};
+    boss = still;
+    for (std::size_t i = 40; i < 150; ++i) boss[i].pos = {0, 0.2f, 0};
+    for (std::size_t i = 0; i < 187; i += 3) boss[i].rot = Any(static_cast<int>(i));
+    const BodyPose whole = Round(TakeBody(boss.data(), still.data(), 187, false), bytes);
+    CHECK(TakeBody(boss.data(), still.data(), 187, false).cut && whole.cut);      // who gets it from an older game knows it too
+    CHECK(!d.cut && !p.cut);
+    CHECK_EQ(PartsOf(187, false), 3);
+    CHECK_EQ(PartsOf(80, false), 0);
+    CHECK_EQ(PartsOf(80, true), 0);
+    std::vector<Joint> shown(187);
+    for (auto& j : shown) { j.rot = Any(5); j.pos = {9, 9, 9}; }
+    for (u8 k = 0; k < 3; ++k) {
+        const BodyPose part = Round(TakeBody(boss.data(), still.data(), 187, false, k), bytes);
+        CHECK(!part.cut && part.part == k && bytes + 4 <= kMostBody);
+        PutBody(part, shown.data(), still.data(), 1);
+        CHECK(k == 2 || shown[186].pos.x == 9);                // the others' joints are left alone
+    }
+    for (std::size_t i = 0; i < 187; ++i) CHECK(Turned(shown[i].rot, boss[i].rot) < 0.35f && std::fabs(shown[i].pos.y - boss[i].pos.y) < 0.001f);
+    std::vector<Joint> wild(kPartJoints * kParts), calm(wild.size());
+    for (auto& j : wild) { j.rot = Any(900); j.pos = {1, 1, 1}; }
+    for (u8 k = 0; k < kParts; ++k) { const BodyPose part = Round(TakeBody(wild.data(), calm.data(), static_cast<u16>(wild.size()), false, k), bytes); CHECK(!part.cut && bytes + 4 <= kMostBody); }
+    { Bytes bad; Writer w(bad); BodyPose x = TakeBody(boss.data(), still.data(), 187, false, 2); x.part = 3; w.U8(2); w.U16(187); w.U8(3); Reader in(bad); CHECK(!ReadBody(in, x)); }
+
     BodyPose a = d, b = d;
     b.rot[0].is = pose::Norm(pose::Mul(a.rot[0].is, {0.2f, 0, 0, 1}));
     b.pos[0].is = {4, 0, 0};

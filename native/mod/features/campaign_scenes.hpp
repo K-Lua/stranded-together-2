@@ -9,10 +9,13 @@
 
 #include "campaign.hpp"
 #include "campaign_rules.hpp"
+#include "world_holograms.hpp"
 #include "world_rules.hpp"
 
 namespace st2::campaign {
 
+inline bind::Var<void**> MenuRoot{"menus", "g_UIManager"};            // in a group of its own: without it only what Menus is for does not work
+inline bind::Fn<void(u8* state, u32 bit)> StateClear{"menus", "GameStateClear"};
 inline bind::Var<u8*> SequenceNetworks{"campaign", "g_SequenceNetworkManager"};
 inline bind::Fn<void(u8* instance, void* node)> SceneStart{"campaign", "SeqNetStartInstance"};
 inline bind::Fn<u8*(u8* mgr, const Guid* net)> SceneFind{"campaign", "SeqNetFindByGuid"};
@@ -104,6 +107,7 @@ public:
         if (!loaded) return;
         seen_.clear();
         stands_.clear();
+        joined_ = {};
         parked_.clear();
         missed_.clear();
         late_.clear();
@@ -169,6 +173,7 @@ public:
                 seen_.insert(at.node);
                 const bool part = here_ == at.net && g_f.now - LastPicture() < 4000;      // a long scene has many parts, with short gaps
                 if (here_ != at.net) Through(), here_serial_ = 0;
+                if (joined_ != at.net) joined_ = {};
                 here_ = at.net;
                 missed_.erase(here_);
                 late_.erase(here_);
@@ -182,8 +187,9 @@ public:
         cut_ = cut;
         if (cut) cut_at_ = g_f.now;
         else key_ = {};
-        if (here_ && !cut && g_f.now - LastPicture() > 4000) Through();
+        if (here_ && !cut && g_f.now - LastPicture() > 4000) { if (joined_ == here_) joined_ = {}; Through(); }
         Unstick();
+        FreeMenus();
         const bool mine = scene_.on && here_ == scene_.at.net;
         if (mine && cut) { here_serial_ = scene_.serial; if (me_.status != kWatching) { Count("scenes_watched")++; Status(kWatching); } }
         else if (me_.status == kWatching && !(mine && g_f.now - LastPicture() < 4000)) Status(kFinished);
@@ -308,9 +314,10 @@ private:
         });
         return at;
     }
-    static bool Waits(const u8* node) {
+    static bool Waits(const u8* node) { return Is(node, "SequenceNetworkWaitLoadingNode"); }
+    static bool Is(const u8* node, const char* name) {
         const char* type = At<const char*>(reinterpret_cast<u8* (*)(const u8*)>((*reinterpret_cast<void** const*>(node))[0])(node), 0x40);
-        return type && !std::strcmp(type, "SequenceNetworkWaitLoadingNode");
+        return type && !std::strcmp(type, name);
     }
     // Are the places it waits for on this map? They need not be loaded.
     static bool OnThisMap(const u8* node) {
@@ -318,6 +325,27 @@ private:
         const Guid* v = At<const Guid*>(node, 0xB0);
         for (i32 i = 0; v && i < n && i < 64; ++i) if (!ScenePlace(nullptr, v + i)) return false;
         return true;
+    }
+    // A small scene of a building: somebody uses its terminal, or speaks to who appears there. It takes the camera and waits for what only he does, so
+    // nobody else is put into it. The others see the hologram itself (world_holograms.cpp).
+    static bool OfBuilding(const u8* instance) {
+        const u8* res = instance ? At<u8*>(instance, 0x58) : nullptr;
+        const i32 n = res ? At<i32>(res, 0x28) : 0;
+        u8** v = n > 0 ? At<u8**>(res, 0x30) : nullptr;
+        bool linked = false;
+        for (i32 k = 0; v && k < n && k < 1000; ++k) {
+            const u8* s = v[k] && Is(v[k], "SequenceNetworkSequenceNode") ? At<u8*>(v[k], 0x20) : nullptr;
+            const i32 cast = s ? At<i32>(s, 0x1D0) : 0;
+            u8** who = s ? At<u8**>(s, 0x1D8) : nullptr;
+            for (i32 i = 0; who && i < cast && i < 200; ++i) {
+                if (!who[i]) continue;
+                if (Is(who[i], "DSConstructionSequenceEntityVariable")) return true;
+                linked |= Is(who[i], "DSLinkedSequenceEntityVariable");
+            }
+        }
+        // Most talks name only who speaks, and he is there already: the hologram of this place.
+        const u8* carrier = linked ? At<const u8*>(instance, 0xF0) : nullptr;
+        return carrier && holograms::PlaceOf(&At<double>(carrier, 0xE8));
     }
     static u8* NodeOf(const u8* instance, const Guid& node) {
         const u8* res = At<u8*>(instance, 0x58);
@@ -401,19 +429,46 @@ private:
             ++k;
         }
     }
-    // A scene that the mod started here, not the game's own scripts: should its pictures not move for half a minute, it does not hold him.
+    // A scene that the mod started here, not the game's own scripts, does not hold him for good (HeldScene). The others may be in the next one long since.
     void Unstick() {
-        u8* i = joined_ && cut_ && here_ == scene_.at.net ? Resident(here_) : nullptr;
-        const u8* playing = i ? At<u8*>(i, 0x128) : nullptr;
+        u8* i = joined_ && cut_ && here_ == joined_ ? Resident(here_) : nullptr;
+        if (!i) { held_.Begin(g_f.now); return; }
+        const u8* playing = At<u8*>(i, 0x128);
         const i32 frame = playing ? At<i32>(playing, 0x34C - 0x20) : -1;
-        if (!i || frame != frame_ || g_world.bit(2) || g_world.bit(30)) { frame_ = frame; moved_at_ = g_f.now; return; }
-        if (g_f.now - moved_at_ < 30000) return;
-        joined_ = false;
-        missed_[here_] = scene_.serial;
+        const u8* n = Busy(i) ? SceneNode(i) : nullptr;
+        const bool others = Others(joined_serial_, 0, [](u8 s, bool) { return s == kWaiting || s == kWatching; });
+        const Guid at = n ? At<Guid>(n, 0x10) : Guid{};
+        const Menus m = MenusNow();
+        const bool held = held_.Step(g_f.now, at.a ^ at.b, frame, g_world.bit(2) || g_world.bit(30) || m.OnScreen(), others, n && !Is(n, "SequenceNetworkSequenceNode"));
+        if (!leave_.Step(g_f.now, held, m)) return;
+        joined_ = {};
+        missed_[here_] = joined_serial_;
         Count("scenes_stuck")++;
-        Log("campaign: scene %u stands still here: left", scene_.serial);
+        Log("campaign: scene %u holds this player and nobody else: left (menus %s)", joined_serial_, Show(m).c_str());
         const auto before = stands_.find(here_);
         if (before == stands_.end() || !Goto(i, before->second)) SceneStop(i, 1, 3);
+        left_.Left();
+    }
+    static u8* MenuPages() { return MenuRoot && *MenuRoot && **MenuRoot ? At<u8*>(**MenuRoot, 0x19B8) : nullptr; }
+    static Menus MenusNow() {
+        const u8* p = MenuPages();
+        return p ? Menus{At<u16>(p, 0x64), At<i32>(p, 0x50), At<u8>(p, 0x124), At<u8>(p, 0x13A)} : Menus{};
+    }
+    static std::string Show(const Menus& m) { return Fmt("%x/%d/%u/%u", m.flags, m.pages, m.step, m.after); }
+    // Without the two flags the game ends by itself what it had begun (0x1414a6074, 0x1414a633a).
+    void FreeMenus() {
+        const auto bit = [](unsigned n) { return g_world.bit(n); };
+        const bool free = g_f.acting && g_world.phase == Phase::world && !cut_ && !bit(0) && !bit(1) && !bit(6) && !bit(9) && !bit(12) && !bit(19) && !bit(20) && !bit(83);
+        if (left_.Step(g_f.now, bit(LeftLocked::kAfterBoss), free) && StateClear && game::GameState && *game::GameState) {
+            StateClear(*game::GameState, LeftLocked::kAfterBoss);
+            Count("states_freed")++;
+            Log("campaign: the scene that was left still held this player: freed");
+        }
+        const Menus m = MenusNow();
+        if (!locked_.Step(g_f.now, m, free)) return;
+        At<u16>(MenuPages(), 0x64) &= static_cast<u16>(~Menus::kHeld);
+        Count("menus_freed")++;
+        Log("campaign: the menus waited for themselves (%s): freed", Show(m).c_str());
     }
     // He is alive and on the right map, but far away: he is taken to where the others' scene began.
     void Fetch(const Spot& at) {
@@ -494,10 +549,13 @@ private:
     // Raised as long as somebody may wait for this player, and heard of everybody else.
     void Beat() {
         const u64 ms = g_f.now - std::exchange(heard_at_, g_f.now);
-        for (const auto& u : session::All(kScene)) if (WatchWire w; IsMade(u.key) && Unpack(u, 0, w)) {
+        for (const PlayerId p : session::Players()) {          // the one object of each that counts, not all that somebody may have made
+            session::Update u;
+            WatchWire w;
+            if (!session::Get(MakeKey(kScene, MadeId(p, 0)), u) || !Unpack(u, 0, w)) continue;
             u64 word = 0;
             std::memcpy(&word, &w, sizeof w);
-            pulses_[MadeBy(u.key)].Step(ms, word);
+            pulses_[p].Step(ms, word);
         }
         if ((me_.status != kWaiting && me_.status != kWatching) || g_f.now < next_beat_ || !session::Up()) return;
         next_beat_ = g_f.now + 2000;
@@ -506,7 +564,7 @@ private:
     }
     void Learn(const session::Update& u) {
         SceneWire w;
-        if (session::HostRole() || !Unpack(u, 0, w)) return;
+        if (session::HostRole() || !Unpack(u, 0, w) || !SanePlace(w.at.pos)) return;
         Slot& s = slots_[u.id()];
         if (w.serial != s.w.serial) s.since = g_f.now;
         s.w = w;
@@ -548,7 +606,7 @@ private:
         // Whoever is in the next scene already is through with this one: a wish to skip that waited for the others is granted.
         if (sh::wish && cut_ && here_ != scene_.at.net) skip_ = key_;
         sh::wish = false;
-        joined_ = false;
+        if (joined_ == scene_.at.net && joined_serial_ != scene_.serial) joined_ = {};
         if (!late) missed_.erase(scene_.at.net);
         Status(late ? kCannot : kWaiting);
         Log("campaign: scene %u: network %s, begun by player %u%s", scene_.serial, Str(scene_.at.net).c_str(), scene_.by, late ? ", too late for this game" : "");
@@ -585,10 +643,17 @@ private:
         e.dark = InDark();
         if (NotExpected(t, quiet, e)) { Count("scenes_missed")++; Log("campaign: scene %u cannot be seen here", scene_.serial); Status(kCannot); return; }
         if (cut_ || t < 700 || tried_ || g_world.phase != Phase::world || !g_f.quiet || !SceneAllowed()) return;
+        // The order that leads to it was done a moment ago, and its pages open or shut just now: a scene in between, and they never come to an end.
+        if (const Menus m = MenusNow(); !m.Idle()) {
+            if (std::exchange(waited_, scene_.serial) != scene_.serial) { Count("scenes_waited_for_menus")++; Log("campaign: scene %u waits for the menus (%s)", scene_.serial, Show(m).c_str()); }
+            return;
+        }
         tried_ = true;
+        if (scene_.at.local && g_set.on("holograms.on", true) && OfBuilding(Resident(scene_.at.net))) { Count("scenes_looked_on")++; Log("campaign: scene %u is somebody's own at a terminal: looked on", scene_.serial); Status(kCannot); return; }
         if (seen_.contains(scene_.at.node) || !Play(scene_.at)) { Count("scenes_missed")++; Log("campaign: scene %u %s", scene_.serial, seen_.contains(scene_.at.node) ? "was seen here before" : "is not at hand here"); Status(kCannot); return; }
-        joined_ = true;
-        moved_at_ = g_f.now;
+        joined_ = scene_.at.net;
+        joined_serial_ = scene_.serial;
+        held_.Begin(g_f.now);
         Count("scenes_joined")++;
     }
     struct Parked { Guid before, at; u64 again = 0; unsigned tries = 0; };
@@ -656,9 +721,14 @@ private:
     std::map<Guid, u64> told_;        // host: the nodes announced in this world, and when
     Guid looked_, looked_net_;        // the sequence whose network was looked up last, while he wakes
     Waking waking_;
-    bool cut_ = false, tried_ = false, joined_ = false;    // joined: the scene of the session was started here by the mod
-    i32 frame_ = -1;                  // the picture of it that shows, and since when it does
-    u64 moved_at_ = 0;
+    bool cut_ = false, tried_ = false;
+    Guid joined_;                     // the network of the scene of the session that the mod started here, and the scene's number
+    u32 joined_serial_ = 0;
+    HeldScene held_;
+    LeaveScene leave_;
+    LockedMenus locked_;
+    LeftLocked left_;
+    u32 waited_ = 0;                  // the scene that had to wait for the menus
     bool own_ = false;                // the scenes that play now belong to a death
     bool together_ = false;           // he saw the last one with others, and has not stood in the world since
 };

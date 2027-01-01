@@ -1,4 +1,5 @@
 [
+  {"name": "MissionResult_Close", "kind": "func", "va": "0x14180b0a0", "proto": "u64(list* rcx)", "confidence": "proven", "note": "called by the menu of an order's results (DSUIMissionResultMenuController, vtable slot 4, 0x14174f800) with its +0x20, unasked: 0 when a scene took the place of the results in the same moment, and the game crashes at 0x14180b0aa. Seen in a guest's game on 2026-12-30"},
   {"name": "g_DSMissionSystem", "kind": "global", "va": "0x14623eb30", "proto": "DSMissionSystem*", "confidence": "proven", "note": "+0x10 = impl*"},
   {"name": "g_DSMissionUtility", "kind": "global", "va": "0x14623eb28", "proto": "DSMissionUtility*", "confidence": "proven", "note": "impl+0x5CB88; active main/sub list at +0x40, count +0x118"},
   {"name": "g_DSMissionMessageService", "kind": "global", "va": "0x14623eb38", "proto": "DSMissionMessageService*", "confidence": "proven", "note": "impl+0x2D0; first arg of MissionBroadcastSceneMessage"},

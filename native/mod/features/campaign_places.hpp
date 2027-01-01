@@ -89,10 +89,13 @@ public:
         std::lock_guard l(ph::mx);
         ph::earned.clear();
     }
-    void OnAsk(PlayerId from, const QpidAsk& q) { if (Fresh(from, q.no)) qpid_asks_.push_back({from, q}); }
+    void OnAsk(PlayerId from, const QpidAsk& q) {
+        if (!Sane(q.w)) { Count("places_refused")++; Tell(from, kAnswerPlace, Answer{q.no, 0}); return; }
+        if (qpid_asks_.size() < kMostAsks && Fresh(from, q.no)) qpid_asks_.push_back({from, q});     // not heard: he asks again with the next line
+    }
     void OnAsk(PlayerId from, const PointsAsk& q) {
         if (!SaneEarned(q.add)) { Count("places_refused")++; Tell(from, kAnswerPlace, Answer{q.no, 0}); return; }
-        if (!Fresh(from, q.no)) return;
+        if (point_asks_.size() >= kMostAsks || !Fresh(from, q.no)) return;
         point_asks_.push_back({from, q});
         Log("campaign: %s earned %d with %08x, level %d", session::Name(from).c_str(), q.add, q.id, q.level);
     }
@@ -221,6 +224,10 @@ public:
 
 private:
     template <class Q> struct Asked { PlayerId from; Q q; };
+    static constexpr std::size_t kMostAsks = 1024;
+    // What a game can have: levels 0 to 5. The game walks through every level between the one here and the one it is told (docs/re/missions.md 4.1).
+    static bool Sane(const QpidWire& w) { return w.bandwidth <= 5; }
+    static bool Sane(const PointsWire& w) { return w.level >= 0 && w.level <= 10 && std::abs(i64{w.points}) < 100000000; }
 
     static QpidWire Wire(const u8* unit) { return {At<u8>(unit, 0x60), At<u8>(unit, 0x74)}; }
     static PointsWire Points(const u8* record) { return {At<i32>(record, 8), At<i32>(record, 0xC)}; }
@@ -291,7 +298,7 @@ private:
     }
     template <class W> static void Learn(std::map<u32, Place<W>>& m, const session::Update& u) {
         W w;
-        if (session::HostRole() || u.removed || !Unpack(u, 0, w)) return;
+        if (session::HostRole() || u.removed || !Unpack(u, 0, w) || !Sane(w)) return;
         auto& p = m[static_cast<u32>(u.id())];
         p.table = w;
         p.has = true;
@@ -314,12 +321,13 @@ private:
         p.here = now;
         p.seen = true;
         Publish(type, id, p);
+        if (served_.size() > 20000) served_.clear();
         served_.insert(no);
         Tell(from, kAnswerPlace, Answer{no, 1});
     }
     void Decide() {
         u8* q = Qpids();
-        while (!qpid_asks_.empty()) {
+        for (int n = 0; n < 64 && !qpid_asks_.empty(); ++n) {
             const auto [from, a] = qpid_asks_.front();
             qpid_asks_.pop_front();
             const u8* unit = q ? QpidFind(q, a.id) : nullptr;
@@ -329,7 +337,7 @@ private:
             Count("qpids_taken")++;
             Served(from, a.no, kQpid, a.id, qpids_, Wire(unit));
         }
-        while (!point_asks_.empty()) {
+        for (int n = 0; n < 64 && !point_asks_.empty(); ++n) {
             const auto [from, a] = point_asks_.front();
             point_asks_.pop_front();
             const u8* r = Record(a.id);

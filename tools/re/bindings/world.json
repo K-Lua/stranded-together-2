@@ -1,4 +1,17 @@
 [
+ {"name": "RopeSimulate_LayCourse", "kind": "func", "va": "0x1412b9ef0", "proto": "void (DSRopeSimulateComponent*, u8 in the own player's hand, u8, u8 net type 2, u8 of the level)", "confidence": "read", "note": "lays a rope as its object's course says (object +0x460: 0x20 a point, +0x3c0 how many, +0x418 flags). The object +0x430 -> +0x310 minus 0x20 is the component, its +0xf8 the course; seen so in a running game. May be called again: joints are made only when there are none (0x1412c74f8)"},
+ {"name": "TimeScaleManagerPtr", "kind": "global", "va": "0x14623e9a8", "proto": "void*", "confidence": "proven", "note": "slow motion: +0x18/+0x20 the 80 DSTimeScaleControlParameter (+0x20 name hash, +0x24 world, +0x28 player, +0x2c camera, +0x30 seconds, +0x40/+0x48/+0x50 CurveResource, +0x58 sound, +0x60 priority), +0x28/+0x30 what runs, 0x88 each, +0x40 the scales now, lock +0xc0. Read in a running game"},
+ {"name": "TimeScale_Add", "kind": "func", "va": "0x140d712d0", "proto": "u32 id (mgr, Entry* 0x88 bytes)", "confidence": "read", "note": "every slow motion passes here; by name through 0x140d70fe0. One of the same name (+0x60) is begun anew"},
+ {"name": "TimeScale_Cancel", "kind": "func", "va": "0x140d717a0", "proto": "void (mgr, u32 id, float seconds)", "confidence": "read", "note": "ends it, fading for that long"},
+ {"name": "TimeScale_IdOf", "kind": "func", "va": "0x140d71860", "proto": "u32 (mgr, const u32* name)", "confidence": "read", "note": "-1: none of that name runs"},
+ {
+  "name": "Gimmick_ActivatePhysics",
+  "kind": "func",
+  "va": "0x141ea3dd0",
+  "proto": "void(double pos[3] rcx, float radius xmm1, sound* r8 or 0, bool kind1 r9b, bool kind2, bool kind3, bool kind4)",
+  "confidence": "likely",
+  "note": "script ActivatePhysicsGimmick, its only caller (0x141eb01a0). Sets every loaded physics gimmick of these kinds within the radius moving; the sound plays at the place when there was one. The pieces of an avalanche are of kind 2 and are the only ones that the memory of broken things leaves out (0x141e3ff5b, DSSharedGimmickExtraData +0x3b)"
+ },
  {
   "name": "ConstructionManagerPtr",
   "kind": "global",

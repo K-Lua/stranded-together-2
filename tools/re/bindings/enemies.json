@@ -1,4 +1,10 @@
 [
+{ "name": "HunterManagerPtr", "kind": "global", "va": "0x14623f528", "proto": "DSHunterManager*", "confidence": "proven", "note": "+0 DSHunterManagerResource*, whose +0x20 is the EntityResource of a hunter group; seen in two running games" },
+{ "name": "DSHunterManagerResource_rtti", "kind": "global", "va": "0x14446a400", "proto": "RTTI", "confidence": "proven", "note": "" },
+{ "name": "DSHunterGroupTarComponentResource_rtti", "kind": "global", "va": "0x1444601d0", "proto": "RTTI", "confidence": "proven", "note": "+0x38 EntityResource* of the pool, which has a DSTarAreaComponentResource and nothing else; +0x44 seconds it stays at least" },
+{ "name": "DSTarAreaComponent_rtti", "kind": "global", "va": "0x1444ae570", "proto": "RTTI", "confidence": "proven", "note": "+0x54 i32 kind (2 for hunters), +0x58 u8 wanted, +0x60 float radius" },
+{ "name": "HunterTar_Start", "kind": "func", "va": "0x141ab5e00", "proto": "void(DSHunterGroupTarComponent* rcx)", "confidence": "likely", "note": "a hunter group begins and makes its pool: +0x48 entity, +0x50 the pool, +0x84 its range, +0x89 set when it fades (0x141abeaa0)" },
+{ "name": "TarArea_Stop", "kind": "func", "va": "0x141e5ceb0", "proto": "void(DSTarAreaComponent* rcx, bool all dl)", "confidence": "likely", "note": "before its entity is removed, as at 0x141e5dcdb" },
  {
   "name": "WorldPtr",
   "kind": "global",

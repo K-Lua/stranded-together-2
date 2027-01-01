@@ -70,7 +70,10 @@ struct CampWire { Guid guid; float pos[3]{}, seen[3]{}; u8 phase = 0; u32 alarm 
 struct Transform { double pos[3]; float right[3], fwd[3], up[3]; u32 pad; };
 #pragma pack(pop)
 static_assert(sizeof(Transform) == 0x40);
-enum EnemyField { kStatic, kPose, kGauges, kLife, kLimbs, kArms, kEnemyFields };
+enum EnemyField { kStatic, kPose, kGauges, kLife, kLimbs, kArms, kMoreLimbs, kEnemyFields = kMoreLimbs + kParts - 1 };
+constexpr unsigned LimbsField(unsigned part) { return part ? kMoreLimbs + part - 1 : kLimbs; }
+// A game that does not know of bodies in parts would refuse all that is told of such an enemy. So it is done only when all others have said that they do.
+constexpr u16 kEvParts = 236;
 
 template <class T> bool Load(const Bytes& b, T& out) {
     if (b.size() != sizeof out) return false;
@@ -163,8 +166,10 @@ bool CampGuid(u64 cid, Guid& g) {
     EachCamp([&](u8* info) { if (At<u64>(info, 8) != cid) return false; g = At<Guid>(info, 0xD0); return true; });
     return static_cast<bool>(g);
 }
+constexpr std::size_t kMostCamps = 1000;       // that guests can make the host write down: far more than the game has
 bool IsNew(const Guid& camp, u8 what, PlayerId who) {
     std::lock_guard l(g_hook_mutex);
+    if (who != kHost && g_served.size() >= 2 * kMostCamps && !g_served.contains({camp, what})) return false;
     if (g_served[{camp, what}].New(who, NowMs(), g_order_ms)) return true;
     ++g_same;
     return false;
@@ -219,7 +224,7 @@ struct Rec {                              // an enemy as the table has it
     StaticWire st;
     PoseWire to;
     Trail<PoseWire> trail;                // a copy walks along them
-    Trail<BodyPose> limbs;
+    std::array<Trail<BodyPose>, kParts> limbs;   // one for each part, a whole body is in the first
     std::vector<Arm> arms;
     GaugeWire g;
     LifeWire life;
@@ -275,13 +280,17 @@ public:
         Puppet::Setup();
         if (!hook::Install(WeaponFires, DFires, &o_fires)) Note("a bandit that changes hands may shoot in two games for a moment");
         if (kShareMade && !hook::Install(SpawnBody, DBody, &o_body)) Note("enemies made in the middle of play stay each game's own");
+        session::OnEvent(kEvParts, false, [this](PlayerId from, Reader& r) { r.U8(); if (r.ok()) knows_parts_.insert(from); });
         session::OnEvent(kEvEnemy, false, [this](PlayerId from, Reader& r) {
             const std::size_t n = r.left();
             const u8* p = r.Take(n);
-            if (p && inbox_.size() < 1024) inbox_.push_back({from, Bytes(p, p + n), NowMs()});
+            // Everybody has his share of the room, so that one who fills it does not silence the others.
+            if (p && n <= 4096 && inbox_.size() < 4096 && std::count_if(inbox_.begin(), inbox_.end(), [&](const Inbox& i) { return i.from == from; }) < 512) inbox_.push_back({from, Bytes(p, p + n), NowMs()});
         });
     }
     void Types() override {
+        knows_parts_.clear();
+        all_know_parts_ = false;
         TypeInfo e;
         e.fields = kEnemyFields;
         e.interval_ms = 80;
@@ -496,12 +505,13 @@ private:
         LifeWire w;
         if (has(kLife)) SetLife(r, Load(u.data[kLife], w) ? w : LifeWire{});   // empty: removed and made anew, the next boss of an area
         if (has(kGauges)) r.has_gauges = Load(u.data[kGauges], r.g);
-        if (has(kLimbs)) {
-            Reader b(u.data[kLimbs]);
+        for (unsigned part = 0; part < kParts; ++part) if (const unsigned f = LimbsField(part); has(f)) {
+            Reader b(u.data[f]);
             const u32 ms = b.U32();
             const double now = session::Ms();
             BodyPose limbs;
-            if (b.ok() && ReadBody(b, limbs)) r.limbs.Push(now + static_cast<i32>(ms - Low(now)), std::move(limbs)); else r.limbs.Clear();
+            const bool good = b.ok() && ReadBody(b, limbs) && !limbs.cut && (limbs.part == kWhole ? 0u : limbs.part) == part;
+            if (good) r.limbs[part].Push(now + static_cast<i32>(ms - Low(now)), std::move(limbs)); else r.limbs[part].Clear();
         }
         if (has(kArms)) {
             Reader b(u.data[kArms]);
@@ -1061,12 +1071,16 @@ private:
         }
         WriteGauges(l, r);
         if (!r.has_pose || drive_ == 0) return;
-        if (!r.limbs.empty()) {
+        std::vector<BodyPose> parts;
+        for (const auto& trail : r.limbs) if (!trail.empty()) {
             const BodyPose *a, *b;
-            const double k = r.limbs.Around(ms_ - kDelay, a, b);
-            if (!l.body) l.body = Puppet::Of(l.e);
-            if (l.body) l.body->Show(MixBody(*a, *b, static_cast<float>(k)));
+            const double k = trail.Around(ms_ - kDelay, a, b);
+            parts.push_back(MixBody(*a, *b, static_cast<float>(k)));
         }
+        if (!parts.empty()) {
+            if (!l.body) l.body = Puppet::Of(l.e);
+            if (l.body) l.body->Show(std::move(parts));
+        } else if (l.body) l.body->Free();                        // nothing is told of it: it moves as it does here
         if (const u64 now = NowMs(); !r.arms.empty() && (std::exchange(l.arms_due, false) || now - l.arms_ms > 1000)) {
             l.arms_ms = now;
             counters["arms_hung"] += HangArms(l.e, r.arms);
@@ -1183,15 +1197,22 @@ private:
         for (const auto& p : others_) seen_from = std::min(seen_from, Dist(p.data(), Pos(l.e)));
         if (seen_from > kSeen) return;
         if (!l.body && !(l.body = Puppet::Of(l.e))) return;
-        BodyPose p;
+        std::vector<BodyPose> parts;
         double ms = 0;
-        if (l.body->Seen(p, ms) && (r.limbs.empty() || Moved(r.limbs.last(), p))) {
+        if (l.body->Seen(parts, ms, all_know_parts_)) for (unsigned k = 0; k < kParts; ++k) {
+            auto& told = r.limbs[k];
+            if (k >= parts.size() || parts[k].cut) {              // rather nothing than a part of it
+                if (k < parts.size()) ++counters["poses_too_large"];
+                if (!told.empty() && session::Set(key, LimbsField(k), nullptr, 0)) told.Clear();
+                continue;
+            }
+            if (!told.empty() && !Moved(told.last(), parts[k])) continue;
             Bytes b;
             Writer w(b);
             w.U32(Low(ms));
-            WriteBody(w, p);
+            WriteBody(w, parts[k]);
             counters["pose_bytes"] += static_cast<i64>(b.size());
-            if (session::Set(key, kLimbs, b)) { r.limbs.Push(ms, std::move(p)); ++counters["poses_told"]; }
+            if (session::Set(key, LimbsField(k), b)) { told.Push(ms, std::move(parts[k])); ++counters["poses_told"]; }
         }
         if (now - l.limbs_ms >= (seen_from < 60 ? 100u : 250u)) { if (l.body->Watch()) l.limbs_ms = now; }
         if (now - l.arms_ms < 200) return;
@@ -1328,6 +1349,7 @@ private:
             const u8 phase = r.U8();
             if (!r.ok() || !g || phase > kAlert || !SanePos(pos.data()) || !SanePos(last.data())) return;
             const u64 id = Name(2, g);
+            if (in.from != session::Self() && camps_.size() >= kMostCamps && !camps_.contains(id)) { ++counters["asks_refused"]; return; }
             CampRec& c = CampFor(id, g);
             std::memcpy(c.w.pos, pos.data(), sizeof c.w.pos);
             if (phase == kAlert) std::memcpy(c.w.seen, last.data(), sizeof c.w.seen);
@@ -1341,6 +1363,7 @@ private:
             if (!g && !did) { ++counters["asks_refused"]; return; }   // everybody's camps at one guest's word: no
             if (!(did && what == kRevive) && !IsNew(g, what, in.from)) return;   // the host's own revival was asked about before it was done
             const u64 id = g ? Name(2, g) : kEveryCamp;
+            if (!did && camps_.size() >= kMostCamps && !camps_.contains(id)) { ++counters["asks_refused"]; return; }
             CampRec& c = CampFor(id, g);
             if (what == kRevive) {
                 ++c.w.revive;
@@ -1360,7 +1383,7 @@ private:
             const auto pos = r.Pod<std::array<float, 3>>();
             const u16 map = r.U16();
             const bool on = r.U8() != 0;
-            if (r.ok() && g && SanePos(pos.data())) SetArea(in.from, g, pos.data(), map, on);
+            if (r.ok() && g && SanePos(pos.data()) && (in.from == session::Self() || bosses_.size() < kMostCamps || bosses_.contains(Name(5, g)))) SetArea(in.from, g, pos.data(), map, on);
         }
     }
 
@@ -1533,6 +1556,10 @@ private:
         auto& own = views_[session::Self()];
         own.clear();
         for (const u64 e : all) own[ViewId(e)] = ViewBits(e);
+        if (now >= parts_ms_) { parts_ms_ = now + 5000; session::Send(kEverybody, kEvParts, Bytes{1}); }
+        const auto players = session::Players();
+        std::erase_if(knows_parts_, [&](PlayerId p) { return std::find(players.begin(), players.end(), p) == players.end(); });   // he may come back with another version
+        all_know_parts_ = std::all_of(players.begin(), players.end(), [&](PlayerId p) { return p == session::Self() || knows_parts_.count(p); });
         others_near_ = false;
         others_.clear();
         with_me_ = {session::Self()};
@@ -1773,6 +1800,9 @@ private:
     int frames_ = 0;
     int drive_ = 1;                               // 0 off, 1 as needed, 2 always the heavy call
     float dt_ = 0;
+    std::unordered_set<PlayerId> knows_parts_;    // who said that he knows of bodies in parts
+    u64 parts_ms_ = 0;
+    bool all_know_parts_ = false;
     bool was_acting_ = false, marks_dirty_ = false, others_near_ = false, gap_load_ = false;
     bool fresh_ = true;                           // the world was loaded from a save and not acted in yet
     bool area_again_ = false;
