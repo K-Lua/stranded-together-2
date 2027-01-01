@@ -327,6 +327,7 @@ public:
             return;
         }
         if (!hook::Install(DeliverBaggage, &OnDeliver, &o_deliver)) Note("deliveries are not told apart from lost pieces");
+        stow_ = g_set.on("cargo.stow", true);      // off: what a guest carried lies on the ground when he leaves
         if (g_set.on("cargo.stop_lost_generator", true)) hook::Install(LostGeneratorUpdate, &OnLostGenerator, &o_lost);
         if (!hook::Install(MakePending, &OnMakePending, &o_make_pending)) Note("a mission's piece without a loaded model can end the game");
         if (!hook::Install(ApplyDamage, &OnDamage, &o_damage)) Note("a friend's throw can damage a piece here once more");
@@ -343,6 +344,8 @@ public:
         complete_ = false;
         ready_ms_ = 0;
         if (session::Host()) {
+            if (u8* m = stowed_.empty() ? nullptr : Usable()) LayOut(m);
+            stowed_.clear();
             Clear();
             table_.clear();
             cart_nets_.clear();
@@ -1840,7 +1843,7 @@ private:
         std::vector<PlayerId> lost;
         const auto absent = [&](PlayerId p) { if (std::find(here.begin(), here.end(), p) == here.end() && std::find(lost.begin(), lost.end(), p) == lost.end()) lost.push_back(p); };
         for (auto& [net, e] : table_) {
-            if (e.want.where == kPlayer) absent(e.want.holder);
+            if (e.want.where == kPlayer && !cargo::Stowed(e.want)) absent(e.want.holder);
             if (EndsWithPlayer(e.want, net, MadeBy(net))) absent(MadeBy(net));
         }
         for (PlayerId p : lost) Drop(p);
@@ -1872,9 +1875,70 @@ private:
     }
     // Host: what a guest carries and wears is written down while he is here, and is his again when he comes back. Until then it lies where he was
     // last seen, in the save too, so nothing is there twice.
-    static std::filesystem::path OwnedFile(PlayerId who) {
-        const std::string name = session::Name(who);
-        return std::filesystem::path(Dir()) / L"saves" / (L"belongings-" + std::to_wstring(Hash(name.data(), name.size())) + L".st2");
+    static u64 OwnerOf(PlayerId who) { const std::string name = session::Name(who); return Hash(name.data(), name.size()); }
+    static std::filesystem::path OwnedFile(PlayerId who) { return std::filesystem::path(Dir()) / L"saves" / (L"belongings-" + std::to_wstring(OwnerOf(who)) + L".st2"); }
+    // His things are put away until he is back, instead of lying in everybody's way. Only what is in his file, or nobody would know whose it is, and nothing
+    // of an order: the others may want to finish that. In a save they lie on the ground all the same, so that none is lost with the file.
+    void PutAway(u64 net, Entry& e, u64 owner, const double (&pos)[3], u16 area) {
+        Commit(net, e, cargo::Stow(e.want, pos, area), kHost, false);
+        stowed_[net] = owner;
+        ++counters["stowed"];
+    }
+    // He is back and has what was his. What is left is not in his file any more: it lies where it would have.
+    void Release(u64 owner) {
+        for (auto it = stowed_.begin(); it != stowed_.end();) {
+            if (it->second != owner) { ++it; continue; }
+            if (const auto t = table_.find(it->first); t != table_.end() && cargo::Stowed(t->second.want)) Commit(t->first, t->second, cargo::LaidOut(t->second.want), kHost, false);
+            it = stowed_.erase(it);
+        }
+    }
+    // The table ends here, and with it who knows of them.
+    void LayOut(u8* m) {
+        u8* slot = ParkingSlot(m);
+        for (const auto& [net, owner] : stowed_) {
+            const auto t = table_.find(net);
+            u8* b = t != table_.end() && cargo::Stowed(t->second.want) && t->second.local ? Named(m, t->second.local, t->second.kind.name) : nullptr;
+            if (!b || !slot || At<u8*>(b, 0x98) != slot) continue;
+            SlotRemoveBaggage(slot, b, 1, 0);
+            const Transform at = ToTransform(t->second.want);
+            SetBaggageTransform(b, &at, 1, 0);
+            SetBaggageArea(b, static_cast<i16>(t->second.want.area));
+        }
+    }
+    // After a load: the heap of everybody who is not here is put away again.
+    void Tidy() {
+        const u64 campaign = stow_ ? transfer::HostCampaign() : 0;
+        tidied_ = campaign || !stow_;                // not known yet: the next time
+        if (!campaign) return;
+        std::error_code err;
+        for (const auto& f : std::filesystem::directory_iterator(std::filesystem::path(Dir()) / L"saves", err)) {
+            const std::wstring file = f.path().filename().wstring(), head = L"belongings-";
+            if (!file.starts_with(head) || f.path().extension() != L".st2") continue;
+            const u64 owner = std::wcstoull(file.c_str() + head.size(), nullptr, 10);
+            if (!owner || std::any_of(settled_.begin(), settled_.end(), [&](const auto& x) { return x.second.owner == owner; })) continue;
+            std::ifstream in(f.path(), std::ios::binary);
+            const Bytes b((std::istreambuf_iterator<char>(in)), {});
+            cargo::OwnedHead h;
+            const auto all = cargo::UnpackOwned(b, h);
+            if (!all || h.campaign != campaign) continue;
+            std::vector<u64> nets;
+            std::vector<State> lie;
+            for (const Owned& o : *all) {
+                const auto [net, e] = EntryOf(o);
+                if (!e || !e->listed || e->want.where != kGround || e->want.open || (o.st.flags & kGearCopy) || cargo::OfAnOrder(o.kind) || cargo::OfAnOrder(e->kind)) continue;
+                if (cargo::HowBack(o, &e->want, h.life == Life(), g_saved_serial) != cargo::Back::take || std::find(nets.begin(), nets.end(), net) != nets.end()) continue;
+                nets.push_back(net);
+                lie.push_back(e->want);
+            }
+            const auto heap = cargo::Heap(lie);
+            int n = 0;
+            for (std::size_t i = 0; i < nets.size(); ++i) if (heap[i]) { PutAway(nets[i], table_[nets[i]], owner, lie[i].pos, lie[i].area); ++n; }
+            if (n) Log("cargo: %d things of a friend who is not here are put away", n);
+        }
+    }
+    std::pair<u64, Entry*> EntryOf(const Owned& o) {
+        for (const u64 id : {o.net, o.kind.host_id}) if (const auto it = id ? table_.find(id) : table_.end(); it != table_.end() && it->second.kind.name == o.kind.name) return {it->first, &it->second};
+        return {0, nullptr};
     }
     u64 Life() const { return Hash(&loads_, sizeof loads_, birth_salt_); }
     void Belongings(const std::vector<PlayerId>& here) {
@@ -1889,8 +1953,10 @@ private:
                 continue;
             }
             GiveBack(p);
-            settled_[p] = {};
+            settled_[p] = {.owner = OwnerOf(p)};
+            Release(OwnerOf(p));
         }
+        if (!tidied_) Tidy();
         for (auto it = settled_.begin(); it != settled_.end();) it = std::find(here.begin(), here.end(), it->first) == here.end() ? settled_.erase(it) : std::next(it);
         for (auto& [p, last] : settled_) {
             std::vector<Owned> all;
@@ -1898,7 +1964,10 @@ private:
             std::sort(all.begin(), all.end(), [](const Owned& a, const Owned& b) { return std::tie(a.st.slot, a.st.order, a.net) < std::tie(b.st.slot, b.st.order, b.net); });
             const u64 mark = Hash(&loads_, sizeof loads_, cargo::OwnedMark(all));
             if (mark == last.mark && (all.empty() || now_ - last.ms < 30000)) continue;       // how worn it is, now and then
-            last = {mark, now_};
+            last.mark = mark;
+            last.ms = now_;
+            last.nets.clear();
+            for (const Owned& o : all) last.nets.insert(o.net);
             cargo::OwnedHead h;
             h.campaign = transfer::HostCampaign();
             h.life = Life();
@@ -1934,9 +2003,7 @@ private:
         int taken = 0, made = 0, left = 0;
         for (const Owned& o : *all) {
             if (!o.kind.name || o.st.slot == 0 || !Finite(o.st) || (worn && (o.st.flags & kGearCopy))) { ++left; continue; }
-            Entry* e = nullptr;
-            u64 net = 0;
-            for (const u64 id : {o.net, o.kind.host_id}) if (const auto it = id && !e ? table_.find(id) : table_.end(); it != table_.end() && it->second.kind.name == o.kind.name) { e = &it->second; net = id; }
+            auto [net, e] = EntryOf(o);
             const State st = cargo::InHisHands(o.st, who, g_world.area);
             switch (cargo::HowBack(o, e ? &e->want : nullptr, same, g_saved_serial)) {
                 case cargo::Back::take: Commit(net, *e, st, kHost, false); ++taken; break;
@@ -1960,7 +2027,8 @@ private:
     // Host: that player is gone for good. What he had lies where he was last seen; his copies of the equipment go, wherever he left them.
     void Drop(PlayerId who) {
         if (who == kHost) return;
-        int n = 0;
+        int n = 0, away = 0;
+        const auto his = settled_.find(who);
         for (auto& [net, e] : table_) {
             const bool copy = EndsWithPlayer(e.want, net, who);
             if (!copy && (e.want.where != kPlayer || e.want.holder != who)) continue;
@@ -1973,6 +2041,7 @@ private:
                 continue;
             }
             const SavedPlace p = Beside(e.want, n++);
+            if (stow_ && his != settled_.end() && his->second.nets.contains(net) && !cargo::OfAnOrder(e.kind)) { PutAway(net, e, his->second.owner, p.t.pos, p.area); ++away; continue; }
             st.where = kGround;
             st.slot = st.ctype = 0;
             st.holder = 0;
@@ -1983,13 +2052,14 @@ private:
             Commit(net, e, st, kHost, false);
             ++counters["dropped_by_leavers"];
         }
+        if (n) Log("cargo: a friend left: %d of his things are put away until he is back, %d lie where he was", away, n - away);
         last_at_.erase(who);
         settled_.erase(who);                       // the file stays as it was
     }
     // Where the thing of a player who is not here lies: a ring around the place he was last seen at.
     SavedPlace Beside(const State& s, int n) const {
         SavedPlace p{ToTransform(s), s.area};
-        if (s.where != kPlayer) return p;
+        if (s.where != kPlayer || cargo::Stowed(s)) return p;
         const auto it = last_at_.find(s.holder);
         const double* at = it == last_at_.end() ? g_world.pos : it->second.pos;
         const double a = n * 0.785, r = 0.8 + 0.5 * (n / 8);
@@ -2030,7 +2100,7 @@ private:
         delivered_.clear();
         not_wanted_.clear();
         cursor_ = 0;
-        host_ready_ = false;
+        host_ready_ = tidied_ = false;
     }
     void ResetNames() {
         u64 salt = 0;
@@ -2050,6 +2120,7 @@ private:
         pending_.clear();
         for (auto it = table_.begin(); it != table_.end();) {
             Entry& e = it->second;
+            if (session::Host() && cargo::Stowed(e.want)) { Commit(it->first, e, cargo::LaidOut(e.want), kHost, false); todo_.erase(it->first); }     // as in the save. Tidy looks whose heap it is
             const bool copy = e.want.flags & kGearCopy;                     // in no save: made again from the table
             if (session::Host() && e.kind.host_id && (copy || Serial(e.kind.host_id) >= serial)) {   // made after that save: the id will name another piece
                 e.kind.host_id = 0;
@@ -2068,6 +2139,7 @@ private:
             else Want(it->first, e);
             ++it;
         }
+        stowed_.clear();
         fresh_pass_ = true;
     }
     void WorldChanged() {
@@ -2111,10 +2183,12 @@ private:
     u32 flown_ = 0;
     std::map<PlayerId, Allowance> new_from_;       // host: how many new pieces each guest may still tell of
     std::map<PlayerId, PresenceWire> last_at_;
-    struct Written { u64 mark = 0, ms = 0; };
+    struct Written { u64 mark = 0, ms = 0, owner = 0; std::unordered_set<u64> nets{}; };
     std::set<PlayerId> returning_;                 // host: guests who came and have not got their things yet
     std::map<PlayerId, Written> settled_;          // and those who have: what they carry is written down
     u64 owned_order_ = 0;
+    std::unordered_map<u64, u64> stowed_;          // host: what is put away, and the name of whose it is as a number
+    bool stow_ = true, tidied_ = false;
     std::map<PlayerId, std::vector<cargo::Held>> held_;
     u64 held_ms_ = 0;
     std::vector<u64> work_;

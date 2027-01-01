@@ -427,6 +427,16 @@ static void Belongings() {
     CHECK(HowBack(all[1], nullptr, false, 50) == Back::make && HowBack(all[1], &ground, false, 50) == Back::make);     // the save is older; that number is another piece now
     CHECK(HowBack(all[1], nullptr, true, 50) == Back::leave && HowBack(thing(60, 60, order), nullptr, false, 50) == Back::leave);
     CHECK(HowBack(all[2], nullptr, true, 50) == Back::make && HowBack(all[2], nullptr, false, 50) == Back::make);      // what he wore is in no save
+    // put away while he is not here
+    const double at[3] = {7, 8, 9};
+    const State away = Stow(his, at, 4), out = LaidOut(away);
+    CHECK(Stowed(away) && !Stowed(his) && !Stowed(ground) && away.area == 4 && away.pos[2] == 9 && Mend(ground));
+    CHECK(out.where == kGround && out.area == 4 && out.pos[0] == 7 && out.holder == 0 && !PlaceDiffers(out, LaidOut(Stow(out, at, 4)), 0));
+    CHECK(HowBack(all[0], &away, true, 50) == Back::take && HowBack(all[1], &away, false, 50) == Back::take);          // also of a world before the load: not twice
+    CHECK(HowBack(thing(60, 60, order), &away, false, 50) == Back::take && OfAnOrder(thing(60, 60, order).kind) && !OfAnOrder(all[0].kind));
+    using Flags8 = std::vector<bool>;
+    CHECK(Heap({}) == Flags8{} && Heap({Lies(3)}) == Flags8{true});
+    CHECK((Heap({Lies(100), Lies(1), Lies(2), Lies(3), Lies(2, 2)}) == Flags8{false, true, true, true, false}));       // one carried off, one in the other area
     const State in = InHisHands(thing(1, 1, 0, 0, 9).st, 3, 200);
     CHECK(in.where == kPlayer && in.holder == 3 && in.slot == 1 && in.area == 200);
 }

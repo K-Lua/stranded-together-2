@@ -54,14 +54,51 @@ inline State InHisHands(State st, PlayerId who, u16 area) {
     return st;
 }
 
-// take: it lies there, and goes back to him. make: it is not in this world, for the save is older than it. leave: somebody has it, or it is used up.
+// While he is away his things are in the hands of a player who does not exist: every game puts away what is in somebody else's hands, one of an older version
+// too, and nobody can take it. `pos` is then where it lies in a save. No player gets this number (Node::Config::max_players).
+constexpr PlayerId kStowed = 0xFE;
+inline bool Stowed(const State& s) { return s.where == kPlayer && s.holder == kStowed; }
+inline State Stow(State s, const double (&pos)[3], u16 area) {
+    s.where = kPlayer;
+    s.holder = kStowed;
+    s.area = area;
+    s.carrier = 0;
+    s.order = 0;
+    s.ctype = s.reason = s.open = 0;
+    s.driver = kNobody;
+    std::copy_n(pos, 3, s.pos);
+    std::fill_n(s.rot, 9, i16{0});
+    return s;
+}
+inline State LaidOut(State s) {
+    s.where = kGround;
+    s.holder = s.slot = s.ctype = 0;
+    s.order = 0;
+    return s;
+}
+inline bool OfAnOrder(const Kind& k) { return (k.mission & 0x1FFFFFFF) && (k.mission >> 32 & 0x3F); }
+// Which of the pieces that lie on the ground are still the heap he left behind? What the host has carried elsewhere is where he wants it.
+inline std::vector<bool> Heap(const std::vector<State>& all) {
+    std::vector<bool> in(all.size());
+    std::size_t most = 0, middle = 0;
+    const auto beside = [&](const State& a, const State& b) { return a.area == b.area && Dist(a.pos, b.pos) < 6; };
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const auto n = static_cast<std::size_t>(std::count_if(all.begin(), all.end(), [&](const State& s) { return beside(all[i], s); }));
+        if (n > most) { most = n; middle = i; }
+    }
+    for (std::size_t i = 0; i < all.size(); ++i) in[i] = beside(all[middle], all[i]);
+    return in;
+}
+
+// take: it lies there or is put away, and goes back to him. make: it is not in this world, for the save is older than it. leave: somebody has it, or it is used up.
 enum class Back { take, make, leave };
 // now: the piece in the table, if there is one of that number and kind. same_life: no load since. saved: numbers below it are the save's.
 inline Back HowBack(const Owned& o, const State* now, bool same_life, u64 saved) {
     constexpr u64 kSerial = (1ull << 41) - 1;
     if (o.st.flags & kGearCopy) return Back::make;            // in no save
+    if (now && Stowed(*now)) return Back::take;
     if (same_life || (o.kind.host_id && (o.kind.host_id & kSerial) < saved)) return now && now->where == kGround ? Back::take : Back::leave;
-    return (o.kind.mission & 0x1FFFFFFF) && (o.kind.mission >> 32 & 0x3F) ? Back::leave : Back::make;      // an order's pieces are the mission's to make
+    return OfAnOrder(o.kind) ? Back::leave : Back::make;      // an order's pieces are the mission's to make
 }
 
 } // namespace st2::cargo

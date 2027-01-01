@@ -274,6 +274,8 @@ Seen live (V):
   at another; delivered count 4 and equal tables afterwards. The terminal opens when X is held for about a second.
 - **What a guest carries, in the host's save**: the host's game was started alone from an autosave made meanwhile. The two pieces lay at the guest's last place
   and could be picked up, none of his 14 copies of equipment was there.
+- **What a guest left behind** is put away (not seen live yet): `kStowed`, cargo_owned.hpp, a holder that no player is, so every game parks it as what somebody else holds. Saves have it on the ground where he
+  was; after a load the host puts the heap away again from the guest's file (`Tidy`). Pieces of an order and what is not in the file lie on the ground. `stow=0` under `[cargo]` in st2.ini: all of it does.
 - **A guest who leaves**: his copies went at once, on the ground, in a locker and on him; the save's pieces he carried lay where he had stood.
 - **The host's game restarted while a guest stays**: he keeps the same 14 pieces of equipment in the same slots.
 - **A guest beside a porter** through a load of the host: the porters' pieces stayed in their slots in both games, and the guest reported nothing.
