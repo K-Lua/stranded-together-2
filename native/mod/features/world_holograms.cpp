@@ -117,6 +117,7 @@ bool Busy() { return g_world.bit(0) || g_world.bit(83) || g_world.bit(6); }
 class Holograms : public Feature {
 public:
     Holograms() : Feature("holograms", 36) {}
+    bool Talking() const { return std::any_of(own_.begin(), own_.end(), [](const auto& x) { return x.second.key != 0; }); }
     void Types() override {
         TypeInfo t;
         t.fields = holo::kFields;
@@ -376,5 +377,6 @@ private:
     std::deque<holo::Line> lines_;
 } g_holograms;
 }  // namespace
+bool holograms::Talking() { return g_holograms.Talking(); }
 bool holograms::PlaceOf(const double* pos) { return g_world.in && !Near(pos, 10).empty(); }
 } // namespace st2

@@ -5,4 +5,6 @@
 namespace st2::holograms {
 // Does somebody who speaks as a hologram have his place there? Seen or not. Game thread.
 bool PlaceOf(const double* pos);
+// One speaks to this player, and the others near by see it.
+bool Talking();
 } // namespace st2::holograms
