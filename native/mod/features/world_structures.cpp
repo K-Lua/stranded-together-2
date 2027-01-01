@@ -226,9 +226,11 @@ bool SameThing(const u8* o, const StateWire& s) {
 // A record of something that is still being built carries the flag that says nothing in another game ("was visible").
 constexpr u8 kGrowing = 0x10;
 // The game's own signs of it: a structure is printed, a ladder that was put down stands upright and falls over. A rope has an end in a hand: not here.
+// A game that does not know of it would take what is half done for done, and never hear the end. So it is told only when all others have said that they do.
+constexpr u16 kEvGrows = 235;
+bool g_all_know = false;                       // game thread
 bool Growing(const u8* o) {
-    static const bool wanted = g_set.on("structures.grow", true);
-    return wanted && CatOf(o) != kRopeCat && (At<u8>(o, 0x3B7) || (CatOf(o) == kLadder && !At<u8>(o, 0x4FC)));
+    return CatOf(o) != kRopeCat && (At<u8>(o, 0x3B7) || (CatOf(o) == kLadder && !At<u8>(o, 0x4FC)));
 }
 
 class Structures : public Feature {
@@ -245,6 +247,7 @@ public:
         r.interval_ms = 1000;
         r.priority = 0.5f;
         session::Define(kRoad, "roads", r);
+        session::OnEvent(kEvGrows, false, [this](PlayerId from, Reader& r) { r.U8(); if (r.ok()) knows_[from] = NowMs(); });
         session::OnEvent(kEvStructure, false, [this](PlayerId from, Reader& rd) {
             const std::size_t n = rd.left();
             const u8* p = rd.Take(n);
@@ -279,6 +282,13 @@ public:
     void Before(float) override {
         if (!ready_) return;
         if (loaded_ != g_loaded) Loaded();
+        if (const u64 t = NowMs(); t >= knows_ms_) {
+            knows_ms_ = t + 5000;
+            static const bool wanted = g_set.on("structures.grow", true);
+            if (wanted && Acting()) session::Send(kEverybody, kEvGrows, Bytes{1});
+            g_all_know = wanted && Acting();
+            for (const PlayerId p : session::Players()) if (const auto i = knows_.find(p); p != session::Self() && (i == knows_.end() || t - i->second > 20000)) g_all_know = false;
+        }
         if (!session::Host()) {
             for (const session::Update& u : session::Updates(kStructure)) Take(u);
             for (const session::Update& u : session::Updates(kRoad)) TakeRoad(u);
@@ -818,7 +828,7 @@ private:
         for (u8* o : Objects(m, cursor_, chunk)) look(o);
         cursor_ += chunk;
         // What was just begun is at the end of the list, and a ladder falls within a second.
-        if (count > 4 && cursor_ < count - 4) for (u8* o : Objects(m, count - 4, 4)) if (Made(IdOf(o)) && NetOf(o) == 1 && Growing(o)) look(o);
+        if (count > 4 && cursor_ < count - 4) for (u8* o : Objects(m, count - 4, 4)) if (Made(IdOf(o)) && NetOf(o) == 1 && g_all_know && Growing(o)) look(o);
     }
     // Host: another course for a rope that is known, or that came with the save and has no row or record yet. o: nullptr while it is away here.
     bool Lay(u8* o, u32 id, const Bytes& rope) {
@@ -848,8 +858,7 @@ private:
     }
     // A rope this player is laying, or that still falls: how it lies now, twice a second. False: nothing new.
     static bool Laying(u8* o, Seen& s, u64 now, Bytes& rec, Bytes& rope) {
-        static const bool wanted = g_set.on("structures.grow", true);
-        if (!wanted || CatOf(o) != kRopeCat || now - s.rope_ms < 500) return false;
+        if (!g_all_know || CatOf(o) != kRopeCat || now - s.rope_ms < 500) return false;
         rope = ReadRope(o);
         if (!Held(rope) || !SaneRope(rope) || At<float>(rope.data(), 0) < 2 || SameCourse(rope, s.rope_told)) return false;
         if (!ReadRecord(o, rec, rope) || !SaneRecord(rec, rope, IdOf(o))) return false;
@@ -918,7 +927,7 @@ private:
             if (NetOf(o) != 1) return;                                    // 0: a mission's, which every game makes for itself
             Thing t;
             const bool laying = Laying(o, s, now, t.record, t.rope);
-            s.early = laying || (Growing(o) && now - s.first_ms < 10000);
+            s.early = laying || (g_all_know && Growing(o) && now - s.first_ms < 10000);
             if (!s.early && !Finished(o, s, now)) return;
             if (!ReadRecord(o, t.record, t.rope) || !SaneRecord(t.record, t.rope, id)) { if (!s.asked_ms) { s.asked_ms = now; ++counters["cannot_copy"]; } return; }
             t.st = cur;
@@ -953,7 +962,7 @@ private:
                 ++counters["laying_told"];
                 return;
             }
-            const bool early = !told && Growing(o) && now - s.first_ms < 10000;       // at once: the others see it grow
+            const bool early = !told && g_all_know && Growing(o) && now - s.first_ms < 10000;       // at once: the others see it grow
             s.early |= early;
             if (!early && !Finished(o, s, now)) return;
             if (s.asked_ms && now - s.asked_ms < (told ? 1500 : s.early && !early ? 1000 : 5000)) return;
@@ -1232,6 +1241,8 @@ private:
     std::map<u64, u64> road_wrong_;                // when to set it right again
     std::unordered_map<u32, u64> road_told_;       // guest: when the host confirmed a word about it
     std::vector<std::pair<PlayerId, Bytes>> inbox_;
+    std::map<PlayerId, u64> knows_;                        // who said that he knows of what is half done, and when
+    u64 knows_ms_ = 0;
     std::map<PlayerId, Allowance> built_;                  // host: how many each guest may still build
     std::deque<Open> open_;                        // guest: said, and not confirmed
     u32 said_ = 0;
