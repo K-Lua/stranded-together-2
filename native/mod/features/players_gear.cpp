@@ -1059,6 +1059,16 @@ private:
         b.top += (top - b.top) * 0.1f;                   // a name does not jump
     }
 
+    // What he carries stands a hand's breadth from the lamp, and his copy moves a little differently: nothing within a metre casts a shadow in its light.
+    static void ClearOfHimself(u8* c) {
+        u8* rep = At<u8*>(c, 0x40);
+        const i32 n = rep ? At<i32>(rep, 0x30) : 0;
+        u8* rows = n > 0 && n < 16 ? At<u8*>(rep, 0x38) : nullptr;
+        for (i32 i = 0; rows && i < n; ++i) {
+            u8* light = At<u8*>(rows, static_cast<std::size_t>(i) * 0x150 + 0xB0);
+            if (light && TypeName(light) == "SpotLight" && At<float>(light, 0x460) < 1) At<float>(light, 0x460) = 1;      // as SpotLight.SetShadowNearPlane, 0x1403cdb80
+        }
+    }
     // The passive copies come without lights. One that is on at his gets made here, of the same resource; after that it is only switched.
     void Shine(const Drawn& d, Dressed& b) {
         static const std::vector<lights::Light> dark;
@@ -1088,6 +1098,7 @@ private:
             At<u8>(c, kLightTinted) = l.tinted;
             for (unsigned k = 0; k < 4 && l.tinted; ++k) At<float>(c, kLightColour + k * 4) = lights::Unpack(l.colour[k]);
             At<u8>(c, kLightOn) = 1;
+            ClearOfHimself(c);
             lit.push_back(c);
         }
         for (const Dressed::Lit& l : b.lights) if (l.component && std::find(lit.begin(), lit.end(), l.component) == lit.end()) At<u8>(l.component, kLightOn) = 0;
